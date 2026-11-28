@@ -634,27 +634,16 @@ int run(string[] args){
 		}
 	}+/
 	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
+	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
 	if(options.recordingFolder.length){
 		if(!options.recordingFilename.length){
-			auto recordingFolder=options.recordingFolder;
-			string tag="";
-			if(options.recordingFolder.canFind(':')){
-				auto index=recordingFolder.indexOf(':');
-				tag=recordingFolder[index+1..$];
-				recordingFolder=recordingFolder[0..index];
-			}
-			auto recordingName="";
-			if(tag.length){
-				recordingName~=tag;
-				recordingName~='-';
-			}
-			import std.datetime, std.utf;
-			recordingName~=Clock.currTime.toISOExtString.byChar.until('.').text.replace('T','-').replace(':','-');
-			import std.path:buildPath;
-			recordingName=buildPath(recordingFolder,recordingName~".rcp");
-			options.recordingFilename=recordingName;
+			options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
+			recordingInFolder=true;
 		}else stderr.writeln("warning: used both --record=... and --record-folder=... options.");
 	}
+	if(lobby) B.setRestartGame(()=>lobby.canRestart(),(){ // ("Restart" in the defeat form)
+		lobby.restart(options,recordingInFolder?recordingFilenameInFolder(options.recordingFolder):null);
+	});
 	scope(exit) B.releaseMouse();
 	scope(exit) if(B.controller&&B.controller.recording){
 		B.controller.recording.finalize(B.state.commands);
@@ -665,6 +654,28 @@ int run(string[] args){
 	if(options.lowmem) GC.enable();
 	B.run();
 	return 0;
+}
+
+// new recording file in --record-folder=folder[:tag]: [tag-]date-time.rcp
+string recordingFilenameInFolder(string recordingFolder){
+	string tag="";
+	if(recordingFolder.canFind(':')){
+		auto index=recordingFolder.indexOf(':');
+		tag=recordingFolder[index+1..$];
+		recordingFolder=recordingFolder[0..index];
+	}
+	auto recordingName="";
+	if(tag.length){
+		recordingName~=tag;
+		recordingName~='-';
+	}
+	import std.datetime, std.utf;
+	recordingName~=Clock.currTime.toISOExtString.byChar.until('.').text.replace('T','-').replace(':','-');
+	import std.path:buildPath;
+	import std.file:exists;
+	auto result=buildPath(recordingFolder,recordingName~".rcp");
+	for(int i=2;exists(result);i++) result=buildPath(recordingFolder,text(recordingName,"-",i,".rcp")); // (e.g. a restart in the same second)
+	return result;
 }
 
 int main(string[] args){

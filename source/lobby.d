@@ -1151,6 +1151,34 @@ class Lobby(B){
 		B.setController(controller);
 	}
 
+	// "Restart" in the defeat form of the original (lose, games without network): a new game from the same game initialization.
+	// The recording of the game that ended is saved, the new game is recorded into nextRecordingFilename (if any).
+	bool canRestart(){ return state==LobbyState.readyToStart&&!network&&!playback&&gameState&&controller; }
+	void restart(ref Options options,string nextRecordingFilename)in{
+		assert(canRestart());
+	}do{
+		if(recording){
+			recording.finalize(gameState.commands);
+			writeln("saving recording to '",options.recordingFilename,"'");
+			recording.save(options.recordingFilename,options.compressRecording);
+			recording=null;
+		}
+		options.recordingFilename=nextRecordingFilename;
+		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,false);
+		gameState.initMap();
+		if(options.recordingFilename.length){
+			recording=new Recording!B(options.map,map,sides,proximity,pathFinder,triggers);
+			recording.gameInit=gameInit;
+			recording.logCore=options.logCore;
+			if(options.quickContinue) recording.logCore=max(recording.logCore,1);
+		}
+		gameState.initGame(gameInit);
+		hasSlot=0<=slot&&slot<gameState.slots.length;
+		wizId=hasSlot?gameState.slots[slot].wizard:0;
+		controller=null;
+		start(options);
+	}
+
 	void start(ref Options options)in{
 		assert(state==LobbyState.readyToStart);
 	}do{

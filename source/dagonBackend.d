@@ -2690,7 +2690,7 @@ final class SacScene: Scene{
 	// losn/winr, other games lose/winc (vtable +0xc/+0x10 of the game mode). Without network the game is paused while it is
 	// open (0x451c70). Its handler is 0x450f70: the picture plays the defeat/victory theme when the form is opened; OK and
 	// Restart fade the screen and the volume out (1/60 per 1/60 s), then leave the game (the original returns to its menu,
-	// sacengine has none) or restart it; Observe closes the form and tells everybody that the player is now an observer.
+	// sacengine has none) or start it again (the original loads the mission again); Observe closes the form and tells everybody that the player is now an observer.
 	bool endFormOpen=false;
 	char[4] endFormAction=0; // "__ko" or "ttsr" once it was clicked (only the first click counts, 0x4dcda0)
 	float screenFade=0.0f; // black over the screen (0x4d5db8)
@@ -2710,7 +2710,7 @@ final class SacScene: Scene{
 			switch(element.id){
 				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
 				case "mmus": element.enabled=false; break; // summary: TODO (form summ, Sacrifice.exe 0x470f80)
-				case "ttsr": element.enabled=controller.canRestart(); break;
+				case "ttsr": element.enabled=canRestartGame&&canRestartGame(); break;
 				default: break;
 			}
 		}
@@ -2738,16 +2738,17 @@ final class SacScene: Scene{
 		}
 	}
 	// Observe (losn): the player keeps watching the game, everybody is told (plob, "<name> is now an observer.")
+	// (sent as observer chat, outside of the game state: the host checks it and puts in the name of the player)
 	void observeAfterDefeat(){
 		closeEndForm();
 		if(!controller||!controller.network) return;
 		auto network=controller.network;
+		if(!network.players[network.me].settings.observerChat) return; // (the host would refuse it)
 		auto name=network.players[network.me].settings.name;
 		if(!name.length) name="Anonymous";
 		auto text=formTextFromTag("bolp");
 		if(!text.length) text="is now an observer.";
-		auto controlledSlot=controller.controlledSlot;
-		auto chatMessage=makeChatMessage!DagonBackend(controlledSlot,-1,ChatMessageType.system,name,text,state.current.frame);
+		auto chatMessage=makeChatMessage!DagonBackend(controller.controlledSlot,-1,ChatMessageType.observer,name,text,state.current.frame);
 		controller.addCommand(Command!DagonBackend(-1,move(chatMessage)));
 	}
 	void updateEndForm(Duration dt){
@@ -2760,17 +2761,15 @@ final class SacScene: Scene{
 		if(action=="ttsr") restartGame();
 		else DagonBackend.app.exit(); // (the original returns to its menu)
 	}
+	bool delegate() canRestartGame=null;
+	void delegate() restartGameCallback=null; // new game (state and controller) from the same game initialization, see Lobby.restart
 	void restartGame(){
 		closeEndForm();
-		controller.restart();
 		gameEnded=false;
 		screenFade=0.0f;
 		setListenerGain(1.0f);
 		if(audio) audio.restartTheme(Theme.normal);
-		auto slot=controller.controlledSlot;
-		auto wizard=0<=slot&&slot<state.slots.length?state.slots[slot].wizard:0;
-		if(wizard) focusCamera(wizard);
-		unpause();
+		restartGameCallback();
 	}
 
 	override void onUpdate(Duration dt){
@@ -3218,6 +3217,11 @@ static:
 	void showLobby(LobbyView view){ scene.showLobby(view); }
 	void hideLobby(){ scene.hideLobby(); }
 	void showHostQuit(){ scene.showHostQuit(); }
+	// "Restart" in the defeat form: the application starts a new game from the same game initialization
+	void setRestartGame(bool delegate() canRestart,void delegate() restart){
+		scene.canRestartGame=canRestart;
+		scene.restartGameCallback=restart;
+	}
 	ref lobbyActions(){ return scene.lobbyActions; }
 	void focusCamera(int id,bool reset=true){
 		scene.focusCamera(id,reset);
