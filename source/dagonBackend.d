@@ -911,7 +911,12 @@ final class SacScene: Scene{
 		if(slot!=-1&&forms[0].elements[elementIndex].id=="eman") return lobbyPasteName(slot);
 		if(slot!=-1&&forms[0].elements[elementIndex].id=="epyt"&&askLobbyBoot(slot)) return true;
 		LobbyAction action;
-		if(slot==-1||!lobbySlotAction(forms[0].elements[elementIndex].id,slot,action)) return false;
+		auto id=forms[0].elements[elementIndex].id;
+		if(slot==-1||!lobbySlotAction(id,slot,action)) return false;
+		if(id.among("maet","_dog")){ // (team and god of other players: the click is accepted, but changes nothing)
+			lobbyAction(action);
+			return true;
+		}
 		return lobbyAction(action);
 	}
 	// clicking the name of a player puts it into the chat entry (at the cursor)
@@ -1031,9 +1036,6 @@ final class SacScene: Scene{
 				bool human=lobbySlot.type==LobbySlotType.human, computer=lobbySlot.type==LobbySlotType.computer;
 				static char[4] numbered(string tag,int i){ char[4] r=tag[0..4]; r[0]=cast(char)('1'+i); return r; }
 				element.visible=used;
-				LobbyAction action;
-				if(element.id.among("maet","_dog")&&lobbySlotAction(element.id,slot,action))
-					element.enabled=lobbyView.allowed(action); // (own team and god, host: also of computer players)
 				switch(element.id){
 					case "munp": element.picture=slot<data.gameSlots?SacForm!DagonBackend.lobbySlotNumber(slot):"\x01non"; break; // (observer slots are not numbered)
 					case "epyt": element.picture=human?"vlpl":computer?"alpl":"olsl"; break; // (type: human, computer, open)
