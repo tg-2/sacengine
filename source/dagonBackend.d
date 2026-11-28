@@ -2718,7 +2718,7 @@ final class SacScene: Scene{
 		endFormOpen=true;
 		endFormAction=0;
 		enableMenu();
-		if(!network) pause();
+		// if(!network) pause();
 	}
 	void closeEndForm(){
 		if(!endFormOpen) return;
