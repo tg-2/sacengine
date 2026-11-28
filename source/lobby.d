@@ -62,7 +62,7 @@ struct LobbySettings{
 	bool friendlyFire=true;
 	bool collectAlliedSouls=false;
 	bool alwaysGib=false;
-	bool randomAltars=false;
+	bool shuffleAltars=false, shuffleSides=false, shuffleSlots=false;
 	bool mapCreatures=true;
 	bool mapSouls=true;
 }
@@ -983,7 +983,9 @@ class Lobby(B){
 			friendlyFire=options.friendlyFire;
 			collectAlliedSouls=options.collectAlliedSouls;
 			alwaysGib=options.alwaysGib;
-			randomAltars=options.shuffleAltars||options.shuffleSides||options.shuffleSlots;
+			shuffleAltars=options.shuffleAltars;
+			shuffleSides=options.shuffleSides;
+			shuffleSlots=options.shuffleSlots;
 			mapCreatures=options.mapCreatures;
 			mapSouls=options.mapSouls;
 		}
@@ -1042,8 +1044,10 @@ class Lobby(B){
 		foreach(ref slot;data.slots){
 			if(slot.type!=LobbySlotType.computer||slot.name.length) continue;
 			foreach(_;0..16){
-				slot.name=randomWizardName();
-				if(data.slots.count!((ref other)=>other.name==slot.name)==1) break;
+				slot.name=randomWizardName(); // (not allocated)
+				int count=0;
+				foreach(ref other;data.slots) if(other.name==slot.name) count++;
+				if(count==1) break;
 			}
 		}
 	}
