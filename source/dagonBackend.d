@@ -811,6 +811,8 @@ final class SacScene: Scene{
 		lobbyFormOpen=false;
 		lobbyBootSlot=-1;
 		info.lobbyChatScroll=0;
+		info.lobbyConfiguration.length=0;
+		info.lobbyConfigurationSelection=-1;
 		forms.length=0;
 		formsReplaced();
 		disableMenu();
@@ -849,12 +851,10 @@ final class SacScene: Scene{
 		forms~=sacFormInstance!DagonBackend("TOOB");
 		foreach(ref element;forms[$-1].elements.data){
 			if(element.id!="?OOB") continue;
-			import std.format: format;
 			auto name=data.slots[slot].name.length?data.slots[slot].name:"Anonymous";
-			string question=formTexts.get("?OOB","Are you sure you want to boot %s?");
-			try question=format(question,name);
-			catch(Exception e){}
-			foreach(char c;question) element.textInput~=c;
+			auto question=formTexts.get("?OOB","Are you sure you want to boot %s?").findSplit("%s"); // (the name replaces %s)
+			foreach(part;only(question[0],question[1].length?name:"",question[2]))
+				foreach(char c;part) element.textInput~=c;
 			element.textEnd=to!int(element.textInput.length);
 		}
 		lobbyBootSlot=slot;
@@ -907,6 +907,7 @@ final class SacScene: Scene{
 	}
 	bool lobbyElementClicked(int elementIndex){
 		if(forms[0].elements[elementIndex].id=="tahc") return lobbyChatClicked();
+		if(forms[0].elements[elementIndex].id=="PYTG") return lobbyConfigurationClicked();
 		auto slot=lobbySlotOfElement(elementIndex);
 		if(slot!=-1&&forms[0].elements[elementIndex].id=="eman") return lobbyPasteName(slot);
 		if(slot!=-1&&forms[0].elements[elementIndex].id=="epyt"&&askLobbyBoot(slot)) return true;
@@ -931,61 +932,95 @@ final class SacScene: Scene{
 		}
 		return false;
 	}
-	// game configuration shown below the map picture, with the texts of the original's game settings
+	// game configuration shown below the map picture (info.lobbyConfiguration, one line per setting):
+	// settings that the original has use its texts, the others are named after their command-line option
 	LobbySettings lobbyConfigurationSettings;
-	int[] lobbyConfigurationTeams;
-	string[] lobbyConfiguration;
+	util.Array!int lobbyConfigurationTeams;
 	void updateLobbyConfiguration(){
 		auto data=lobbyView.data;
-		if(lobbyConfiguration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams==data.teams) return;
+		auto configuration=&info.lobbyConfiguration;
+		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams) return;
 		lobbyConfigurationSettings=data.settings;
-		lobbyConfigurationTeams=data.teams.dup;
-		lobbyConfiguration.length=0;
-		lobbyConfiguration.assumeSafeAppend();
+		lobbyConfigurationTeams.length=data.teams.length;
+		lobbyConfigurationTeams.data[]=data.teams[];
+		configuration.length=0;
+		void put(const(char)[] text){ foreach(char c;text) *configuration~=c; }
+		void putNumber(long number){
+			import std.format: sformat;
+			char[24] buffer;
+			put(sformat(buffer[],"%d",number));
+		}
 		static string label(char[4] tag,string fallback){ return formTexts.get(tag,fallback); }
+		void line(string text){
+			if(configuration.length) *configuration~='\n';
+			put(text);
+		}
+		void setting(string text,long value,string unit=""){
+			line(text);
+			put(": ");
+			putNumber(value);
+			put(unit);
+		}
 		with(data.settings){
-			string type;
 			final switch(gameMode){
-				case GameMode.scenario: type=label("p1TG","Scenario"); break;
-				case GameMode.skirmish: type=label("pmTG","Skirmish"); break;
-				case GameMode.slaughter: type=text(label("lsTG","Slaughter"),": ",gameModeParam," ",label("knTG","kills")); break;
-				case GameMode.domination: type=text(label("mdTG","Domination"),": ",gameModeParam," ",label("amTG","manaliths")); break;
-				case GameMode.soulHarvest: type=text(label("hsTG","Soul Harvest"),": ",gameModeParam," ",label("snTG","souls")); break;
+				case GameMode.scenario: line("Scenario"); break;
+				case GameMode.skirmish: line(label("pmTG","Skirmish")); break;
+				case GameMode.slaughter: setting(label("lsTG","Slaughter"),gameModeParam); put(" "); put(label("knTG","kills")); break;
+				case GameMode.domination: setting(label("mdTG","Domination"),gameModeParam); put(" "); put(label("amTG","manaliths")); break;
+				case GameMode.soulHarvest: setting(label("hsTG","Soul Harvest"),gameModeParam); put(" "); put(label("snTG","souls")); break;
 			}
 			if(data.teams.length){ // (team sizes, e.g. 2v2)
-				int[] sizes;
+				int[32] sizes=0;
+				int numTeams=0;
 				foreach(team;data.teams[0..min($,data.gameSlots)]){
-					if(team<0) continue;
-					if(sizes.length<=team) sizes.length=team+1;
+					if(team<0||team>=sizes.length) continue;
+					numTeams=max(numTeams,team+1);
 					sizes[team]++;
 				}
-				type~=sizes.all!(size=>size<=1)?" FFA":text(" ",sizes.map!(size=>text(size)).joiner("v"));
+				if(sizes[0..numTeams].all!(size=>size<=1)) put(" FFA");
+				else foreach(i,size;sizes[0..numTeams]){
+					put(i?"v":" ");
+					putNumber(size);
+				}
 			}
-			lobbyConfiguration~=type;
-			if(level!=-1&&level!=minLevel) lobbyConfiguration~=text("Level: ",level);
-			if(minLevel!=-1) lobbyConfiguration~=text(label("nilm","Min. level"),": ",minLevel);
-			if(maxLevel!=-1) lobbyConfiguration~=text(label("xaml","Max. level"),": ",maxLevel);
-			if(souls!=-1) lobbyConfiguration~=text(label("rpsn","Starting souls"),": ",souls);
-			if(xpRate>=0.0f) lobbyConfiguration~=text(label("trpx","Experience"),": ",to!int(100.0f*xpRate+0.5f),"%");
-			if(friendlyFire) lobbyConfiguration~=label("riff","Friendly fire");
-			if(collectAlliedSouls) lobbyConfiguration~=label("rpsa","Collect allied souls");
-			if(alwaysGib) lobbyConfiguration~=label("biga","Always gib");
-			if(randomAltars) lobbyConfiguration~=label("clpr","Random altar");
-			if(!mapCreatures) lobbyConfiguration~=label("rcon","No creatures");
-			if(!mapSouls) lobbyConfiguration~=label("sbon","No souls");
+			if(level!=-1&&level!=minLevel) setting("Level",level);
+			if(minLevel!=-1) setting(label("niml","Min. level"),minLevel);
+			if(maxLevel!=-1) setting(label("xaml","Max. level"),maxLevel);
+			if(souls!=-1) setting(label("rpsn","Starting souls"),souls);
+			if(xpRate>=0.0f) setting(label("trpx","Experience"),to!int(100.0f*xpRate+0.5f),"%");
+			if(friendlyFire) line(label("riff","Friendly fire"));
+			if(collectAlliedSouls) line(label("rpsa","Collect allied souls"));
+			if(alwaysGib) line(label("biga","Always gib"));
+			if(shuffleAltars) line("Shuffle altars");
+			if(shuffleSides) line("Shuffle sides");
+			if(shuffleSlots) line("Shuffle slots");
+			if(!mapCreatures) line("No map creatures");
+			if(!mapSouls) line("No map souls");
 		}
+		if(info.lobbyConfigurationSelection>=configuration.data.count('\n')+1) info.lobbyConfigurationSelection=-1;
+	}
+	// clicking a line of the game configuration selects it
+	bool lobbyConfigurationClicked(){
+		auto sacForm=forms[0].sacForm;
+		auto scaling=renderer.defaultFormScaling(sacForm,info);
+		auto position=Vector2f((info.mouse.x-0.5f*(info.width-scaling*sacForm.width))/scaling,(info.mouse.y-0.5f*(info.height-scaling*sacForm.height))/scaling);
+		Vector2f boxPosition,boxSize;
+		if(!Renderer!DagonBackend.lobbyConfigurationBox(sacForm,boxPosition,boxSize)) return false;
+		if(position.x<boxPosition.x||position.x>=boxPosition.x+boxSize.x) return false;
+		auto line=Renderer!DagonBackend.lobbyConfigurationLineAt(info.lobbyConfiguration.data,boxSize,position.y-boxPosition.y);
+		if(line==-1) return false;
+		info.lobbyConfigurationSelection=line;
+		return true;
 	}
 	void updateLobbyForm(){
 		auto data=lobbyView.data;
 		info.lobbyMapFilename=lobbyView.mapFilename;
 		info.lobbyChatMessages=lobbyFormOpen?lobbyView.chat:null;
-		info.lobbyConfiguration=null;
 		if(!lobbyVisible||state||!data||!data.slots.length){
 			closeLobbyForm();
 			return;
 		}
 		updateLobbyConfiguration();
-		info.lobbyConfiguration=lobbyConfiguration;
 		if(lobbyBootSlot!=-1&&data.slotOf(lobbyBootPlayer)!=lobbyBootSlot) closeLobbyBootForm(); // (the player left or moved)
 		auto numSlots=to!int(data.slots.length);
 		info.lobbyNumSlots=min(numSlots,data.gameSlots); // (numbered slots)

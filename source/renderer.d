@@ -173,7 +173,8 @@ struct RenderInfo(B){
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
 	string lobbyMapFilename=null; // map shown in the lobby (preview picture)
 	const(string)[] lobbyChatMessages; // shown in the lobby ("name: message")
-	const(string)[] lobbyConfiguration; // lines shown below the map picture in the lobby
+	Array!char lobbyConfiguration; // game configuration shown below the map picture in the lobby, one line per setting ('\n')
+	int lobbyConfigurationSelection=-1; // selected line of the game configuration (-1: none)
 	int lobbyChatScroll=0; // lines that the lobby chat is scrolled up (limited by the renderer, which knows the lines)
 	int lobbyNumSlots=0;
 	float loadingProgress=0.0f;
@@ -6156,12 +6157,81 @@ struct Renderer(B){
 		if(sacForm.tag!="ybol") return;
 		foreach(ref sacElement;sacForm.sacElements){
 			if(sacElement.id=="tahc") renderLobbyLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChatMessages,true,info,rc,&info.lobbyChatScroll);
+		}
+		renderLobbyConfiguration(sacForm,info,rc);
+	}
+	// game configuration (textbox PYTG of the map subform, below its title): lines centered, the selected one highlighted in blue
+	enum lobbyTextBorder=8.0f, lobbyTextScrollbarWidth=16.0f, lobbyConfigurationTitleHeight=8.0f;
+	static bool lobbyConfigurationBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
+		foreach(ref sacElement;sacForm.sacElements){
 			if(sacElement.id!="iPAM"||sacElement.subForms.length!=1) continue;
-			foreach(ref mapElement;sacElement.subForms[0].form.sacElements){ // game configuration (below the map picture)
-				enum titleHeight=8.0f;
-				if(mapElement.id=="PYTG") renderLobbyLines(sacForm,sacElement.subForms[0].offset+mapElement.offset+Vector2f(0.0f,titleHeight),mapElement.size-Vector2f(0.0f,titleHeight),info.lobbyConfiguration,false,info,rc,null);
+			foreach(ref mapElement;sacElement.subForms[0].form.sacElements){
+				if(mapElement.id!="PYTG") continue;
+				position=sacElement.subForms[0].offset+mapElement.offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
+				size=mapElement.size-Vector2f(2.0f*lobbyTextBorder+lobbyTextScrollbarWidth,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
+				return true;
 			}
 		}
+		return false;
+	}
+	// calls dg(line index,first row,number of rows) for the lines of the configuration that are in the box (broken to fit its width)
+	static void lobbyConfigurationLines(const(char)[] configuration,Vector2f boxSize,scope void delegate(int,int,int,const(char)[]) dg){
+		auto font=formSacFont!B(FormFont.standard);
+		int maxRows=cast(int)(boxSize.y/font.lineHeight);
+		int row=0, index=0;
+		foreach(line;configuration.splitter('\n')){
+			if(row>=maxRows) break;
+			auto rows=min(countLines(font,line,boxSize.x),maxRows-row);
+			dg(index++,row,rows,line);
+			row+=rows;
+		}
+	}
+	static int lobbyConfigurationLineAt(const(char)[] configuration,Vector2f boxSize,float y){ // (y relative to the box, -1: no line)
+		auto font=formSacFont!B(FormFont.standard);
+		int result=-1;
+		if(y>=0.0f){
+			int row=cast(int)(y/font.lineHeight);
+			lobbyConfigurationLines(configuration,boxSize,(int index,int first,int rows,const(char)[] line){
+				if(first<=row&&row<first+rows) result=index;
+			});
+		}
+		return result;
+	}
+	enum lobbySelectionColor=Color4f(0.0f,0.2f,0.6f,1.0f);
+	void renderLobbyConfiguration(SacForm!B sacForm,ref RenderInfo!B info,B.RenderContext rc){
+		Vector2f position,size;
+		if(!info.lobbyConfiguration.length||!lobbyConfigurationBox(sacForm,position,size)) return;
+		auto scaling=defaultFormScaling(sacForm,info);
+		auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*position;
+		auto font=formSacFont!B(FormFont.standard);
+		if(info.lobbyConfigurationSelection!=-1){
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
+			B.colorHUDMaterialBackend.setColor(lobbySelectionColor);
+			lobbyConfigurationLines(info.lobbyConfiguration.data,size,(int index,int first,int rows,const(char)[] line){
+				if(index!=info.lobbyConfigurationSelection) return;
+				auto rectPosition=Vector3f(offset.x,offset.y+scaling*first*font.lineHeight,0.0f);
+				auto rectSize=Vector3f(scaling*size.x,scaling*rows*font.lineHeight,0.0f);
+				B.colorHUDMaterialBackend.setTransformationScaled(rectPosition,Quaternionf.identity(),rectSize,rc);
+				quad.render(rc);
+			});
+			B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
+			B.colorHUDMaterialBackend.unbind(null,rc);
+		}
+		FormatSettings settings={flowType:FlowType.left,scale:scaling};
+		bindFont(font,rc);
+		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+		lobbyConfigurationLines(info.lobbyConfiguration.data,size,(int index,int first,int rows,const(char)[] line){
+			int row=first;
+			wrapLines(font,line,size.x,(const(char)[] part){
+				if(row>=first+rows) return;
+				auto width=font.getSize(part,FormatSettings()).x;
+				import std.math: round;
+				drawText(font,part,round(offset.x+scaling*0.5f*(size.x-width)),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels)
+				row++;
+			});
+		});
+		unbindFont(font,rc);
 	}
 	// lines of text in a textbox of the lobby form (given relative to the form), broken to fit: the first lines, or the last ones (bottom)
 	// the last ones can be scrolled up by *scroll lines, the lines in view stay the same when further lines are added
