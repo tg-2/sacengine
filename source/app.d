@@ -641,8 +641,15 @@ int run(string[] args){
 			recordingInFolder=true;
 		}else stderr.writeln("warning: used both --record=... and --record-folder=... options.");
 	}
-	if(lobby) B.setRestartGame(()=>lobby.canRestart(),(){ // ("Restart" in the defeat form)
-		lobby.restart(options,recordingInFolder?recordingFilenameInFolder(options.recordingFolder):null);
+	// "Restart" in the defeat form: every game is recorded into its own file,
+	// --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name-2.rcp, name-3.rcp, ...
+	auto firstRecordingFilename=options.recordingFilename;
+	int numGames=1;
+	if(lobby) B.setRestartGame(()=>lobby.canRestart(),(){
+		string next=null;
+		if(recordingInFolder) next=recordingFilenameInFolder(options.recordingFolder);
+		else if(firstRecordingFilename.length) next=numberedRecordingFilename(firstRecordingFilename,++numGames);
+		lobby.restart(options,next);
 	});
 	scope(exit) B.releaseMouse();
 	scope(exit) if(B.controller&&B.controller.recording){
@@ -676,6 +683,14 @@ string recordingFilenameInFolder(string recordingFolder){
 	auto result=buildPath(recordingFolder,recordingName~".rcp");
 	for(int i=2;exists(result);i++) result=buildPath(recordingFolder,text(recordingName,"-",i,".rcp")); // (e.g. a restart in the same second)
 	return result;
+}
+
+// name.rcp -> name-<number>.rcp
+string numberedRecordingFilename(string filename,int number){
+	import std.path:extension,stripExtension;
+	auto ext=filename.extension;
+	if(!ext.length) ext=".rcp";
+	return text(filename.stripExtension,"-",number,ext);
 }
 
 int main(string[] args){
