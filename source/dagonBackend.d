@@ -933,7 +933,7 @@ final class SacScene: Scene{
 		return false;
 	}
 	// game configuration shown below the map picture (info.lobbyConfiguration, one line per setting):
-	// settings that the original has use its texts, the others are named after their command-line option
+	// settings that the original has use its texts, the others are named after their full command-line option
 	LobbySettings lobbyConfigurationSettings;
 	util.Array!int lobbyConfigurationTeams;
 	void updateLobbyConfiguration(){
@@ -994,8 +994,8 @@ final class SacScene: Scene{
 			if(shuffleAltars) line("Shuffle altars");
 			if(shuffleSides) line("Shuffle sides");
 			if(shuffleSlots) line("Shuffle slots");
-			if(!mapCreatures) line("No map creatures");
-			if(!mapSouls) line("No map souls");
+			if(!mapCreatures) line(label("rcon","No map creatures"));
+			if(!mapSouls) line(label("sbon","No map souls"));
 		}
 		if(info.lobbyConfigurationSelection>=configuration.data.count('\n')+1) info.lobbyConfigurationSelection=-1;
 	}
