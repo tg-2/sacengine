@@ -6006,7 +6006,7 @@ struct Renderer(B){
 		}
 	}
 
-	enum disabledElementBrightness=0.5f; // (elements that cannot be used are drawn darker, also their text)
+	enum disabledElementBrightness=0.7f; // (elements that cannot be used are drawn darker, also their text)
 	void renderForm(ref SacFormState!B form,ushort formIndex,ref RenderInfo!B info,B.RenderContext rc,bool interactive=true,Vector3f shift=Vector3f(0.0f,0.0f,0.0f),float scaling=float.nan){
 		SacFont!B[FormFont.max+1] fonts;
 		import std.traits: EnumMembers;
