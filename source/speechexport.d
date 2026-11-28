@@ -16,7 +16,9 @@ void exportSpeech(B)(ref Options options){
 	enum supportRollback=false;
 	auto state=new GameState!B(loadSacMap!B(options.map),supportRollback);
 	import lobby:gameInit,LobbyData,LobbySlot;
-	auto lobby=LobbyData(new LobbySlot[](options.numSlots),options.numSlots); // (no players)
+	LobbyData lobby; // (no players)
+	lobby.slots.length=options.numSlots;
+	lobby.gameSlots=options.numSlots;
 	state.initGame(gameInit(state.current.map,state.current.sides,lobby,null,options));
 	auto triggers=state.current.triggers;
 	import nttData,text_,std.path;

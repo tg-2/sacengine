@@ -783,6 +783,7 @@ final class SacScene: Scene{
 	// lobby screen (form ybol, enlarged for more than five slots): shows the lobby while the players set up the game,
 	// and turns clicks and chat input into actions for the lobby (see lobby.d)
 	LobbyView lobbyView;
+	LobbySlot emptyLobbySlot; // (shown for slots that the lobby does not have)
 	bool lobbyVisible=false; // (set by the lobby)
 	util.Array!LobbyAction lobbyActions; // (taken by the lobby)
 	bool lobbyFormOpen=false;
@@ -792,8 +793,14 @@ final class SacScene: Scene{
 		if(!lobbyVisible&&audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus)
 		lobbyVisible=true;
 	}
+	// lines of the lobby chat (from their parts), kept in info.lobbyChat until the lobby is hidden
+	void lobbyChat(scope const(char)[][] parts...){
+		info.lobbyChat.length=info.lobbyChat.length+1;
+		foreach(part;parts) foreach(char c;part) info.lobbyChat.back~=c;
+	}
 	void hideLobby(){
 		lobbyView=LobbyView.init;
+		info.lobbyChat.length=0;
 		if(lobbyVisible&&audio){
 			audio.stopTheme();
 			audio.switchTheme(Theme.none);
@@ -851,7 +858,7 @@ final class SacScene: Scene{
 		forms~=sacFormInstance!DagonBackend("TOOB");
 		foreach(ref element;forms[$-1].elements.data){
 			if(element.id!="?OOB") continue;
-			auto name=data.slots[slot].name.length?data.slots[slot].name:"Anonymous";
+			const(char)[] name=data.slots[slot].name.length?data.slots[slot].name.data:"Anonymous";
 			auto question=formTexts.get("?OOB","Are you sure you want to boot %s?").findSplit("%s"); // (the name replaces %s)
 			foreach(part;only(question[0],question[1].length?name:"",question[2]))
 				foreach(char c;part) element.textInput~=c;
@@ -926,7 +933,7 @@ final class SacScene: Scene{
 		if(!data||slot>=data.slots.length||!data.slots[slot].name.length) return false;
 		foreach(i,ref entry;forms[0].elements.data){
 			if(entry.type!=.form.ElementType.entrybox||entry.id!="txtc") continue;
-			foreach(dchar d;data.slots[slot].name) entry.enterDchar!DagonBackend(d);
+			foreach(dchar d;data.slots[slot].name.data) entry.enterDchar!DagonBackend(d);
 			forms[0].activeIndex=to!int(i);
 			return true;
 		}
@@ -939,10 +946,9 @@ final class SacScene: Scene{
 	void updateLobbyConfiguration(){
 		auto data=lobbyView.data;
 		auto configuration=&info.lobbyConfiguration;
-		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams) return;
+		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams.data) return;
 		lobbyConfigurationSettings=data.settings;
-		lobbyConfigurationTeams.length=data.teams.length;
-		lobbyConfigurationTeams.data[]=data.teams[];
+		lobbyConfigurationTeams.assign(data.teams.data);
 		configuration.length=0;
 		void put(const(char)[] text){ foreach(char c;text) *configuration~=c; }
 		void putNumber(long number){
@@ -972,7 +978,7 @@ final class SacScene: Scene{
 			if(data.teams.length){ // (team sizes, e.g. 2v2)
 				int[32] sizes=0;
 				int numTeams=0;
-				foreach(team;data.teams[0..min($,data.gameSlots)]){
+				foreach(team;data.teams.data[0..min($,data.gameSlots)]){
 					if(team<0||team>=sizes.length) continue;
 					numTeams=max(numTeams,team+1);
 					sizes[team]++;
@@ -1015,7 +1021,6 @@ final class SacScene: Scene{
 	void updateLobbyForm(){
 		auto data=lobbyView.data;
 		info.lobbyMapFilename=lobbyView.mapFilename;
-		info.lobbyChatMessages=lobbyFormOpen?lobbyView.chat:null;
 		if(!lobbyVisible||state||!data||!data.slots.length){
 			closeLobbyForm();
 			return;
@@ -1058,7 +1063,7 @@ final class SacScene: Scene{
 			if(parentId=="iPAM"){ // map
 				if(element.id=="pam_") element.picture=lobbyView.mapFilename.length?"PREV":"\0\0\0\0";
 				else if(element.id=="eman"){
-					const(char)[] name=data.map;
+					const(char)[] name=data.map.data;
 					foreach_reverse(k,char c;name) if(c=='/'||c=='\\'){ name=name[k+1..$]; break; }
 					foreach_reverse(k,char c;name) if(c=='.'){ name=name[0..k]; break; }
 					setText(element,name);
@@ -1067,7 +1072,7 @@ final class SacScene: Scene{
 			}
 			if(parentId=="tols"){ // slot
 				bool used=slot<numSlots;
-				auto lobbySlot=used?data.slots[slot]:LobbySlot.init;
+				const(LobbySlot)* lobbySlot=used?&data.slots[slot]:&emptyLobbySlot;
 				bool human=lobbySlot.type==LobbySlotType.human, computer=lobbySlot.type==LobbySlotType.computer;
 				static char[4] numbered(string tag,int i){ char[4] r=tag[0..4]; r[0]=cast(char)('1'+i); return r; }
 				element.visible=used;
@@ -1086,11 +1091,11 @@ final class SacScene: Scene{
 					case "eman":
 						element.visible=human||computer;
 						element.enabled=true;
-						setText(element,lobbySlot.name.length?lobbySlot.name:human?"Anonymous":computer?"Computer":"");
+						setText(element,lobbySlot.name.length?lobbySlot.name.data:human?"Anonymous":computer?"Computer":"");
 						break;
 					case "_dog":
 						element.visible=human||computer;
-						setText(element,human||computer?lobbyGodName(lobbySlot):"");
+						setText(element,human||computer?lobbyGodName(*lobbySlot):"");
 						break;
 					default: break;
 				}
@@ -1293,7 +1298,7 @@ final class SacScene: Scene{
 			foreach(ref element;form.elements.data){
 				if(element.type!=.form.ElementType.entrybox||element.id!="txtc") continue;
 				if(element.textInput.length){
-					if(lobbyAction(LobbyAction(LobbyActionType.chat,-1,element.textInput.data.idup)))
+					if(lobbyAction(LobbyAction(LobbyActionType.chat,-1,util.Array!char(element.textInput.data))))
 						playMenuActionSound(); // (as the original: click sound when a message is sent)
 					element.textInput.length=0;
 					element.textStart=element.textEnd=element.textCursor=0;
@@ -3370,6 +3375,7 @@ static:
 	}
 	// lobby screen: shows the lobby and collects the actions of this player for it
 	void showLobby(LobbyView view){ scene.showLobby(view); }
+	void lobbyChat(scope const(char)[][] parts...){ scene.lobbyChat(parts); }
 	void hideLobby(){ scene.hideLobby(); }
 	// "Restart" in the defeat form: the application starts a new game from the same game initialization
 	void setRestartGame(bool delegate() canRestart,void delegate() restart){

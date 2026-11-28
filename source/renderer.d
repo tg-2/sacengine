@@ -172,7 +172,7 @@ struct RenderInfo(B){
 	bool menuTunnelVisible=false; // the moving tunnel of the original's menus is drawn behind the forms (menutunnel.d)
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
 	string lobbyMapFilename=null; // map shown in the lobby (preview picture)
-	const(string)[] lobbyChatMessages; // shown in the lobby ("name: message")
+	Array!(Array!char) lobbyChat; // lines of the lobby chat ("name: message")
 	Array!char lobbyConfiguration; // game configuration shown below the map picture in the lobby, one line per setting ('\n')
 	int lobbyConfigurationSelection=-1; // selected line of the game configuration (-1: none)
 	int lobbyChatScroll=0; // lines that the lobby chat is scrolled up (limited by the renderer, which knows the lines)
@@ -6156,7 +6156,7 @@ struct Renderer(B){
 		auto sacForm=form.sacForm;
 		if(sacForm.tag!="ybol") return;
 		foreach(ref sacElement;sacForm.sacElements){
-			if(sacElement.id=="tahc") renderLobbyLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChatMessages,true,info,rc,&info.lobbyChatScroll);
+			if(sacElement.id=="tahc") renderLobbyLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,true,info,rc,&info.lobbyChatScroll);
 		}
 		renderLobbyConfiguration(sacForm,info,rc);
 	}
@@ -6236,7 +6236,7 @@ struct Renderer(B){
 	// lines of text in a textbox of the lobby form (given relative to the form), broken to fit: the first lines, or the last ones (bottom)
 	// the last ones can be scrolled up by *scroll lines, the lines in view stay the same when further lines are added
 	size_t lobbyLinesScrolled=0; // (number of lines when the text was scrolled up)
-	void renderLobbyLines(SacForm!B sacForm,Vector2f position,Vector2f size,const(string)[] lines,bool bottom,ref RenderInfo!B info,B.RenderContext rc,int* scroll){
+	void renderLobbyLines(SacForm!B sacForm,Vector2f position,Vector2f size,const(Array!char)[] lines,bool bottom,ref RenderInfo!B info,B.RenderContext rc,int* scroll){
 		if(scroll&&!lines.length) *scroll=0;
 		if(!lines.length) return;
 		auto scaling=defaultFormScaling(sacForm,info);
@@ -6251,11 +6251,11 @@ struct Renderer(B){
 		int scrolled=0;
 		if(scroll){
 			if(*scroll>0&&lobbyLinesScrolled<lines.length)
-				foreach(line;lines[lobbyLinesScrolled..$]) *scroll+=countLines(font,line,width);
+				foreach(ref line;lines[lobbyLinesScrolled..$]) *scroll+=countLines(font,line.data,width);
 			lobbyLinesScrolled=lines.length;
 			scrolled=max(0,*scroll);
 		}
-		if(bottom) while(first>0&&numLines<maxLines+scrolled) numLines+=countLines(font,lines[--first],width);
+		if(bottom) while(first>0&&numLines<maxLines+scrolled) numLines+=countLines(font,lines[--first].data,width);
 		if(scroll) *scroll=scrolled=min(scrolled,max(0,numLines-maxLines));
 		int skip=max(0,numLines-maxLines-scrolled); // (lines of the first shown message that are above the box)
 		int shown=0;
@@ -6263,9 +6263,9 @@ struct Renderer(B){
 		bindFont(font,rc);
 		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
 		auto y=offset.y+scaling*top;
-		foreach(message;lines[first..$]){
+		foreach(ref message;lines[first..$]){
 			if(shown>=maxLines) break;
-			wrapLines(font,message,width,(const(char)[] line){
+			wrapLines(font,message.data,width,(const(char)[] line){
 				if(skip>0){ skip--; return; }
 				if(shown++>=maxLines) return;
 				drawText(font,line,offset.x+scaling*left,y,settings,info,rc);

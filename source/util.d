@@ -295,7 +295,7 @@ struct Array(T){
 	private T* ptr;
 	private size_t _length;
 	private size_t _capacity;
-	T[] data()pure nothrow @nogc{ return ptr[0.._length]; }
+	inout(T)[] data()inout pure nothrow @nogc{ return ptr[0.._length]; }
 	@property size_t length()const pure nothrow @nogc{ return _length; }
 	alias opDollar=length;
 	@property size_t length(size_t newLength){
