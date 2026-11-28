@@ -858,13 +858,10 @@ class PathFinder(B){
 		}
 		auto nstart=roundToGrid(start,state);
 		auto nend=roundToGrid(end,state);
-		if(!unblocked(nend.expand,state)){
-			auto cand=closestUnblocked(nend.expand,3,state);
-			if(nend==cand) return false; // TODO
-			nend=cand;
-		}
+		if(!unblocked(nend.expand,state)) // (if there is no free cell close by, the target is in the void, see below)
+			nend=closestUnblocked(nend.expand,3,state);
 		auto startId=getComponentId(start,state),endId=getComponentId(end,state);
-		// target on another island: walk to the closest free cell of the own island instead
+		// target on another island or in the void: walk to the closest free cell of the own island instead
 		bool otherComponent=startId!=-1&&startId!=endId;
 		if(otherComponent){
 			auto targetCell=nend;
