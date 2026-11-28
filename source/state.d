@@ -584,20 +584,23 @@ struct Path{
 	Vector3f targetPosition;
 	int age=0;
 	private Array!Vector3f path;
+	bool unreachable=false; // the target cannot be reached (other island or void): the path leads to the closest free cell
 	mixin Assign;
 	void reset(){
 		age=0;
 		path.length=0;
 		targetPosition=Vector3f.init;
+		unreachable=false;
 	}
-	Vector3f nextTarget(B)(Vector3f currentPosition,Vector3f[2] hitbox,Vector3f newTarget,float radius,bool frontOfAIQueue,ObjectState!B state){
+	// targetUnreachable: the path is used up and the target cannot be reached
+	Vector3f nextTarget(B)(Vector3f currentPosition,Vector3f[2] hitbox,Vector3f newTarget,float radius,bool frontOfAIQueue,ObjectState!B state,out bool targetUnreachable){
 		// TODO: .xy is a hack to work around dynamic map shape
 		if((newTarget-targetPosition).xy.lengthsqr>directWalkDistance^^2)
 			reset();
 		++age;
 		if(frontOfAIQueue){
 			if(targetPosition!=newTarget||age>2*updateFPS){
-				if(state.findPath(path,currentPosition,newTarget,radius))
+				if(state.findPath(path,unreachable,currentPosition,newTarget,radius))
 					targetPosition=newTarget;
 				age=0;
 			}
@@ -614,6 +617,7 @@ struct Path{
 		while(path.length&&((path.back()-currentPosition).xy.lengthsqr<2.0f*directWalkDistance^^2||blocked(path.back())))
 			path.removeBack(1);
 		if(path.length) return path.back();
+		targetUnreachable=unreachable;
 		return newTarget;
 	}
 }
@@ -837,7 +841,7 @@ class PathFinder(B){
 		return tuple!("x","y")(cx,cy);
 	}
 	Heap!Entry heap;
-	bool findPath(ref Array!Vector3f path,Vector3f start,Vector3f end,float radius,ObjectState!B state){
+	bool findPath(ref Array!Vector3f path,ref bool unreachable,Vector3f start,Vector3f end,float radius,ObjectState!B state){
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.countFindPath(fpSw.peek);
 		if(path.length){ // check validity of existing path
@@ -859,9 +863,27 @@ class PathFinder(B){
 			if(nend==cand) return false; // TODO
 			nend=cand;
 		}
+		auto startId=getComponentId(start,state),endId=getComponentId(end,state);
+		// target on another island: walk to the closest free cell of the own island instead
+		bool otherComponent=startId!=-1&&startId!=endId;
+		if(otherComponent){
+			auto targetCell=nend;
+			int bestDistance=int.max;
+			foreach(short cx;0..xlen){
+				foreach(short cy;0..ylen){
+					if(componentIds[cx][cy]!=startId||!unblocked(cx,cy,state)) continue;
+					int candidate=(cx-targetCell.x)^^2+(cy-targetCell.y)^^2;
+					if(candidate<bestDistance){
+						bestDistance=candidate;
+						nend=tuple!("x","y")(cx,cy);
+					}
+				}
+			}
+		}
 		auto endpos=position(nend.expand,state);
 		if((start-end).lengthsqr<(end-endpos).lengthsqr){
 			path.length=0;
+			unreachable=otherComponent;
 			return true;
 		}
 		import std.datetime.stopwatch;
@@ -876,8 +898,7 @@ class PathFinder(B){
 		pred[nstart.x][nstart.y]=0x7f;
 		auto x=nstart.x,y=nstart.y;
 		dist[x][y]=0.0f;
-		auto startId=getComponentId(start,state),endId=getComponentId(end,state);
-		auto limit=startId==endId&&startId!=-1?4*8160:4*1024;
+		auto limit=startId!=-1&&(startId==endId||otherComponent)?4*8160:4*1024;
 		bool found=false;
 		auto bx=x,by=y;
 		float besth=float.infinity;
@@ -913,6 +934,7 @@ class PathFinder(B){
 			}
 		}
 		if(!found){ x=bx; y=by; }
+		unreachable=otherComponent&&found;
 		heap.clear();
 		path.length=0;
 		for(;;){
@@ -14234,12 +14256,17 @@ bool stopAndFaceTowards(B)(ref MovingObject!B object,Vector3f position,ObjectSta
 	return object.stop(object.facingTowards(position,state),state);
 }
 
-bool moveTowards(B)(ref MovingObject!B object,Vector3f ultimateTargetPosition,float acceptableRadius,ObjectState!B state,bool evade=true,bool maintainHeight=false,bool stayAboveGround=true,int targetId=0,bool disablePathfinding=false){
+bool moveTowards(B)(ref MovingObject!B object,Vector3f ultimateTargetPosition,float acceptableRadius,ObjectState!B state,bool evade=true,bool maintainHeight=false,bool stayAboveGround=true,int targetId=0,bool disablePathfinding=false,bool stopIfUnreachable=false){
 	auto distancesqr=(object.position.xy-ultimateTargetPosition.xy).lengthsqr;
 	auto isFlying=object.creatureState.movement==CreatureMovement.flying;
 	Vector3f targetPosition=ultimateTargetPosition;
+	bool unreachable=false;
 	if(isFlying||disablePathfinding) object.creatureAI.path.reset();
-	else targetPosition=object.creatureAI.path.nextTarget(object.position,object.relativeHitbox,ultimateTargetPosition,acceptableRadius,state.frontOfAIQueue(object.side,object.id),state);
+	else targetPosition=object.creatureAI.path.nextTarget(object.position,object.relativeHitbox,ultimateTargetPosition,acceptableRadius,state.frontOfAIQueue(object.side,object.id),state,unreachable);
+	if(unreachable&&stopIfUnreachable){ // walked to the closest reachable point: stop instead of pushing into the void
+		object.stopMovement(state);
+		return true;
+	}
 	if(isFlying){
 		if(distancesqr>(0.1f*object.speed(state))^^2){ // TODO: replace with something in the style of the code below?
 			auto flyingHeight=object.position.z-state.getHeight(object.position);
@@ -14322,7 +14349,7 @@ bool moveTowards(B)(ref MovingObject!B object,Vector3f ultimateTargetPosition,fl
 	return false;
 }
 
-bool moveTo(B)(ref MovingObject!B object,Vector3f targetPosition,float targetFacing,ObjectState!B state,bool evade=true,bool maintainHeight=false,bool stayAboveGround=true,int targetId=0,bool disablePathfinding=false){
+bool moveTo(B)(ref MovingObject!B object,Vector3f targetPosition,float targetFacing,ObjectState!B state,bool evade=true,bool maintainHeight=false,bool stayAboveGround=true,int targetId=0,bool disablePathfinding=false,bool stopIfUnreachable=false){
 	auto distancesqr=(object.position.xy-targetPosition.xy).lengthsqr;
 	if(distancesqr>0.25f){
 		if(object.creatureAI.blockedDestination==targetPosition){
@@ -14330,7 +14357,7 @@ bool moveTo(B)(ref MovingObject!B object,Vector3f targetPosition,float targetFac
 			object.stopMovement(state);
 			return false;
 		}
-		if(object.moveTowards(targetPosition,0.0f,state,evade,maintainHeight,stayAboveGround,targetId,disablePathfinding)){
+		if(object.moveTowards(targetPosition,0.0f,state,evade,maintainHeight,stayAboveGround,targetId,disablePathfinding,stopIfUnreachable)){
 			object.creatureAI.blockedDestination=targetPosition;
 			return false;
 		}
@@ -16087,7 +16114,7 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case CommandType.move:
 			auto targetPosition=object.creatureAI.order.getTargetPosition(state);
-			if(!object.moveTo(targetPosition,object.creatureAI.order.targetFacing,state))
+			if(!object.moveTo(targetPosition,object.creatureAI.order.targetFacing,state,true,false,true,0,false,true))
 				object.clearOrder(state);
 			break;
 		case CommandType.guard:
@@ -31933,9 +31960,9 @@ final class ObjectState(B){ // (update logic)
 		applyEdgeChanges();
 		return true;
 	}
-	bool findPath(ref Array!Vector3f path,Vector3f start,Vector3f target,float radius){
+	bool findPath(ref Array!Vector3f path,ref bool unreachable,Vector3f start,Vector3f target,float radius){
 		applyEdgeChanges();
-		return pathFinder.findPath(path,start,target,radius,this);
+		return pathFinder.findPath(path,unreachable,start,target,radius,this);
 	}
 	int frame=0;
 	auto rng=MinstdRand0(1); // TODO: figure out what rng to use
