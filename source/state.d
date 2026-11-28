@@ -2898,16 +2898,18 @@ struct ParticleContext(B){
 	auto uniformDirection(T=float,int n=3)(){ return rng.uniformDirection!(T,n)(); }
 	auto uniformDisk(T=float,int n=3)(Vector!(T,n) position,float radius){ return rng.uniformDisk!(T,n)(position,radius); }
 	auto normal(T=float)(){ return rng.normal!T(); }
+	// terrain queries see the terrain at the emission (the particle function declares fTerrain)
+	enum noTerrainMessage="terrain query without terrain history: declare fTerrain for the particle function";
 	bool isOnGround(Vector3f position){
-		if(!terrain) return state_.isOnGround(position);
+		assert(terrain,noTerrainMessage);
 		return state_.map.isOnGroundWith(position,EmitterTerrain!B.Edges(terrain));
 	}
 	float getGroundHeight(Vector3f position){
-		if(!terrain) return state_.getGroundHeight(position);
+		assert(terrain,noTerrainMessage);
 		return state_.map.getGroundHeightWith(position,*terrain,EmitterTerrain!B.Edges(terrain));
 	}
 	float getHeight(Vector3f position){
-		if(!terrain) return state_.getHeight(position);
+		assert(terrain,noTerrainMessage);
 		return state_.map.getHeightWith(position,*terrain,EmitterTerrain!B.Edges(terrain));
 	}
 	void addParticle(ParticleKind kind,bool sideFiltered)(Particle!(B,kind,sideFiltered) particle){
@@ -3092,7 +3094,9 @@ void callParticleFunction(B)(int index,ref ubyte[maxParticleArgsSize] args,Parti
 // - the longest lifetime: @particleLifetime(frames), or a function fMaxLifetime(B)(args) (same arguments as f),
 // - for particles that bump off the ground: fReach(B)(args), the horizontal box they can reach (start box grown by
 //   the largest horizontal speed times the longest lifetime; bounces only change the vertical velocity).
-// Terrain queries of particle functions use the current terrain, unless the emitter records the terrain anyway.
+// - for particle functions that query the terrain (state.getHeight, getGroundHeight, isOnGround): fTerrain(B)(args),
+//   the horizontal box that contains all queried positions. The emitter then records the terrain there, and the
+//   queries see the terrain as it was at the emission (particles only depend on the game state at the emission).
 struct particleLifetime{ int frames; }
 int particleMaxLifetime(alias f,B,P...)(P args){
 	enum name=__traits(identifier,f);
@@ -3141,6 +3145,16 @@ bool particleReach(alias f,B,P...)(out Vector3f[2] box,P args){
 		return !isNaN(box[0].x);
 	}else return false;
 }
+bool particleTerrain(alias f,B,P...)(out Vector3f[2] box,P args){
+	enum name=__traits(identifier,f);
+	static if(__traits(compiles,mixin(name~"Terrain!B"))){
+		box=mixin(name~"Terrain!B")(args);
+		return true;
+	}else return false;
+}
+Vector3f[2] boxUnion(Vector3f[2] a,Vector3f[2] b){
+	return [Vector3f(min(a[0].x,b[0].x),min(a[0].y,b[0].y),min(a[0].z,b[0].z)),Vector3f(max(a[1].x,b[1].x),max(a[1].y,b[1].y),max(a[1].z,b[1].z))];
+}
 int[4] terrainRectangle(Vector3f[2] box,bool[][] edges){ // the vertices [i0,i1]×[j0,j1] around a box, clamped to the map
 	int clampJ(int j){ return max(0,min(j,cast(int)edges.length-1)); }
 	int clampI(int i){ return max(0,min(i,cast(int)edges[0].length-1)); }
@@ -3176,10 +3190,11 @@ void continueParticles(alias f,B,T...)(ObjectState!B state,ref int emitter,T arg
 	ubyte[maxParticleArgsSize] packed;
 	packParticleArgs!P(packed,params);
 	auto maxLifetime=particleMaxLifetime!(f,B)(params);
-	Vector3f[2] reach;
+	Vector3f[2] reach,queried;
 	bool bounces=particleReach!(f,B)(reach,params);
+	bool queries=particleTerrain!(f,B)(queried,params);
 	int[4] rect;
-	if(bounces) rect=terrainRectangle(reach,state.map.edges);
+	if(bounces||queries) rect=terrainRectangle(bounces&&queries?boxUnion(reach,queried):bounces?reach:queried,state.map.edges);
 	auto emitters=&state.obj.opaqueObjects.particleEmitters;
 	bool updated=emitters.updateFrame==state.frame;
 	auto birth=updated?state.frame:state.frame-1;
@@ -3189,7 +3204,7 @@ void continueParticles(alias f,B,T...)(ObjectState!B state,ref int emitter,T arg
 	int maxGroup=0;
 	foreach(k;0..numParts){
 		groups[k]=particlePartGroup!(f,B)(k,params);
-		tracksTerrain[k]=bounces&&SacParticle!B.bumpsOffGround(particleTypeOfGroup(groups[k]));
+		tracksTerrain[k]=queries||bounces&&SacParticle!B.bumpsOffGround(particleTypeOfGroup(groups[k]));
 		maxGroup=max(maxGroup,groups[k]);
 	}
 	emitters.group(maxGroup); // allocate the groups before taking pointers into them
@@ -3233,6 +3248,7 @@ void continueParticles(alias f,B,T...)(ObjectState!B state,ref int emitter,T arg
 			auto group=&emitters.groups[groups[k]];
 			*group~=move(newEmitter);
 			current[k]=&(*group)[$-1];
+			if(tracksTerrain[k]) recordTerrain(*current[k],state); // the terrain at the emission
 		}
 	}
 	foreach(k;0..numParts) current[k].maxLifetime=max(current[k].maxLifetime,maxLifetime);
@@ -3248,7 +3264,9 @@ void recordTerrain(B)(ref ParticleEmitter!B emitter,ObjectState!B state){
 	if(emitter.terrainRuns.length&&!transient&&key==emitter.terrainKey) return;
 	emitter.terrainKey=key;
 	state.applyEdgeChanges();
-	auto displacement=ObjectState!B.Displacement(state);
+	// only the effects that can reach the recorded vertices (same values as ObjectState!B.Displacement)
+	auto displacement=ObjectState!B.Displacement(state).restrictedTo(10.0f*emitter.terrainI,10.0f*emitter.terrainJ,
+		10.0f*(emitter.terrainI+emitter.terrainWidth-1),10.0f*(emitter.terrainJ+emitter.terrainHeight-1));
 	auto edges=state.map.edges;
 	auto offset=cast(int)emitter.terrainDisplacements.length;
 	auto heights=state.map.heights;
@@ -3346,9 +3364,14 @@ struct EmitterTerrain(B){
 	bool set(int frame){ // false if no terrain was recorded
 		auto runs=emitter.terrainRuns.data;
 		if(!runs.length) return false;
-		int k=0;
-		while(k+1<runs.length&&runs[k+1].frame<=frame) k++;
-		offset=runs[k].offset;
+		// last run with runs[k].frame<=frame (or the first one)
+		int l=0,r=cast(int)runs.length-1;
+		while(l<r){
+			auto m=(l+r+1)/2;
+			if(runs[m].frame<=frame) l=m;
+			else r=m-1;
+		}
+		offset=runs[l].offset;
 		return true;
 	}
 }
@@ -3765,6 +3788,7 @@ struct SpeedUp(B){
 	int creature;
 	int framesLeft;
 	int particleEmitter=0; // particle emitter handle (speedUpParticles)
+	float fmul=2.0f; // SPEL argument fmul (spup 2.0, run! 2.25): running speed ×fmul, flying speed ×(1+0.5·(fmul-1))
 }
 struct SpeedUpShadow(B){
 	int creature;
@@ -10239,6 +10263,8 @@ void drainMana(B)(ref MovingObject!B object,float amount,ObjectState!B state){
 
 void giveMana(B)(ref MovingObject!B object,float amount,ObjectState!B state){
 	if(object.creatureStats.effects.manaBlocked) return;
+	// original: every mana gain (but not mana loss) is multiplied by stat 20
+	if(amount>0.0f) amount*=object.sacObject.manaGainFactor;
 	object.creatureStats.mana=min(object.creatureStats.mana+amount,object.creatureStats.maxMana);
 }
 
@@ -12189,8 +12215,10 @@ bool guardian(B)(int side,SacSpell!B spell,int target,ObjectState!B state){
 			return false;
 		obj.unselect(state);
 		obj.removeFromGroups(state);
-		obj.clearOrderQueue(state);
+		obj.clearOrderQueue(state); // original 0x45e840: order 5 (guard object) on the building replaces all orders
+		obj.creatureAI.targetId=0;
 		obj.creatureStats.effects.isGuardian=true;
+		obj.creatureStats.effects.guardianBuilding=buildingId;
 		state.addEffect(Guardian(obj.id,buildingId));
 		return true;
 	},()=>false)(target,side,state);
@@ -12204,11 +12232,13 @@ bool speedUp(B)(ref MovingObject!B object,SacSpell!B spell,float duration,Object
 	object.creatureStats.effects.numSpeedUps+=1;
 	if(object.creatureStats.effects.speedUpFrame==-1)
 		object.creatureStats.effects.speedUpFrame=state.frame;
-	state.addEffect(SpeedUp!B(object.id,cast(int)(duration*updateFPS)));
+	state.addEffect(SpeedUp!B(object.id,cast(int)(duration*updateFPS),0,spell.spellArgFloat("fmul",2.0f)));
 	return true;
 }
 bool speedUp(B)(ref MovingObject!B object,SacSpell!B spell,ObjectState!B state){
-	auto duration=(object.isWizard?spell.duration*0.2f:spell.duration*1000.0f/object.creatureStats.maxHealth)+0.5f;
+	// original (SpeedupStart): wizard 10·duration ticks, creature 60000/maxHP·duration ticks.
+	// the speed itself ramps up and down separately (updateSpeedUpBonus).
+	auto duration=object.isWizard?spell.duration*(10.0f/60.0f):spell.duration*1000.0f/object.creatureStats.maxHealth;
 	return speedUp(object,spell,duration,state);
 }
 bool speedUp(B)(int creature,SacSpell!B spell,ObjectState!B state){
@@ -13189,6 +13219,7 @@ bool getMeanstalkGroundPos(B)(ref Vector3f position,ObjectState!B state){
 void animateMeanstalkSpawn(B)(Vector3f position,ObjectState!B state){
 	state.emitParticles!meanstalkSpawnParticles(position);
 }
+Vector3f[2] meanstalkSpawnParticlesTerrain(B)(Vector3f position){ return grownBox(position,5.0f/1.5f); } // queried terrain
 @particleLifetime(159) @particleType(ParticleType.dirt) void meanstalkSpawnParticles(B)(Vector3f position,ParticleContext!B state){
 	enum numParticles=64;
 	auto sacParticle=SacParticle!B.get(ParticleType.dirt);
@@ -14742,6 +14773,8 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 		target=meleeAttackTarget(object,state); // TODO: share melee hitbox computation?
 		if(target&&target!=targetId&&!isValidEnemyAttackTarget(targetId,object.side,state))
 			target=0;
+		if(target&&!object.isInGuardianRange(targetId,state)) // 0x4950d0
+			target=0;
 	}
 	auto targetHitbox=state.objectById!((ref obj,meleeHitboxCenter,attackerSide){
 		static if(is(typeof(obj)==MovingObject!B)){
@@ -14957,6 +14990,117 @@ bool advance(B)(ref MovingObject!B object,Vector3f targetPosition,ObjectState!B 
 		if(object.retreatFromDanger(state)||object.attack(object.creatureAI.targetId,state))
 			return true;
 	return false;
+}
+
+// Guardian spell, as in the original (GuardianSpellRun 0x45ef10, 0x45e840, 0x45e980, 0x493eb4, 0x494d60,
+// 0x494fd0, 0x4950d0): the guardian has order 5 ("guard object") on its building and picks targets with the
+// guard-object rule centred on the building's position. Melee guardians only consider and only hit targets
+// whose feet are within 50 (3D) of the building's position. Ranged guardians consider targets within
+// 10 + range of the building's position. A guardian more than 50 from the building drops its target and
+// orders (see updateGuardian) and walks back.
+enum guardianLeashRange=50.0f; // 0x4c0200: 2500
+
+Vector3f guardianBuildingPosition(B)(ref MovingObject!B object,ObjectState!B state){
+	auto building=object.creatureStats.effects.guardianBuilding;
+	if(!building) return Vector3f.init;
+	return state.buildingById!((ref bldg,state)=>bldg.position(state),()=>Vector3f.init)(building,state);
+}
+
+// 0x4950d0: a guardian does not hit a melee target more than 50 from its building.
+bool isInGuardianRange(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
+	if(!object.isGuardian) return true;
+	auto buildingPosition=object.guardianBuildingPosition(state);
+	if(isNaN(buildingPosition.x)||!state.isValidTarget(targetId)) return true;
+	auto targetPosition=state.objectById!((ref obj)=>obj.position)(targetId);
+	return (targetPosition-buildingPosition).lengthsqr<=guardianLeashRange^^2;
+}
+
+float guardianTargetValue(B)(ref CenterProximityEntry entry,Vector3f center,float range,bool ranged,int lastAttackerId,int currentTargetId,ObjectState!B state){
+	auto position=Vector3f(entry.position.x,entry.position.y,entry.height); // feet
+	auto distancesqr=(position-center).lengthsqr;
+	float value;
+	if(ranged){ // 0x494d60: hostile ability, reach 10, limit checked before the bonuses
+		auto limit=10.0f+range;
+		if(distancesqr>limit^^2) return -1.0f;
+		value=1.0f-0.5f*distancesqr/limit^^2;
+	}else{
+		if(distancesqr>guardianLeashRange^^2) return -1.0f; // 0x494fd0
+		auto distance=sqrt(distancesqr);
+		auto near=distance<range?1.0f-0.75f*distance/range:0.25f*range/distance;
+		value=near*near*state.dangerGrid.dangerFactor(entry.position);
+	}
+	if(entry.id==lastAttackerId) value*=1.2f;
+	if(entry.id==currentTargetId) value*=1.3f;
+	return value;
+}
+
+int updateGuardianTarget(B)(ref MovingObject!B object,Vector3f buildingPosition,ObjectState!B state){
+	static bool filter(ref CenterProximityEntry entry,int side,ObjectState!B state,Vector3f center,float range,bool ranged,float threshold,int lastAttackerId,int currentTargetId){
+		if(!state.isVisibleToSide(side,entry.id,entry.side)) return false;
+		// the threshold is compared with the value before the ranking scale (0x494bd2)
+		return guardianTargetValue(entry,center,range,ranged,lastAttackerId,currentTargetId,state)>threshold;
+	}
+	static float priority(T...)(ref CenterProximityEntry entry,T args){
+		auto state=args[$-7];
+		auto center=args[$-6], range=args[$-5], ranged=args[$-4];
+		auto lastAttackerId=args[$-2], currentTargetId=args[$-1];
+		auto value=guardianTargetValue(entry,center,range,ranged,lastAttackerId,currentTargetId,state);
+		if(entry.isStatic) return value; // buildings: scale 1
+		return value*(ranged?2.0f:1.25f); // creatures: 1.25 (melee), 2 (abilities)
+	}
+	static bool scarabFilter(ref CenterProximityEntry entry,ObjectState!B state,Vector3f center,float limit){
+		if(!entry.isVisibleToAI) return false;
+		if((Vector3f(entry.position.x,entry.position.y,entry.height)-center).lengthsqr>limit^^2) return false;
+		if(state.movingObjectById!((ref obj)=>obj.creatureStats.health==obj.creatureStats.maxHealth,()=>true)(entry.id))
+			return false;
+		return true;
+	}
+	enum queryMargin=50.0f; // proximity entries are hitbox centres; the exact test uses the feet
+	if(state.frontOfAIQueue(object.side,object.id)){
+		auto ra=object.rangedAttack;
+		if(ra&&ra.tag==SpellTag.scarabShoot){
+			auto limit=10.0f+ra.range;
+			object.creatureAI.targetId=state.proximity.lowestHealthCreatureInRange!scarabFilter(object.side,object.id,buildingPosition,limit+queryMargin,state,state,buildingPosition,limit);
+		}else{
+			// 0x493eb4: guard object; d = creature's distance from the guarded object
+			auto creatureDistance=sqrt((object.position-buildingPosition).lengthsqr);
+			auto n=creatureDistance<100.0f?1.0f-0.0075f*creatureDistance:25.0f/creatureDistance;
+			auto threshold=1.0f-n*n;
+			auto sideType=state.sideType(object.side);
+			if(sideType==SideType.shinyBot) threshold*=1.0f/3.0f; // 0x4c1164: side with a computer controller
+			bool ranged=!!ra;
+			// range 50 for creatures of a human wizard (wizard +0xb80 = 0), 100 otherwise
+			float range=ranged?ra.range:sideType==SideType.human?50.0f:100.0f;
+			float maxHeight=ranged?float.infinity:object.maxTargetHeight(state);
+			auto queryRadius=(ranged?10.0f+range:guardianLeashRange)+queryMargin;
+			auto lastAttackerId=object.creatureAI.lastAttackerId, currentTargetId=object.creatureAI.targetId;
+			object.creatureAI.targetId=state.proximity.closestEnemyInRange!(filter,priority)(object.side,buildingPosition,queryRadius,EnemyType.all,state,maxHeight,object.side,state,buildingPosition,range,ranged,threshold,lastAttackerId,currentTargetId);
+		}
+	}
+	if(!state.isValidTarget(object.creatureAI.targetId)) object.creatureAI.targetId=0;
+	return object.creatureAI.targetId;
+}
+
+bool guardBuilding(B)(ref MovingObject!B object,ObjectState!B state){
+	auto building=object.creatureStats.effects.guardianBuilding;
+	auto buildingPosition=object.guardianBuildingPosition(state);
+	if(isNaN(buildingPosition.x)) return false;
+	if(!state.trig.cinematics&&object.isAggressive(state)){
+		if(auto targetId=object.updateGuardianTarget(buildingPosition,state))
+			if(object.retreatFromDanger(state)||object.attack(targetId,state))
+				return true;
+	}else object.creatureAI.targetId=0;
+	// order 5 executor (0x46e022): approach the guarded object's position until within its radius + 10
+	auto radius=state.buildingById!((ref bldg,state)=>bldg.boundingRadius(state),()=>0.0f)(building,state);
+	if(!object.moveWithinRange2D(buildingPosition,radius+10.0f,state)){
+		object.stopMovement(state);
+		object.stopTurning(state);
+		if(object.creatureState.movement==CreatureMovement.flying){
+			object.creatureState.targetFlyingHeight=float.nan;
+			object.pitch(0.0f,state);
+		}
+	}
+	return true;
 }
 
 bool runAway(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B state){
@@ -15994,6 +16138,7 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 				object.stop(state);
 				break;
 			}
+			if(object.isGuardian&&object.guardBuilding(state)) break;
 			if(object.sacObject.hasPeasantFSM) object.absorbHerdGrudges(state);
 			if(object.isPeasant){
 				if(auto shelter=state.proximity.closestPeasantShelterInRange(object.side,object.position,shelterDistance,state)){
@@ -16686,6 +16831,7 @@ void updateGhostHealth(B)(ref MovingObject!B object){
 
 void updateCreatureStats(B)(ref MovingObject!B object, ObjectState!B state){
 	object.updateGhostHealth();
+	object.updateSpeedUpBonus(state);
 	if(object.isRegenerating) with(object.creatureStats){
 		auto factor=maxMana==0.0f?1.0f:mana/maxMana;
 		object.heal(factor*max(0.0f,regeneration*effects.poisonRegeneration)/updateFPS,state);
@@ -16695,7 +16841,7 @@ void updateCreatureStats(B)(ref MovingObject!B object, ObjectState!B state){
 	if(object.isGuardian)
 		object.heal(1000.0f/(60*updateFPS),state);
 	if(object.creatureState.mode.canRegenerateMana&&(object.creatureStats.mana<object.creatureStats.maxMana||object.isGhost))
-		object.giveMana(state.manaRegenAt(object.side,object.position)/updateFPS,state);
+		object.giveMana(state.manaRegenAt(object.side,object.position,object.creatureStats.maxMana-object.creatureStats.mana)/updateFPS,state);
 	if(object.creatureState.mode.among(CreatureMode.meleeMoving,CreatureMode.meleeAttacking) && object.hasAttackTick(state)){
 		object.creatureState.mode=CreatureMode.meleeAttacking;
 		if(auto target=object.meleeAttackTarget(state)){ // TODO: factor this out into its own function?
@@ -17620,6 +17766,7 @@ bool unguardian(B)(ref Guardian guardian,ObjectState!B state){
 	return state.movingObjectById!((ref obj,state){
 		if(!obj.creatureStats.effects.isGuardian) return false;
 		obj.creatureStats.effects.isGuardian=false;
+		obj.creatureStats.effects.guardianBuilding=0;
 		return true;
 	},()=>false)(guardian.creature,state)
 		& state.buildingById!((ref bldg,creature,state){
@@ -17675,18 +17822,15 @@ bool updateGuardian(B)(ref Guardian guardian,ObjectState!B state){
 			unguardian(guardian,state);
 			return false;
 		}
-		if((creaturePosition-buildingPosition).lengthsqr>50.0f^^2){
-			auto dir=(creaturePosition-buildingPosition).normalized;
-			auto position=buildingPosition+20.0f*dir;
-			position.z=state.getHeight(position);
-			auto facing=atan2(dir.x,-dir.y);
-			auto order=Order(CommandType.move,OrderTarget(TargetType.terrain,0,position),facing);
-			state.movingObjectById!((ref obj,order,state){
-				if(obj.creatureAI.order.command==CommandType.move&&(obj.creatureAI.order.target.position-buildingPosition).lengthsqr<50.0f^^2)
-					return true;
-				return obj.order(order,state);
-			},()=>false)(creature,order,state);
-		}
+		// original 0x45e980: if the creature's feet are more than 50 (3D) from the building's position and its
+		// current order is not "guard the building", the guard order is issued again, dropping other orders and
+		// the automatically chosen target. Here "guard the building" is a guardian with no order (guardBuilding).
+		auto buildingBase=state.buildingById!((ref bldg,state)=>bldg.position(state),()=>Vector3f.init)(building,state);
+		state.movingObjectById!((ref obj,buildingBase,state){
+			if((obj.position-buildingBase).lengthsqr<=guardianLeashRange^^2) return;
+			obj.creatureAI.targetId=0;
+			if(!obj.creatureAI.order.command.among(CommandType.none,CommandType.cinematicIdle)) obj.clearOrderQueue(state);
+		},(){})(creature,buildingBase,state);
 		with(GuardianStatus) if(status.among(disappearingAtBuilding,disappearingAtCreature)&&frame==numFramesToDisappear){
 			unguardian(guardian,state);
 			return false;
@@ -17745,33 +17889,42 @@ bool updateSpeedUp(B)(ref SpeedUp!B speedUp,ObjectState!B state){
 	with(speedUp){
 		if(!state.isValidTarget(creature,TargetType.creature)) return false;
 		framesLeft-=1;
-		return state.movingObjectById!((ref obj,framesLeft,state){
-			enum coolDownTime=(1.0f*updateFPS);
-			void remove(){
-				if(framesLeft+1>=coolDownTime){
-					obj.creatureStats.effects.numSpeedUps-=1;
-					if(!obj.creatureStats.effects.numSpeedUps)
-						obj.creatureStats.effects.speedUpFrame=-1;
-				}
-			}
-			if(obj.health==0.0f){
-				remove();
-				framesLeft=0;
+		return state.movingObjectById!((ref obj,framesLeft,fmul,state){
+			// original (SpeedupRun): while active, target running speed ×fmul and target flying speed ×(1+0.5·(fmul-1)).
+			// the actual speed approaches the target gradually (updateSpeedUpBonus), also after the effect ends.
+			if(obj.health==0.0f) framesLeft=0;
+			if(!framesLeft){
+				// like removing the SPED effect name in the original: a new speed up can be applied from now on
+				obj.creatureStats.effects.numSpeedUps-=1;
+				if(!obj.creatureStats.effects.numSpeedUps)
+					obj.creatureStats.effects.speedUpFrame=-1;
+				return false;
 			}
 			if(obj.creatureStats.effects.speedUpUpdateFrame!=state.frame){
 				obj.creatureStats.effects.speedUp=1.0f;
+				obj.creatureStats.effects.speedUpFlying=1.0f;
 				obj.creatureStats.effects.speedUpUpdateFrame=state.frame;
 			}
-			if(!framesLeft) return false;
-			//float speedUpFactor=1.75f^^min(1.0f,framesLeft*(1.0f/(0.5f*updateFPS)));
-			float speedUpFactor=1.0f+0.75f*min(1.0f,framesLeft*(1.0f/coolDownTime));
-			obj.creatureStats.effects.speedUp*=speedUpFactor;
-			if(framesLeft>=coolDownTime){
-				state.continueParticles!speedUpParticles(speedUp.particleEmitter,obj.hitbox);
-				state.addEffect(SpeedUpShadow!B(obj.id,obj.position,obj.rotation,obj.scale,obj.animationState,obj.frame));
-			}else remove();
+			obj.creatureStats.effects.speedUp*=fmul;
+			obj.creatureStats.effects.speedUpFlying*=1.0f+0.5f*(fmul-1.0f);
+			state.continueParticles!speedUpParticles(speedUp.particleEmitter,obj.hitbox);
+			state.addEffect(SpeedUpShadow!B(obj.id,obj.position,obj.rotation,obj.scale,obj.animationState,obj.frame));
 			return true;
-		},()=>false)(creature,framesLeft,state);
+		},()=>false)(creature,framesLeft,fmul,state);
+	}
+}
+// original (0x45a670): the current stat approaches the target stat by 10 units per tick (CRE8 units, 0.01 m/s each)
+enum speedUpRampPerFrame=10.0f*0.01f*60.0f/updateFPS;
+void updateSpeedUpBonus(B)(ref MovingObject!B object,ObjectState!B state){
+	static float approach(float current,float target,float step){
+		return current<target?min(current+step,target):max(current-step,target);
+	}
+	with(object.creatureStats){
+		bool active=effects.speedUpUpdateFrame==state.frame; // set by updateSpeedUp, which runs before the creatures
+		auto runningTarget=active?runningSpeed*(effects.speedUp-1.0f):0.0f;
+		auto flyingTarget=active?flyingSpeed*(effects.speedUpFlying-1.0f):0.0f;
+		effects.speedUpBonus=approach(effects.speedUpBonus,runningTarget,speedUpRampPerFrame);
+		effects.speedUpBonusFlying=approach(effects.speedUpBonusFlying,flyingTarget,speedUpRampPerFrame);
 	}
 }
 
@@ -20266,6 +20419,7 @@ void animateGraspingVinesCastingTarget(B)(ref MovingObject!B obj,ObjectState!B s
 	hitbox[0].z=0.0f;
 	state.emitParticles!graspingVinesCastingTargetParticles(hitbox,0.6f*getScale(obj).length);
 }
+Vector3f[2] graspingVinesCastingTargetParticlesTerrain(B)(Vector3f[2] hitbox,float scale){ return hitbox; } // queried terrain
 @particleLifetime(31) @particleType(ParticleType.dirt) void graspingVinesCastingTargetParticles(B)(Vector3f[2] hitbox,float scale,ParticleContext!B state){
 	enum numParticles=16;
 	auto sacParticle=SacParticle!B.get(ParticleType.dirt);
@@ -20847,6 +21001,7 @@ Vector3f[2] rockBurstParticlesReach(B)(Vector3f position,int numParticles,float 
 		state.addParticle(Particle!B(sacParticle,pposition,velocity,scale,lifetime,frame));
 	}
 }
+Vector3f[2] eruptDustParticlesTerrain(B)(Vector3f eruptPosition,float range,float damageRange){ return grownBox(eruptPosition,max(abs(range),abs(damageRange))); } // queried terrain
 @particleLifetime(31) @particleType(ParticleType.dust) void eruptDustParticles(B)(Vector3f eruptPosition,float range,float damageRange,ParticleContext!B state){
 	enum numParticles=24;
 	auto sacParticle=SacParticle!B.get(ParticleType.dust);
@@ -22301,6 +22456,7 @@ bool updateFrozenGroundSnowball(B)(ref FrozenGroundSnowball!B frozenGroundSnowba
 		return true;
 	}
 }
+Vector3f[2] frozenGroundShardParticlesTerrain(B)(Vector3f center,float prevDist,float curDist){ return grownBox(center,max(abs(prevDist),abs(curDist))); } // queried terrain
 @particleLifetime(31) @particleType(ParticleType.shard) void frozenGroundShardParticles(B)(Vector3f center,float prevDist,float curDist,ParticleContext!B state){
 	auto sacParticle=SacParticle!B.get(ParticleType.shard);
 	enum numParticles=150;
@@ -22464,6 +22620,7 @@ void wallTargets(alias f,alias filter=None,bool keepNonObstacles=false,B,T...)(W
 enum firewallGain=3.0f;
 // a flame where a growing firewall reaches
 int firewallGrowthParticlesMaxLifetime(B)(Vector3f base,Vector2f direction){ return 2*SacParticle!B.get(ParticleType.firy).numFrames; }
+Vector3f[2] firewallGrowthParticlesTerrain(B)(Vector3f base,Vector2f direction){ return grownBox(base,(0.9f+0.45f*Firewall!B.wallThickness)*direction.length); } // queried terrain
 @particleType(ParticleType.firy) void firewallGrowthParticles(B)(Vector3f base,Vector2f direction,ParticleContext!B state){
 	auto sacParticle=SacParticle!B.get(ParticleType.firy);
 	auto numFrames=sacParticle.numFrames;
@@ -22477,6 +22634,7 @@ int firewallGrowthParticlesMaxLifetime(B)(Vector3f base,Vector2f direction){ ret
 }
 // the flames of a firewall (see Firewall.get, scale and height)
 int firewallParticlesMaxLifetime(B)(Vector3f center,Vector2f direction,float left,float right,float top,int wallFrame){ return SacParticle!B.get(ParticleType.firewall).numFrames; }
+Vector3f[2] firewallParticlesTerrain(B)(Vector3f center,Vector2f direction,float left,float right,float top,int wallFrame){ return boxAround(center+left*Vector3f(direction.x,direction.y,0.0f),center+right*Vector3f(direction.x,direction.y,0.0f),0.0f); } // queried terrain
 @particleType(ParticleType.firewall) void firewallParticles(B)(Vector3f center,Vector2f direction,float left,float right,float top,int wallFrame,ParticleContext!B state){
 	auto sacParticle=SacParticle!B.get(ParticleType.firewall);
 	auto numFrames=sacParticle.numFrames;
@@ -22821,6 +22979,7 @@ Vector3f vinewallVineSpawnPosition(B)(ref Vinewall!B vinewall,ObjectState!B stat
 
 // five particles around something that grows out of the ground
 int sproutParticlesParticleGroup(B)(Vector3f base,ParticleType type,float size){ return particleGroup(type); }
+Vector3f[2] sproutParticlesTerrain(B)(Vector3f base,ParticleType type,float size){ return grownBox(base,0.5f*abs(size)); } // queried terrain
 @particleLifetime(31) void sproutParticles(B)(Vector3f base,ParticleType type,float size,ParticleContext!B state){
 	auto sacParticle=SacParticle!B.get(type);
 	enum numParticles=5;
@@ -23039,6 +23198,7 @@ bool wallOfSpikesSpike(B)(ref MovingObject!B obj,ref WallOfSpikes!B wallOfSpikes
 	state.emitParticles!spikeHitParticles(spikePosition,wallOfSpikes.spikeScale);
 	return true;
 }
+Vector3f[2] spikeHitParticlesTerrain(B)(Vector3f spikePosition,float spikeScale){ return grownBox(spikePosition,1.5f*abs(spikeScale)); } // queried terrain
 @particleLifetime(63) @particleType(ParticleType.dirt) void spikeHitParticles(B)(Vector3f spikePosition,float spikeScale,ParticleContext!B state){
 	auto sacParticle=SacParticle!B.get(ParticleType.dirt);
 	enum numParticles=25;
@@ -24147,6 +24307,7 @@ void animateGroundForCow(B)(Vector3f position,int frame,ObjectState!B state){
 	state.emitParticles!groundForCowParticles(position);
 	if(frame%(updateFPS/10)==0) state.addEffect(ScreenShake(position,updateFPS/10,0.2f*float(frame+updateFPS/6)/updateFPS,60.0f));
 }
+Vector3f[2] groundForCowParticlesTerrain(B)(Vector3f position){ return grownBox(position,3.0f); } // queried terrain
 @particleLifetime(31) @particleType(ParticleType.dirt) void groundForCowParticles(B)(Vector3f position,ParticleContext!B state){
 	enum range=3.0f;
 	enum numParticles=3;
@@ -30949,6 +31110,14 @@ void addToProximitySingle(T,B)(ref T obj, ObjectState!B state){
 	}else static assert(0);
 }
 
+void addManaDemand(B)(ref MovingObject!B object,ObjectState!B state){
+	// needs to be kept in synch with the mana regeneration condition in updateCreatureStats
+	if(!object.creatureState.mode.canRegenerateMana) return;
+	auto missingMana=object.creatureStats.maxMana-object.creatureStats.mana;
+	if(missingMana<=0.0f) return;
+	state.proximity.addManaDemand(object.side,object.position,missingMana);
+}
+
 void addVinesToProximity(B)(ObjectState!B state){
 	foreach(ref vines;state.obj.opaqueObjects.effects.graspingViness.data){
 		if(isNaN(vines.preTeleportPosition.x)) continue;
@@ -31077,6 +31246,8 @@ struct ManaEntry{
 	Vector3f position;
 	float radius;
 	float rate;
+	bool split=false; // rate is shared among receivers proportionally to their missing mana (manahoar)
+	float demand=0.0f; // total missing mana of all receivers in range (only used if split)
 }
 struct ManaEntries{
 	int version_=0;
@@ -31089,7 +31260,7 @@ struct ManaEntries{
 		}
 		entries~=entry;
 	}
-	float manaRegenAt(B)(int version_,int side,Vector3f position,ObjectState!B state){
+	float manaRegenAt(B)(int version_,int side,Vector3f position,float missingMana,ObjectState!B state){
 		if(this.version_!=version_){
 			entries.length=0;
 			this.version_=version_;
@@ -31098,10 +31269,26 @@ struct ManaEntries{
 		foreach(ref entry;entries.data){
 			auto distance=(position-entry.position).length;
 			if(distance>=entry.radius) continue;
-			if(entry.side!=-1&&(!entry.allies?entry.side!=side:state.getStance(entry.side,side)!=Stance.ally)) continue;
-			rate+=entry.rate;
+			// original: allied in either direction (or same side)
+			if(entry.side!=-1&&(!entry.allies?entry.side!=side:state.getStance(entry.side,side)!=Stance.ally&&state.getStance(side,entry.side)!=Stance.ally)) continue;
+			if(entry.split){
+				if(entry.demand<=0.0f||missingMana<=0.0f) continue;
+				rate+=entry.rate*min(1.0f,missingMana/entry.demand);
+			}else rate+=entry.rate;
 		}
 		return rate;
+	}
+	void addManaDemand(int version_,int side,Vector3f position,float missingMana){
+		if(this.version_!=version_){
+			entries.length=0;
+			this.version_=version_;
+		}
+		foreach(ref entry;entries.data){
+			if(!entry.split||entry.side!=side) continue;
+			auto distance=(position-entry.position).length;
+			if(distance>=entry.radius) continue;
+			entry.demand+=missingMana;
+		}
 	}
 }
 
@@ -31151,23 +31338,34 @@ struct ManaProximity(B){
 		}
 		float rate=0.0f;
 		foreach(ref manalith;manaliths.data){
-			if(state.getStance(manalith.side,side)!=Stance.ally) continue;
+			if(state.getStance(manalith.side,side)!=Stance.ally&&state.getStance(side,manalith.side)!=Stance.ally) continue;
 			auto distance=(position-manalith.position).length;
 			rate+=max(0.0f,min((20.0f/50.0f)*distance,(20.0f/(1000.0f-50.0f))*(1000.0f-distance)));
 		}
-		addEntry(version_,ManaEntry(false,side,position,40.0f,rate));
+		// original: the manahoar's rate is split among its own side's creatures and wizards within 40 that are missing mana,
+		// proportionally to how much mana each of them is missing (it is not given in full to every receiver)
+		addEntry(version_,ManaEntry(false,side,position,40.0f,rate,true));
 		return rate;
 	}
-	float manaRegenAt(int version_,int side,Vector3f position,ObjectState!B state){
+	float manaRegenAt(int version_,int side,Vector3f position,float missingMana,ObjectState!B state){
 		auto offset=Vector3f(50.0f,50.0f,0.0f);
 		auto lowTile=getTile(position-offset), highTile=getTile(position+offset);
 		float rate=0.0f;
 		if(lowTile.j+offMapSlack<0||lowTile.i+offMapSlack<0||highTile.j+offMapSlack>=size||highTile.i+offMapSlack>=size)
-			rate+=offMap.manaRegenAt(version_,side,position,state);
+			rate+=offMap.manaRegenAt(version_,side,position,missingMana,state);
 		foreach(j;max(0,lowTile.j+offMapSlack)..min(highTile.j+offMapSlack+1,size))
 			foreach(i;max(0,lowTile.i+offMapSlack)..min(highTile.i+offMapSlack+1,size))
-				rate+=data[j][i].manaRegenAt(version_,side,position,state);
+				rate+=data[j][i].manaRegenAt(version_,side,position,missingMana,state);
 		return rate;
+	}
+	void addManaDemand(int version_,int side,Vector3f position,float missingMana){
+		auto offset=Vector3f(50.0f,50.0f,0.0f);
+		auto lowTile=getTile(position-offset), highTile=getTile(position+offset);
+		if(lowTile.j+offMapSlack<0||lowTile.i+offMapSlack<0||highTile.j+offMapSlack>=size||highTile.i+offMapSlack>=size)
+			offMap.addManaDemand(version_,side,position,missingMana);
+		foreach(j;max(0,lowTile.j+offMapSlack)..min(highTile.j+offMapSlack+1,size))
+			foreach(i;max(0,lowTile.i+offMapSlack)..min(highTile.i+offMapSlack+1,size))
+				data[j][i].addManaDemand(version_,side,position,missingMana);
 	}
 }
 
@@ -31308,8 +31506,13 @@ final class Proximity(B){
 	float addManahoar(int side,int id,Vector3f position,ObjectState!B state){
 		return mana.addManahoar(version_,side,position,state);
 	}
-	float manaRegenAt(int side,Vector3f position,ObjectState!B state){
-		return mana.manaRegenAt(version_,side,position,state);
+	float manaRegenAt(int side,Vector3f position,float missingMana,ObjectState!B state){
+		return mana.manaRegenAt(version_,side,position,missingMana,state);
+	}
+	void addManaDemand(int side,Vector3f position,float missingMana)in{
+		assert(active);
+	}do{
+		mana.addManaDemand(version_,side,position,missingMana);
 	}
 	CenterProximity!B centers;
 	void insertCenter(CenterProximityEntry entry)in{
@@ -31437,12 +31640,16 @@ final class ObjectState(B){ // (update logic)
 	PathFinder!B pathFinder;
 	DangerGrid dangerGrid;
 	Triggers!B triggers;
-	float manaRegenAt(int side,Vector3f position){
-		return proximity.manaRegenAt(side,position,this);
+	float manaRegenAt(int side,Vector3f position,float missingMana){
+		return proximity.manaRegenAt(side,position,missingMana,this);
 	}
 	float incomingDamageMultiplier(int side){
 		if(!(0<=side&&side<sid.sides.length)) return 1.0f;
 		return sid.sides[side].damageFactor;
+	}
+	SideType sideType(int side){
+		if(!(0<=side&&side<sid.sides.length)) return SideType.neutral;
+		return sid.sides[side].sideType;
 	}
 	void setStance(int from,int towards,Stance stance){
 		if(from<0||from>=sid.sides.length||towards<0||towards>=sid.sides.length) return;
@@ -31508,14 +31715,19 @@ final class ObjectState(B){ // (update logic)
 			foreach(ref td;state.obj.opaqueObjects.effects.testDisplacements.data){
 				result+=td.displacement(x,y);
 			}
+			// effects contribute exactly 0.0f outside their displacementRadius (see restrictedTo): skip them
+			static bool reaches(Vector3f center,float radius,float x,float y){
+				auto dx=x-center.x, dy=y-center.y;
+				return dx*dx+dy*dy<=radius*radius;
+			}
 			foreach(ref ec;state.obj.opaqueObjects.effects.eruptCastings.data){
-				result+=ec.erupt.displacement(x,y);
+				if(reaches(ec.erupt.position,Erupt!B.displacementRadius,x,y)) result+=ec.erupt.displacement(x,y);
 			}
 			foreach(ref e;state.obj.opaqueObjects.effects.erupts.data){
-				result+=e.displacement(x,y);
+				if(reaches(e.position,Erupt!B.displacementRadius,x,y)) result+=e.displacement(x,y);
 			}
 			foreach(ref e;state.obj.opaqueObjects.effects.quakes.data){
-				result+=e.displacement(x,y);
+				if(reaches(e.position,Quake!B.displacementRadius,x,y)) result+=e.displacement(x,y);
 			}
 			return result;
 		}
@@ -31994,6 +32206,7 @@ final class ObjectState(B){ // (update logic)
 		frameprof.mark("beginTriggers");
 		this.eachByType!(addToProximity,EachByTypeFlags.none)(this);
 		addVinesToProximity(this);
+		this.eachMoving!addManaDemand(this);
 		frameprof.mark("proximity+vision");
 		this.eachEffects!updateEffects(this);
 		frameprof.mark("effects");
