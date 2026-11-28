@@ -2357,7 +2357,7 @@ final class Network(B){
 					lobbyState.length=rawData.length;
 					lobbyState.data[]=rawData[];
 					lobbyStateReceived=true;
-				}else if(lobbyMessages.length<lobbyQueueLimit) lobbyMessages~=LobbyPacket(sender,rawData.dup);
+				}else if(lobbyMessages.length<lobbyQueueLimit) lobbyMessages~=LobbyPacket(sender,Array!ubyte(rawData));
 				return true;
 			case PacketType.lobbyAction:
 				if(!isHost){
@@ -2369,7 +2369,7 @@ final class Network(B){
 					report!true(sender,"sent too many or too large lobby actions");
 					return false;
 				}
-				lobbyActions~=LobbyPacket(sender,rawData.dup);
+				lobbyActions~=LobbyPacket(sender,Array!ubyte(rawData));
 				return true;
 		}
 	}
@@ -2378,7 +2378,7 @@ final class Network(B){
 	enum lobbyActionLimit=1024, lobbyQueueLimit=256;
 	static struct LobbyPacket{
 		int sender;
-		ubyte[] data;
+		Array!ubyte data;
 	}
 	Array!ubyte lobbyState; // (host: as replicated, other players: as received)
 	bool lobbyStateReceived=false;

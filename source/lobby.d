@@ -25,10 +25,15 @@ enum LobbySlotType{
 	human,
 	computer,
 }
+// (the lobby uses util.Array, not memory of the garbage collector)
+void assign(T)(ref Array!T array,const(T)[] values){
+	array.length=values.length;
+	array.data[]=values[];
+}
 struct LobbySlot{
 	LobbySlotType type;
 	int player=-1; // human: player id (as in the network, 0 in a local game)
-	string name;
+	Array!char name;
 	God god=randomGod; // (God.none: the player's own spellbook)
 	int team=-1;
 	bool observer=false; // human: watches the game
@@ -51,7 +56,7 @@ enum LobbyActionType{
 struct LobbyAction{
 	LobbyActionType type;
 	int slot=-1;
-	string text; // chat
+	Array!char text; // chat
 }
 // settings of the game that the lobby shows (chosen by the host)
 struct LobbySettings{
@@ -67,18 +72,18 @@ struct LobbySettings{
 	bool mapSouls=true;
 }
 struct LobbyData{
-	LobbySlot[] slots;
+	Array!LobbySlot slots;
 	int gameSlots=0; // slots of the game, players who are in a slot after them when the game starts observe it
 	int maxSlots=0; // (slots are added after those of the game up to this number, so that there is an open slot for whoever joins)
-	string map;
+	Array!char map;
 	LobbySettings settings;
 	// chosen by the host for all slots (--gods, --NvN): the players cannot change theirs until the host changes one in the lobby
-	God[] gods; // (God.none: up to the player)
-	int[] teams;
+	Array!God gods; // (God.none: up to the player)
+	Array!int teams;
 	enum chatMessageLimit=512;
 
 	int slotOf(int player)const{
-		foreach(i,ref slot;slots)
+		foreach(i,ref slot;slots.data)
 			if(slot.type==LobbySlotType.human&&slot.player==player) return to!int(i);
 		return -1;
 	}
@@ -87,7 +92,7 @@ struct LobbyData{
 	// what always holds: gods and teams fixed by the host, and after the slots of the game come the occupied slots
 	// for observers, followed by one open slot (unless there are maxSlots slots already)
 	void applyRules(){
-		foreach(i,ref slot;slots){
+		foreach(i,ref slot;slots.data){
 			if(slot.type==LobbySlotType.open) continue;
 			if(godFixed(i)) slot.god=gods[i];
 			if(teamFixed(i)) slot.team=teams[i];
@@ -99,17 +104,14 @@ struct LobbyData{
 			numSlots++;
 		}
 		if(numSlots<maxSlots) numSlots++;
-		if(slots.length!=numSlots){
-			slots.length=numSlots;
-			slots.assumeSafeAppend();
-		}
+		if(slots.length!=numSlots) slots.length=numSlots;
 	}
 	// puts a player into the preferred slot if it is open, otherwise players get the first open slot and observers the last one (-1: none)
 	int addPlayer(int player,int preferredSlot,bool observer){
 		auto slot=preferredSlot;
 		if(slot<0||slot>=slots.length||slots[slot].type!=LobbySlotType.open){
 			slot=-1;
-			foreach(i,ref candidate;slots){
+			foreach(i,ref candidate;slots.data){
 				if(candidate.type!=LobbySlotType.open) continue;
 				slot=to!int(i);
 				if(!observer) break;
@@ -149,7 +151,7 @@ struct LobbyData{
 	}do{
 		switch(action.type) with(LobbyActionType){
 			case nextGod: // gods in order, then random; human players observe after the last god
-				if(host) gods=[];
+				if(host) gods.length=0;
 				auto slot=&slots[action.slot];
 				bool human=slot.type==LobbySlotType.human;
 				if(human&&slot.observer){
@@ -159,7 +161,7 @@ struct LobbyData{
 				else slot.god=slot.god==God.max?randomGod:slot.god==randomGod||slot.god==God.none?God.persephone:cast(God)(slot.god+1);
 				break;
 			case nextTeam: // teams in order, then none
-				if(host) teams=[];
+				if(host) teams.length=0;
 				auto slot=&slots[action.slot];
 				slot.team=slot.team<0?0:slot.team>=2?-1:slot.team+1;
 				break;
@@ -184,7 +186,6 @@ struct LobbyView{
 	int me=-1; // (player id)
 	bool isHost=false;
 	bool canStart=false;
-	const(string)[] chat; // ("name: message")
 	string mapFilename; // local file of the map, if any (for its preview)
 	bool allowed(ref const LobbyAction action)const{ return data&&data.allowed(me,isHost,action); }
 }
@@ -202,7 +203,7 @@ God lobbyGod(ref Settings settings){
 GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,scope Settings delegate(int player) playerSettings,ref Options options){
 	GameInit!B gameInit;
 	auto numSlots=lobby.gameSlots;
-	auto slots=lobby.slots[0..numSlots];
+	auto slots=lobby.slots.data[0..numSlots];
 	gameInit.slots=new GameInit!B.Slot[](numSlots);
 	auto sides=options.gameMode==GameMode.scenario?
 		iota(numSlots).map!(i=>sides_.scenarioSide(i)).array:
@@ -276,7 +277,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			import std.random: uniform;
 			import nttData: wizards, randomWizardName;
 			auto botSettings=options.settings;
-			botSettings.name=slot.name.length?slot.name:randomWizardName();
+			botSettings.name=slot.name.length?slot.name.data.idup:randomWizardName(); // (once, when the game starts)
 			botSettings.wizard=cast(char[4])wizards[uniform!"[)"(0,$)];
 			placeWizard(to!int(i),botSettings,slot.god==God.none?randomGod:slot.god,true);
 		}
@@ -900,7 +901,6 @@ class Lobby(B){
 	// network game: the host sets its own status to pendingGameInit when the game starts: the other players load the map meanwhile,
 	// then the host sends them the game initialization and marks them ready to load (as before, in this order)
 	LobbyData data;
-	Array!string chat; // ("name: message")
 	bool lobbyInitialized=false, startRequested=false;
 	bool gameStarting=false, gameInitialized=false;
 	int me(){ return network?network.me:0; }
@@ -969,10 +969,10 @@ class Lobby(B){
 	void initializeLobby(ref Options options)in{
 		assert(isHost&&!lobbyInitialized);
 	}do{
-		data.slots=new LobbySlot[](max(0,options.numSlots));
+		data.slots.length=max(0,options.numSlots);
 		data.gameSlots=to!int(data.slots.length);
 		data.maxSlots=network?max(data.gameSlots,lobbySlotLimit):data.gameSlots; // (nobody joins a local game)
-		data.map=options.map;
+		data.map.assign(options.map);
 		with(data.settings){
 			gameMode=options.gameMode;
 			gameModeParam=options.gameModeParam;
@@ -989,15 +989,15 @@ class Lobby(B){
 			mapCreatures=options.mapCreatures;
 			mapSouls=options.mapSouls;
 		}
-		data.gods=options.gods.dup;
+		data.gods.assign(options.gods);
 		if(options.gameMode!=GameMode.scenario&&options.teamSizes.length)
-			data.teams=teamSizesToTeams(options.teamSizes).take(data.slots.length).array;
+			foreach(team;teamSizesToTeams(options.teamSizes).take(data.slots.length)) data.teams~=team;
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
 		foreach(k,botSlot;options.botSlots){
 			if(botSlot<0||botSlot>=data.gameSlots||data.slots[botSlot].type!=LobbySlotType.open) continue;
 			auto slot=LobbySlot(LobbySlotType.computer);
-			if(k<options.botNames.length) slot.name=options.botNames[k];
+			if(k<options.botNames.length) slot.name.assign(options.botNames[k]);
 			if(k<options.botGods.length&&options.botGods[k]!=God.none) slot.god=options.botGods[k];
 			if(k<options.botTeams.length) slot.team=options.botTeams[k];
 			if(k<options.botDamageFactors.length) slot.damageFactor=options.botDamageFactors[k];
@@ -1016,7 +1016,7 @@ class Lobby(B){
 			if(inLobby[player]!=present){ // (messages of the original lobby)
 				import nttData: formTexts;
 				inLobby[player]=present;
-				if(player!=me) say(text(playerName(player,options)," ",present?formTexts.get("njlp","has joined the game."):formTexts.get("vllp","has left the game.")));
+				if(player!=me) say(playerName(player,options)," ",present?formTexts.get("njlp","has joined the game."):formTexts.get("vllp","has left the game."));
 			}
 			auto slot=data.slotOf(player);
 			if(!present){
@@ -1029,7 +1029,7 @@ class Lobby(B){
 				data.slots[slot].god=lobbyGod(settings);
 				data.slots[slot].team=settings.team;
 			}
-			data.slots[slot].name=settings.name;
+			if(data.slots[slot].name.data!=settings.name) data.slots[slot].name.assign(settings.name);
 			data.slots[slot].ready=ready&&!data.slots[slot].notReady;
 		}
 		if(network){
@@ -1041,12 +1041,12 @@ class Lobby(B){
 	// computer players get a random name that no other player in the lobby has (unless they were named with --bot-names)
 	void nameComputers(){
 		import nttData: randomWizardName;
-		foreach(ref slot;data.slots){
+		foreach(ref slot;data.slots.data){
 			if(slot.type!=LobbySlotType.computer||slot.name.length) continue;
 			foreach(_;0..16){
-				slot.name=randomWizardName(); // (not allocated)
+				slot.name.assign(randomWizardName());
 				int count=0;
-				foreach(ref other;data.slots) if(other.name==slot.name) count++;
+				foreach(ref other;data.slots.data) if(other.name.data==slot.name.data) count++;
 				if(count==1) break;
 			}
 		}
@@ -1058,20 +1058,24 @@ class Lobby(B){
 	// chat messages of this player that start with '/' are commands: "/me text" becomes an emote,
 	// other commands are not sent (returns false), the player gets a line that only they see
 	bool chatCommand(ref LobbyAction action){
-		if(action.type!=LobbyActionType.chat||!action.text.startsWith("/")) return true;
-		auto command=action.text.findSplit(" ");
+		if(action.type!=LobbyActionType.chat||!action.text.data.startsWith("/")) return true;
+		auto command=action.text.data.findSplit(" ");
 		if(command[0]=="/me"){
-			action=LobbyAction(LobbyActionType.emote,-1,command[2].strip);
+			action=LobbyAction(LobbyActionType.emote,-1,Array!char(command[2].strip));
 			return true;
 		}
-		chat~=text("Unknown command ",command[0]," (commands: /me)");
+		B.lobbyChat("Unknown command ",command[0]," (commands: /me)");
 		return false;
 	}
-	void say(string line)in{
+	// a line of the chat (from its parts), shown here and sent to the other players
+	Array!char line;
+	void say(scope const(char)[][] parts...)in{
 		assert(isHost);
 	}do{
 		import serialize_;
-		chat~=line;
+		line.length=0;
+		foreach(part;parts) foreach(char c;part) line~=c;
+		B.lobbyChat(line.data);
 		if(network) line.serialized(&network.sendLobbyMessage);
 	}
 	void perform(int player,ref LobbyAction action,ref Options options)in{
@@ -1082,13 +1086,13 @@ class Lobby(B){
 		switch(action.type){
 			case LobbyActionType.chat:
 				import std.utf: validate;
-				validate(action.text);
-				say(text(playerName(player,options),": ",action.text));
+				validate(action.text.data);
+				say(playerName(player,options),": ",action.text.data);
 				break;
 			case LobbyActionType.emote:
 				import std.utf: validate;
-				validate(action.text);
-				say(text("* ",playerName(player,options)," ",action.text));
+				validate(action.text.data);
+				say("* ",playerName(player,options)," ",action.text.data);
 				break;
 			case LobbyActionType.boot: // (the others see that the player has left)
 				if(network) network.kickPlayer(data.slots[action.slot].player,null);
@@ -1110,7 +1114,7 @@ class Lobby(B){
 		foreach(i,ref player;network.players.data) // (a slot is vacated before another player gets it)
 			if(player.slot!=-1&&player.slot!=slotOf(to!int(i))) network.updateSlot(to!int(i),-1);
 		foreach(i;0..to!int(network.players.length)) network.updateSlot(i,slotOf(i));
-		foreach(ref slot;data.slots){
+		foreach(ref slot;data.slots.data){
 			if(slot.type!=LobbySlotType.human) continue;
 			network.updateSetting!"observer"(slot.player,slot.observer);
 			network.updateSetting!"team"(slot.player,slot.team);
@@ -1136,7 +1140,7 @@ class Lobby(B){
 			foreach(ref packet;network.lobbyActions.data){
 				try{
 					LobbyAction action;
-					auto actionData=packet.data;
+					auto actionData=packet.data.data;
 					deserialize(action,ObjectState!B.init,actionData);
 					perform(packet.sender,action,options);
 				}catch(Exception e) network.report!true(packet.sender,"sent a lobby action with wrong encoding: ",e.msg);
@@ -1148,7 +1152,7 @@ class Lobby(B){
 		bool canStart=(!network||allPlayersWaiting())&&playersReady();
 		bool start=canStart&&(startRequested||!lobbyShown(options)||options.autoStart&&enoughPlayers(options));
 		startRequested=false;
-		if(!start&&lobbyShown(options)) B.showLobby(LobbyView(&data,me,true,canStart,chat.data,options.map));
+		if(!start&&lobbyShown(options)) B.showLobby(LobbyView(&data,me,true,canStart,options.map));
 		return start;
 	}
 	// other players of a network game: show the lobby of the host and send it the actions of this player
@@ -1163,19 +1167,18 @@ class Lobby(B){
 		}
 		foreach(ref packet;network.lobbyMessages.data){
 			try{
-				string line;
-				auto lineData=packet.data;
+				auto lineData=packet.data.data;
 				deserialize(line,ObjectState!B.init,lineData);
 				import std.utf: validate;
-				validate(line);
-				chat~=line;
+				validate(line.data);
+				B.lobbyChat(line.data);
 			}catch(Exception e){}
 		}
 		network.lobbyMessages.length=0;
 		foreach(ref action;B.lobbyActions.data)
 			if(chatCommand(action)&&data.allowed(me,false,action)) action.serialized(&network.sendLobbyAction);
 		B.lobbyActions.length=0;
-		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,chat.data,options.map));
+		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,options.map));
 	}
 	// the host can start the game once no player in a slot is still connecting or downloading the map
 	bool allPlayersWaiting()in{
@@ -1189,11 +1192,11 @@ class Lobby(B){
 	}
 	// the game only starts once the players in the slots of the game are ready (they can switch to "not ready")
 	bool playersReady(){
-		return data.slots[0..data.gameSlots].all!((ref slot)=>slot.type!=LobbySlotType.human||slot.observer||slot.ready);
+		return data.slots.data[0..data.gameSlots].all!((ref slot)=>slot.type!=LobbySlotType.human||slot.observer||slot.ready);
 	}
 	// --auto-start: the host starts the game once enough players are ready to play
 	bool enoughPlayers(ref Options options){
-		return data.slots[0..data.gameSlots].count!((ref slot)=>slot.playing&&(slot.ready||slot.type==LobbySlotType.computer))>=options.numSlots;
+		return data.slots.data[0..data.gameSlots].count!((ref slot)=>slot.playing&&(slot.ready||slot.type==LobbySlotType.computer))>=options.numSlots;
 	}
 	// game initialization from the lobby: only now the players whose slot does not get a wizard become observers
 	// (the map has no altar for it, or it is not a slot of the game), their choices in the lobby are not changed before
@@ -1202,7 +1205,7 @@ class Lobby(B){
 	}do{
 		Settings playerSettings(int player){ return network?network.players[player].settings:options.settings; }
 		gameInit=.gameInit!B(map,sides,data,&playerSettings,options);
-		foreach(i,ref lobbySlot;data.slots){
+		foreach(i,ref lobbySlot;data.slots.data){
 			if(i<data.gameSlots&&gameInit.slots[i].wizardIndex!=-1) continue;
 			if(lobbySlot.type==LobbySlotType.human) lobbySlot.observer=true;
 			else lobbySlot=LobbySlot.init;
