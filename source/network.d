@@ -2918,7 +2918,10 @@ final class Network(B){
 			}
 			return mapHashed;//&&requiredAndActivePlayers.all!((ref p)=>p.settings.map==name&&p.settings.mapHash==hash);
 		}else{
-			enforce(settings.map==hostSettings.map,"bad map");
+			if(settings.map!=hostSettings.map){ // (the host changed the map in the lobby: this player hashes the new one first, data of the old one is dropped)
+				clearMapData();
+				return false;
+			}
 			if(settings.mapHash!=hash&&hasMapData()){
 				// writeln("SLEEPING AFTER MAP DOWNLOAD"); imported!"core.thread".Thread.sleep(5.seconds);
 				import std.digest.crc;
