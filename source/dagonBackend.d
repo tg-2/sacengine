@@ -1124,7 +1124,7 @@ final class SacScene: Scene{
 				put(sformat(buffer[],"%1.2f",botDamageFactor));
 			}
 			if(shuffleAltars) line("Shuffle altars");
-			if(shuffleSides) line("Shuffle sides");
+			if(shuffleSides) line(label("clpr","Random altar"));
 			if(shuffleSlots) line("Shuffle slots");
 			if(!mapCreatures) line(label("rcon","No map creatures"));
 			if(!mapSouls) line(label("sbon","No map souls"));
@@ -1165,8 +1165,9 @@ final class SacScene: Scene{
 	void setGameSettingsSliderValue(int slider,int value){
 		with(gameSettings) switch(slider){
 			case 0: souls=value; break;
-			case 1: minLevel=value; if(maxLevel==-1||maxLevel<value) maxLevel=max(value,options.maxLevel); break;
-			case 2: maxLevel=value; if(minLevel==-1||minLevel>value) minLevel=min(value,options.minLevel); break;
+			// (the other level bound is snapped to this one if it would be on the wrong side)
+			case 1: minLevel=value; if(maxLevel==-1) maxLevel=options.maxLevel; if(maxLevel<value) maxLevel=value; break;
+			case 2: maxLevel=value; if(minLevel==-1) minLevel=options.minLevel; if(minLevel>value) minLevel=value; break;
 			case 4: xpRate=value/32.0f; break;
 			case 6: botDamageFactor=value/64.0f; break;
 			default: break;
@@ -1239,7 +1240,8 @@ final class SacScene: Scene{
 				case "rcon": element.checked=!mapCreatures; break;
 				case "sbon": element.checked=!mapSouls; break;
 				case "sbvr": element.checked=revealBlueSouls; break;
-				case "clpr","+sbo","csbo","tsuc": element.enabled=false; break; // (random altar: shuffling in the lobby comes later)
+				case "clpr": element.checked=shuffleSides; break;
+				case "+sbo","csbo","tsuc": element.enabled=false; break;
 				default: break;
 			}
 		});
@@ -1305,6 +1307,7 @@ final class SacScene: Scene{
 						setElementText(other,sformat(buffer[],"%d",gameModeParam));
 					}
 					break;
+				case "clpr": shuffleSides=element.checked; break;
 				case "siva": alliedVision=element.checked; break;
 				case "rpsa": collectAlliedSouls=element.checked; break;
 				case "riff": friendlyFire=element.checked; break;
