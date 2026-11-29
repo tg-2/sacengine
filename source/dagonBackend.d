@@ -271,9 +271,10 @@ final class SacScene: Scene{
 	// the music of the map starts when the map is shown: once the game has started (not while the loading screen
 	// still holds the start because its sample is playing, or while waiting for the other players)
 	bool mapThemePending=false;
+	// the map is shown (the game has started; without a controller: the loading screen is gone)
+	bool mapShown(){ return state&&(controller?controller.hasStarted:!loadingScreenVisible()); }
 	void startMapTheme(){
-		if(!mapThemePending||!state) return;
-		if(controller?!controller.hasStarted:loadingScreenVisible()) return;
+		if(!mapThemePending||!mapShown()) return;
 		mapThemePending=false;
 		if(audio&&audio.nextTheme==Theme.none) audio.switchTheme(Theme.normal); // (after the lobby music)
 	}
@@ -3467,8 +3468,9 @@ final class SacScene: Scene{
 			import animations;
 			// if(sac.numFrames(cast(AnimationState)0)) sac.setFrame(cast(AnimationState)0,cast(size_t)(frame%sac.numFrames(cast(AnimationState)0))); // TODO: fix
 		}
-		if(audio&&state) audio.update(dt,fpview.viewMatrix,state.current,renderSide);
-		else if(audio&&(lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
+		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
+		if(audio&&mapShown()) audio.update(dt,fpview.viewMatrix,state.current,renderSide);
+		else if(audio&&(state||lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
 		updateCursor(dt);
 		updateTextCursor(dt);
 		updateTriggerProjection();
