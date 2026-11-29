@@ -1103,10 +1103,26 @@ final class SacScene: Scene{
 			if(minLevel!=-1) setting(label("niml","Min. level"),minLevel);
 			if(maxLevel!=-1) setting(label("xaml","Max. level"),maxLevel);
 			if(souls!=-1) setting(label("rpsn","Starting souls"),souls);
-			if(xpRate>=0.0f) setting(label("trpx","Experience"),to!int(100.0f*xpRate+0.5f),"%");
+			if(xpRate>=0.0f){ // (as the original: rate with two decimals)
+				import std.format: sformat;
+				char[24] buffer;
+				line(label("trpx","Experience"));
+				put(": ");
+				put(sformat(buffer[],"%1.2f",xpRate));
+			}
 			if(friendlyFire) line(label("riff","Friendly fire"));
 			if(collectAlliedSouls) line(label("rpsa","Collect allied souls"));
 			if(alwaysGib) line(label("biga","Always gib"));
+			if(alliedVision) line(label("siva","Allied vision"));
+			if(revealBlueSouls) line(label("sbvr","Reveal blue souls"));
+			if(randomGods) line("Random gods");
+			if(botDamageFactor!=1.0f){ // (as the original)
+				import std.format: sformat;
+				char[24] buffer;
+				line(label("mdia","Computer damage"));
+				put(": ");
+				put(sformat(buffer[],"%1.2f",botDamageFactor));
+			}
 			if(shuffleAltars) line("Shuffle altars");
 			if(shuffleSides) line("Shuffle sides");
 			if(shuffleSlots) line("Shuffle slots");
@@ -1127,6 +1143,188 @@ final class SacScene: Scene{
 		if(line==-1) return false;
 		info.lobbyConfigurationSelection=line;
 		return true;
+	}
+	// game settings form of the original (cgam), opened by the host with the lobby's "Game settings" button: shows the settings of the lobby,
+	// OK sets them (setSettings); the sliders and checkboxes of settings that sacengine does not have are disabled
+	LobbySettings gameSettings; // (as changed in the form)
+	static struct GameSettingsSlider{ int low,high,divisor; } // (value shown: integer if divisor is 0, otherwise divided by it)
+	// sliders in the order of the form: starting souls, min. level, max. level, gib chance, experience rate, friendly damage, damage of computer players
+	static immutable GameSettingsSlider[7] gameSettingsSliders=[{0,LobbySettings.maxSoulsSetting,0},{1,LobbySettings.maxLevelSetting,0},{1,LobbySettings.maxLevelSetting,0},{0,128,32},{0,128,32},{0,128,64},{32,128,64}];
+	enum gameSettingsGibChance=3, gameSettingsFriendlyDamage=5; // (disabled)
+	bool gameSettingsFormOpen(){ return forms.length>1&&forms[$-1].sacForm.tag=="magc"; }
+	int gameSettingsSliderValue(int slider){
+		with(gameSettings) switch(slider){
+			case 0: return souls!=-1?souls:options.souls;
+			case 1: return minLevel!=-1?minLevel:options.minLevel;
+			case 2: return maxLevel!=-1?maxLevel:options.maxLevel;
+			case 4: import std.math: round; return cast(int)round(32.0f*(xpRate>=0.0f?xpRate:options.xpRate));
+			case 6: import std.math: round; return cast(int)round(64.0f*botDamageFactor);
+			default: return gameSettingsSliders[slider].divisor; // (1.00)
+		}
+	}
+	void setGameSettingsSliderValue(int slider,int value){
+		with(gameSettings) switch(slider){
+			case 0: souls=value; break;
+			case 1: minLevel=value; if(maxLevel==-1||maxLevel<value) maxLevel=max(value,options.maxLevel); break;
+			case 2: maxLevel=value; if(minLevel==-1||minLevel>value) minLevel=min(value,options.minLevel); break;
+			case 4: xpRate=value/32.0f; break;
+			case 6: botDamageFactor=value/64.0f; break;
+			default: break;
+		}
+	}
+	static string gameModeLabel(GameMode mode){
+		with(GameMode) final switch(mode){
+			case scenario: return "Scenario";
+			case skirmish: return formTexts.get("pmTG","Skirmish");
+			case slaughter: return formTexts.get("lsTG","Slaughter");
+			case domination: return formTexts.get("mdTG","Domination");
+			case soulHarvest: return formTexts.get("hsTG","Soul Harvest");
+		}
+	}
+	static string gameModeUnit(GameMode mode){ // (of the parameter, null: no parameter)
+		with(GameMode) switch(mode){
+			case slaughter: return formTexts.get("knTG","kills");
+			case domination: return formTexts.get("amTG","manaliths");
+			case soulHarvest: return formTexts.get("snTG","souls");
+			default: return null;
+		}
+	}
+	// calls dg(element index, slider ordinal or -1) for the elements of the form (the children of slider subforms with their ordinal)
+	void forEachGameSettingsElement(scope void delegate(int,int) dg){
+		auto elements=forms[$-1].elements.data;
+		int slider=-1, sliderEnd=-1, numSliders=0;
+		foreach(i,ref element;elements){
+			if(i>=sliderEnd) slider=-1;
+			if(i>0&&element.type==.form.ElementType.form){ // (slider subform)
+				slider=min(numSliders++,cast(int)gameSettingsSliders.length-1);
+				sliderEnd=to!int(i)+1+element.numChildren;
+				continue;
+			}
+			dg(to!int(i),slider);
+		}
+	}
+	void openGameSettingsForm(){
+		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
+		gameSettings=lobbyView.data.settings;
+		forms~=sacFormInstance!DagonBackend("magc");
+		formsReplaced();
+		forEachGameSettingsElement((int i,int slider){
+			auto element=&forms[$-1].elements[i];
+			if(slider!=-1){
+				bool disabled=slider==gameSettingsGibChance||slider==gameSettingsFriendlyDamage;
+				static immutable char[4][7] labels=["rpsn","niml","xaml","cbig","trpx","madf","mdia"];
+				switch(element.id){
+					case "eman": setElementText(*element,formTexts.get(labels[slider],"")); break;
+					case "dils":
+						auto range=gameSettingsSliders[slider];
+						element.knobSteps=range.high-range.low;
+						(*element).setKnobPosition(float(gameSettingsSliderValue(slider)-range.low)/(range.high-range.low));
+						element.enabled=!disabled;
+						break;
+					default: break;
+				}
+				return;
+			}
+			with(gameSettings) switch(element.id){
+				case "pam_": element.picture=lobbyView.mapFilename.length?"PREV":"\0\0\0\0"; break;
+				case "##TG":
+					import std.format: sformat;
+					char[16] buffer;
+					setElementText(*element,sformat(buffer[],"%d",gameModeParam));
+					break;
+				case "siva": element.checked=alliedVision; break;
+				case "rpsa": element.checked=collectAlliedSouls; break;
+				case "riff": element.checked=friendlyFire; break;
+				case "biga": element.checked=alwaysGib; break;
+				case "rcon": element.checked=!mapCreatures; break;
+				case "sbon": element.checked=!mapSouls; break;
+				case "sbvr": element.checked=revealBlueSouls; break;
+				case "clpr","+sbo","csbo","tsuc": element.enabled=false; break; // (random altar: shuffling in the lobby comes later)
+				default: break;
+			}
+		});
+		updateGameSettingsForm();
+	}
+	// shows the game type, its parameter and the values of the sliders
+	void updateGameSettingsForm(){
+		forEachGameSettingsElement((int i,int slider){
+			auto element=&forms[$-1].elements[i];
+			if(slider!=-1){
+				if(element.id!="bmun") return;
+				auto range=gameSettingsSliders[slider];
+				auto value=gameSettingsSliderValue(slider);
+				import std.format: sformat;
+				char[16] buffer;
+				setElementText(*element,range.divisor?sformat(buffer[],"%1.2f",float(value)/range.divisor):sformat(buffer[],"%d",value));
+				return;
+			}
+			auto unit=gameModeUnit(gameSettings.gameMode);
+			switch(element.id){
+				case "pytg": setElementText(*element,gameModeLabel(gameSettings.gameMode)); break;
+				case "##TG": element.visible=!!unit; break;
+				case "##tg": element.visible=!!unit; setElementText(*element,unit?unit:""); break;
+				default: break;
+			}
+		});
+	}
+	void gameSettingsFormChanged(int formIndex,int elementIndex){
+		auto id=forms[formIndex].elements[elementIndex].id;
+		if(id=="lcnc"||id=="__ko"){
+			if(id=="__ko"){
+				foreach(ref element;forms[formIndex].elements.data){
+					if(element.id!="##TG") continue;
+					try gameSettings.gameModeParam=to!int(element.textInput.data);
+					catch(Exception e){}
+				}
+				auto action=LobbyAction(LobbyActionType.setSettings);
+				action.settings=gameSettings;
+				lobbyAction(action);
+			}
+			forms.length=formIndex;
+			formsReplaced();
+			return;
+		}
+		forEachGameSettingsElement((int i,int slider){
+			auto element=&forms[$-1].elements[i];
+			if(slider!=-1){
+				if(i!=elementIndex||element.type!=.form.ElementType.slider) return;
+				import std.math: round;
+				auto range=gameSettingsSliders[slider];
+				setGameSettingsSliderValue(slider,range.low+cast(int)round(element.knobPosition*(range.high-range.low)));
+				return;
+			}
+			if(i!=elementIndex) return;
+			with(gameSettings) switch(element.id){
+				case "pytg": // (game types in order, the parameter of the previous one is kept)
+					with(GameMode) gameMode=gameMode==soulHarvest||gameMode==scenario?skirmish:cast(GameMode)(gameMode+1);
+					if(gameMode!=GameMode.skirmish&&gameModeParam<=0) gameModeParam=10;
+					foreach(ref other;forms[formIndex].elements.data){
+						if(other.id!="##TG") continue;
+						import std.format: sformat;
+						char[16] buffer;
+						setElementText(other,sformat(buffer[],"%d",gameModeParam));
+					}
+					break;
+				case "siva": alliedVision=element.checked; break;
+				case "rpsa": collectAlliedSouls=element.checked; break;
+				case "riff": friendlyFire=element.checked; break;
+				case "biga": alwaysGib=element.checked; break;
+				case "rcon": mapCreatures=!element.checked; break;
+				case "sbon": mapSouls=!element.checked; break;
+				case "sbvr": revealBlueSouls=element.checked; break;
+				default: break;
+			}
+		});
+		syncGameSettingsSliders(); // (the levels are kept in their bounds, also on the other level slider)
+		updateGameSettingsForm();
+	}
+	void syncGameSettingsSliders(){ // (positions of the sliders from the settings)
+		forEachGameSettingsElement((int i,int slider){
+			auto element=&forms[$-1].elements[i];
+			if(slider==-1||element.type!=.form.ElementType.slider) return;
+			auto range=gameSettingsSliders[slider];
+			(*element).setKnobPosition(float(gameSettingsSliderValue(slider)-range.low)/(range.high-range.low));
+		});
 	}
 	void updateLobbyForm(){
 		auto data=lobbyView.data;
@@ -1218,7 +1416,7 @@ final class SacScene: Scene{
 			}
 			switch(element.id){
 				case "trts": element.enabled=lobbyView.isHost&&lobbyView.canStart; break; // start (host)
-				case "tesg": element.enabled=false; break; // game settings (later)
+				case "tesg": element.enabled=lobbyView.isHost; break; // game settings (host)
 				default: break;
 			}
 		}
@@ -1395,10 +1593,15 @@ final class SacScene: Scene{
 			case "ybol": // lobby
 				if(elementIndex<forms[formIndex].elements.length){
 					auto id=forms[formIndex].elements[elementIndex].id;
+					if(formIndex+1<forms.length) break; // (another form is open, e.g. the game settings)
 					if(id=="trts") lobbyAction(LobbyAction(LobbyActionType.start));
+					else if(id=="tesg") openGameSettingsForm();
 					else if(id=="lcnc") DagonBackend.app.exit(); // (cancel: quit)
 					else lobbyElementClicked(elementIndex);
 				}
+				break;
+			case "magc": // game settings
+				if(elementIndex<forms[formIndex].elements.length) gameSettingsFormChanged(formIndex,elementIndex);
 				break;
 			case "TOOB": // boot a player?
 				if(elementIndex<forms[formIndex].elements.length){
