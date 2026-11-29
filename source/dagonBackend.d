@@ -262,12 +262,20 @@ final class SacScene: Scene{
 			                                     ambientFactor: options.ambientFactor,
 			                                     enableFog: options.enableFog};
 			renderer.setupEnvironment(envOpt,state.current.map);
-			if(audio){
-				audio.setTileset(state.current.map.tileset);
-				if(audio.nextTheme==Theme.none) audio.switchTheme(Theme.normal); // (after the lobby music)
-			}
+			if(audio) audio.setTileset(state.current.map.tileset);
+			mapThemePending=true; // (the map music starts once the map is visible, see startMapTheme)
 		}
 		foreach(mod;activeMods) mod.stateChanged(this);
+	}
+
+	// the music of the map starts when the map is shown: once the game has started (not while the loading screen
+	// still holds the start because its sample is playing, or while waiting for the other players)
+	bool mapThemePending=false;
+	void startMapTheme(){
+		if(!mapThemePending||!state) return;
+		if(controller?!controller.hasStarted:loadingScreenVisible()) return;
+		mapThemePending=false;
+		if(audio&&audio.nextTheme==Theme.none) audio.switchTheme(Theme.normal); // (after the lobby music)
 	}
 
 	void setController(Controller!DagonBackend controller)in{
@@ -3362,6 +3370,7 @@ final class SacScene: Scene{
 		if(!captured) cameraControl(dt);
 		updateLoadingScreen();
 		updateLogicCallbacks();
+		startMapTheme();
 		if(state){
 			if(controller&&controller.hasStarted){
 				controller.run();
