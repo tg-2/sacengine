@@ -638,6 +638,7 @@ abstract class Connection{
 	abstract bool rawReady();
 	abstract Packet receive();
 	abstract void receiveRaw(scope void delegate(scope ubyte[]));
+	float receivingProgress(PacketType type){ return float.nan; } // part of the data of a packet of this type that has arrived (NaN: none)
 	abstract void send(Packet packet);
 	abstract void send(Packet packet,scope ubyte[] rawData);
 	abstract void send(Packet packet,scope ubyte[] rawData1,scope ubyte[] rawData2);
@@ -679,6 +680,11 @@ abstract class ConnectionImpl: Connection{
 	Array!ubyte rawData;
 	int rawDataIndex=0;
 	override bool rawReady(){ return rawReady_; }
+	override float receivingProgress(PacketType type){
+		if(ready_||rawReady_||dataIndex<Packet.type.offsetof+Packet.type.sizeof||dataIndex<packet.size) return float.nan;
+		if(packet.type!=type||!isHeaderType(packet.type)||!rawData.length) return float.nan;
+		return float(rawDataIndex)/rawData.length;
+	}
 	override void receiveRaw(scope void delegate(scope ubyte[]) dg){
 		assert(rawReady_);
 		dg(rawData.data);
@@ -1752,6 +1758,7 @@ final class Network(B){
 			oldStatus==PlayerStatus.pendingLoad&&newStatus==PlayerStatus.waitingOnData|| // late joining
 			oldStatus==PlayerStatus.waitingOnData&&newStatus==PlayerStatus.playing|| // waiting on game state
 			oldStatus==PlayerStatus.waitingOnData&&newStatus==PlayerStatus.commitHashReady|| // waiting on map data
+			oldStatus.among(PlayerStatus.mapHashed,PlayerStatus.pendingGameInit)&&newStatus==PlayerStatus.commitHashReady|| // the host changed the map in the lobby
 			actor==host&&newStatus.among(PlayerStatus.readyToLoad,PlayerStatus.unconnected,PlayerStatus.dropped);
 	}
 	void requestStatusUpdate(int player,PlayerStatus newStatus)in{
@@ -2870,6 +2877,24 @@ final class Network(B){
 		updateSetting!"initialized"(true);
 		this.gameInitData.length=gameInitData.length;
 		this.gameInitData.data[]=gameInitData[];
+	}
+	// the host changed the map in the lobby (before the game starts): the players hash their copy again and get the map if they need it
+	void changeMap(string name,int hash,scope ubyte[] data)in{
+		assert(isHost);
+	}do{
+		updateSetting!"map"(name);
+		updateSetting!"mapHash"(hash);
+		mapData.length=data.length;
+		mapData.data[]=data[];
+		foreach(i,ref player;players.data)
+			if(i!=me&&player.status.among(PlayerStatus.mapHashed,PlayerStatus.pendingGameInit))
+				requestStatusUpdate(cast(int)i,PlayerStatus.commitHashReady);
+		updateStatus(PlayerStatus.commitHashReady);
+	}
+	// part of the map that has arrived from the host (NaN: no map is arriving)
+	float mapDownloadProgress(){
+		if(isHost||host<0||host>=players.length||!players[host].connection) return float.nan;
+		return players[host].connection.receivingProgress(PacketType.sendMap);
 	}
 	Array!ubyte mapData;
 	bool hasMapData(){ return !!mapData.length; }
