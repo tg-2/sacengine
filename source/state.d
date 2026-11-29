@@ -24588,8 +24588,7 @@ bool updateBlindRageEffect(B)(ref BlindRageEffect!B blindRageEffect,ObjectState!
 }
 
 void animateGroundForCow(B)(Vector3f position,int frame,ObjectState!B state){
-	if(!state.enableParticles) return;
-	state.emitParticles!groundForCowParticles(position);
+	if(state.enableParticles) state.emitParticles!groundForCowParticles(position);
 	if(frame%(updateFPS/10)==0) state.addEffect(ScreenShake(position,updateFPS/10,0.2f*float(frame+updateFPS/6)/updateFPS,60.0f));
 }
 Vector3f[2] groundForCowParticlesTerrain(B)(Vector3f position){ return grownBox(position,3.0f); } // queried terrain
@@ -24737,8 +24736,7 @@ void cowExplosion(B)(ref BovineIntervention!B bovineIntervention,ObjectState!B s
 		auto debris=EruptDebris!B(position,velocity,rotationUpdate,Quaternionf.identity());
 		state.addEffect(debris);
 	}
-	if(!state.enableParticles) return;
-	state.emitParticles!cowExplosionParticles(position);
+	if(state.enableParticles) state.emitParticles!cowExplosionParticles(position);
 	with(bovineIntervention) quake(wizard,side,bovineIntervention.position,spell,state);
 	addSpellScar("svob",bovineIntervention.position,state); // original: BovineInterventionStart
 }
