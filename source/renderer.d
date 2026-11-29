@@ -5992,6 +5992,8 @@ struct Renderer(B){
 		B.colorHUDMaterialBackend.unbind(null,rc);
 	}+/
 
+	// knob of the form element under the mouse (slider, textbox with a scrollbar), in pixels: at position 0, track, size
+	Vector2f formTargetKnobStart, formTargetKnobTrack, formTargetKnobSize;
 	void updateFormTarget(Target target,Vector2f position,Vector2f size,ref RenderInfo!B info){
 		if(!info.mouse.menuMode) return;
 		auto topLeft=position;
@@ -5999,6 +6001,7 @@ struct Renderer(B){
 		if(floor(topLeft.x)<=info.mouse.x&&info.mouse.x<=ceil(bottomRight.x)
 		   && floor(topLeft.y)<=info.mouse.y&&info.mouse.y<=ceil(bottomRight.y)){
 			formTarget=target;
+			formTargetKnobSize=Vector2f(0.0f,0.0f); // (set by sliders and scrollbars)
 		}
 	}
 
@@ -6053,7 +6056,14 @@ struct Renderer(B){
 				assert(elementTarget.formIndex==formIndex&&elementTarget.elementIndex==elementIndex);
 				auto scaledOffset=Vector2f(sacElement.offset.x*scale.x,sacElement.offset.y*scale.y);
 				auto scaledSize=Vector2f(sacElement.size.x*scale.x,sacElement.size.y*scale.y);
-				if(interactive) updateFormTarget(elementTarget,Vector2f(offset.x,offset.y)+scaledOffset,scaledSize,info);
+				if(interactive){
+					updateFormTarget(elementTarget,Vector2f(offset.x,offset.y)+scaledOffset,scaledSize,info);
+					if(formTarget==elementTarget&&sacElement.knobPart!=-1){ // (for dragging the knob)
+						formTargetKnobStart=Vector2f(offset.x+sacElement.knobOffset.x*scale.x,offset.y+sacElement.knobOffset.y*scale.y);
+						formTargetKnobTrack=Vector2f(sacElement.knobTrack.x*scale.x,sacElement.knobTrack.y*scale.y);
+						formTargetKnobSize=Vector2f(sacElement.knobSize*scale.x,sacElement.knobSize*scale.y);
+					}
+				}
 				// active=state.frame/60%2==1;
 				if(sacElement.type==ElementType.progressbar){
 					auto progress=min(max(elements[elementIndex].progress,0.0f),1.0f);
@@ -6083,9 +6093,9 @@ struct Renderer(B){
 						B.colorHUDMaterialBackend.setColor(color);
 					}else if(i+1==sacElement.parts.length&&sacElement.type==ElementType.checkbox){
 						part.mesh[elements[elementIndex].checked].render(rc);
-					}else if(i==sacElement.scrollKnobPart&&elements[elementIndex].scrollPosition>0.0f){ // (moved along the track)
-						auto shift=min(max(elements[elementIndex].scrollPosition,0.0f),1.0f)*sacElement.scrollTrackLength;
-						B.colorHUDMaterialBackend.setTransformationScaled(offset+Vector3f(0.0f,shift*scale.y,0.0f),rotation,scale,rc);
+					}else if(i==sacElement.knobPart&&elements[elementIndex].knobPosition>0.0f){ // (moved along the track)
+						auto shift=min(max(elements[elementIndex].knobPosition,0.0f),1.0f)*sacElement.knobTrack;
+						B.colorHUDMaterialBackend.setTransformationScaled(offset+Vector3f(shift.x*scale.x,shift.y*scale.y,0.0f),rotation,scale,rc);
 						part.mesh[active].render(rc);
 						B.colorHUDMaterialBackend.setTransformationScaled(offset,rotation,scale,rc);
 					}else{

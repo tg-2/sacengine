@@ -836,6 +836,43 @@ final class SacScene: Scene{
 	void formsReplaced(){
 		if(mouse.target.type==TargetType.formElement) mouse.target=Target.init;
 		renderer.formTarget=Target.init;
+		sliderDragForm=-1;
+	}
+	// sliders: pressing the mouse button on the knob drags it, elsewhere on the bar moves the knob there and drags it,
+	// the arrows at the ends move it by a step (the form is updated whenever the position changes)
+	int sliderDragForm=-1, sliderDragElement=-1;
+	Vector2f sliderDragStart, sliderDragTrack, sliderDragOffset; // (in pixels: knob at position 0, track, mouse relative to the knob)
+	void pressSlider(int formIndex,int elementIndex){
+		auto start=renderer.formTargetKnobStart, track=renderer.formTargetKnobTrack, size=renderer.formTargetKnobSize;
+		if(size.x<=0.0f||track.lengthsqr<=0.0f) return;
+		auto mousePosition=Vector2f(info.mouse.x,info.mouse.y);
+		auto knob=start+forms[formIndex].elements[elementIndex].knobPosition*track;
+		auto onKnob=knob.x<=mousePosition.x&&mousePosition.x<knob.x+size.x&&knob.y<=mousePosition.y&&mousePosition.y<knob.y+size.y;
+		auto along=dot(mousePosition-start,track)/track.length; // (distance along the track from the start of the knob at position 0)
+		if(along<0.0f||along>=track.length+dot(size,track)/track.length){ // (arrow)
+			if(forms[formIndex].elements[elementIndex].moveKnob(along<0.0f?-1:1)){
+				playMenuActionSound();
+				updateForm(formIndex,elementIndex);
+			}
+			return;
+		}
+		sliderDragForm=formIndex;
+		sliderDragElement=elementIndex;
+		sliderDragStart=start;
+		sliderDragTrack=track;
+		sliderDragOffset=onKnob?mousePosition-knob:0.5f*size;
+		updateSliderDrag();
+	}
+	void updateSliderDrag(){
+		if(sliderDragForm==-1) return;
+		if(!eventManager.mouseButtonPressed[MB_LEFT]||sliderDragForm>=forms.length||sliderDragElement>=forms[sliderDragForm].elements.length){
+			sliderDragForm=-1;
+			return;
+		}
+		auto mousePosition=Vector2f(info.mouse.x,info.mouse.y);
+		auto position=dot(mousePosition-sliderDragOffset-sliderDragStart,sliderDragTrack)/sliderDragTrack.lengthsqr;
+		if(forms[sliderDragForm].elements[sliderDragElement].setKnobPosition(position))
+			updateForm(sliderDragForm,sliderDragElement);
 	}
 	// (the mouse target is computed when the forms are rendered, so it can be one frame older than the forms)
 	bool formTargetValid(){
@@ -915,17 +952,17 @@ final class SacScene: Scene{
 	}
 	bool lobbyScrollbar(char[4] id,out Vector2f knob,out float trackLength,out Vector2f boxSize){ // (knob at the top, relative to the form)
 		foreach(ref sacElement;forms[0].sacForm.sacElements){
-			if(sacElement.id==id&&sacElement.scrollKnobPart!=-1){
-				knob=sacElement.scrollKnobOffset;
-				trackLength=sacElement.scrollTrackLength;
+			if(sacElement.id==id&&sacElement.knobPart!=-1){
+				knob=sacElement.knobOffset;
+				trackLength=sacElement.knobTrack.y;
 				boxSize=sacElement.size;
 				return true;
 			}
 			if(sacElement.subForms.length!=1) continue;
 			foreach(ref subElement;sacElement.subForms[0].form.sacElements){
-				if(subElement.id!=id||subElement.scrollKnobPart==-1) continue;
-				knob=sacElement.subForms[0].offset+subElement.scrollKnobOffset;
-				trackLength=subElement.scrollTrackLength;
+				if(subElement.id!=id||subElement.knobPart==-1) continue;
+				knob=sacElement.subForms[0].offset+subElement.knobOffset;
+				trackLength=subElement.knobTrack.y;
 				boxSize=subElement.size;
 				return true;
 			}
@@ -959,7 +996,7 @@ final class SacScene: Scene{
 		Vector2f knob,boxSize;
 		float trackLength;
 		if(!lobbyScrollbar(id,knob,trackLength,boxSize)) return false;
-		enum knobSize=SacFormElement!DagonBackend.scrollKnobSize;
+		enum knobSize=SacFormElement!DagonBackend.knobSize;
 		auto mouse=lobbyMousePosition();
 		if(mouse.x<knob.x||mouse.x>=knob.x+knobSize) return false;
 		auto knobY=knob.y+lobbyScrollPosition(id)*trackLength;
@@ -1135,7 +1172,7 @@ final class SacScene: Scene{
 				}
 				continue;
 			}
-			if(isLobbyScrolled(element.id)) element.scrollPosition=lobbyScrollPosition(element.id);
+			if(isLobbyScrolled(element.id)) element.knobPosition=lobbyScrollPosition(element.id);
 			if(parentId=="iPAM"){ // map
 				if(element.id=="pam_") element.picture=lobbyView.mapFilename.length?"PREV":"\0\0\0\0";
 				else if(element.id=="eman"){
@@ -1399,6 +1436,7 @@ final class SacScene: Scene{
 	void menuControl(Duration dt){
 		enforce(forms.length);
 		updateLobbyScrollDrag();
+		updateSliderDrag();
 		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
@@ -1415,6 +1453,9 @@ final class SacScene: Scene{
 				resetTextCursor();
 				if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id)&&mouseButtonDown[MB_LEFT])
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
+				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
+					pressSlider(formIndex,elementIndex);
+				if(formIndex>=forms.length) return;
 			}
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
@@ -1485,6 +1526,11 @@ final class SacScene: Scene{
 				updateForm(formIndex,form.activeIndex);
 				if(formIndex>=forms.length) return;
 			}
+		}
+		if(activeElement.type==.form.ElementType.slider&&activeElement.enabled&&(keyDown[KEY_LEFT]!=0||keyDown[KEY_RIGHT]!=0)){ // (arrow keys move the knob)
+			if(activeElement.moveKnob(keyDown[KEY_RIGHT]-keyDown[KEY_LEFT])) updateForm(formIndex,form.activeIndex);
+			if(formIndex>=forms.length) return;
+			keyDown[KEY_LEFT]=keyDown[KEY_RIGHT]=0;
 		}
 		if(keyDown[KEY_BACKSPACE]!=0||keyDown[KEY_DELETE]!=0||keyDown[KEY_LEFT]!=0||keyDown[KEY_RIGHT]!=0){
 			form.focusType(.form.ElementType.entrybox);
