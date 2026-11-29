@@ -22,6 +22,7 @@ class SacFont(B){
 	Letter[256] letters;
 	float widthSlack=1.0f;
 	int lineHeight=16;
+	int textTop=int.max, textBottom=0; // rows of the letter cells covered by letters and digits (from capitals to descenders)
 	this(FontType type){
 		this.type=type;
 		auto image=loadTXTR(text("extracted/main/MAIN.WAD!/font.FLDR/",type,".TXTR"));
@@ -32,10 +33,14 @@ class SacFont(B){
 		foreach(k,ref letter;letters){
 			int u=(cast(int)k%16)*letterWidth, v=(cast(int)k/16)*letterHeight;
 			int rightMost=0;
+			bool alphanumeric='a'<=k&&k<='z'||'A'<=k&&k<='Z'||'0'<=k&&k<='9';
 			foreach(i;u..u+letterWidth){
 				foreach(j;v..v+letterHeight){
 					auto alpha=data[channels*(i+width*j)+3];
-					if(alpha!=0) rightMost=max(rightMost,i-u);
+					if(alpha!=0){
+						rightMost=max(rightMost,i-u);
+						if(alphanumeric) textTop=min(textTop,j-v), textBottom=max(textBottom,j-v+1);
+					}
 				}
 			}
 			if(k==' '){

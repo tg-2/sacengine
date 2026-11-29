@@ -105,6 +105,12 @@ struct SacFormElement(B){
 	string mouseoverText;
 	int formIndex=-1;
 	SubSacForm!B[] subForms;
+	// textbox with a scrollbar: the knob (part scrollKnobPart) is at scrollKnobOffset at the top and moves down by up to scrollTrackLength,
+	// as the element's scrollPosition goes from 0 to 1 (the arrows are directly above and below the track)
+	int scrollKnobPart=-1;
+	Vector2f scrollKnobOffset;
+	enum scrollKnobSize=16.0f;
+	float scrollTrackLength=0.0f;
 }
 
 
@@ -416,6 +422,9 @@ auto makePicture(B)(Vector2f offset,char[4] id,Vector2f size,B.Texture texture,s
 }
 
 auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool largeTitle,bool border,bool scrollbar,string mouseoverText,int formIndex){
+	int scrollKnobPart=-1;
+	Vector2f scrollKnobOffset;
+	float scrollTrackLength=0.0f;
 	SacFormPart!B[] parts;
 	auto backOffset=offset;
 	auto backSize=size;
@@ -513,6 +522,9 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		auto sliderTexOff=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
 		auto sliderTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
 		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,true,false,true);
+		scrollKnobPart=to!int(parts.length);
+		scrollKnobOffset=sliderOffset;
+		scrollTrackLength=max(0.0f,sliderBackgroundSize.y-sliderSize.y);
 		parts~=SacFormPart!B(slider,FormTexture.formPart5);
 	}
 	SacFormText[] texts;
@@ -544,7 +556,11 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		texts~=SacFormText(title,position,titleFont(largeTitle),true);
 	}
 
-	return SacFormElement!B(ElementType.textbox,id,offset,size,parts,texts,mouseoverText,formIndex);
+	auto element=SacFormElement!B(ElementType.textbox,id,offset,size,parts,texts,mouseoverText,formIndex);
+	element.scrollKnobPart=scrollKnobPart;
+	element.scrollKnobOffset=scrollKnobOffset;
+	element.scrollTrackLength=scrollTrackLength;
+	return element;
 }
 
 // as in the original: the frame of a text box (without its background), filled inside up to the progress
@@ -931,6 +947,7 @@ struct ElementState{
 	int textStart=0;
 	int textEnd=0;
 	float progress=0.0f; // progressbar, in [0,1]
+	float scrollPosition=0.0f; // textbox: position of the scrollbar knob, in [0,1] (0: top)
 	char[4] picture=0; // picture: shown instead of the default one (see SacFormPicture, "PREV": preview of the map), 0: default
 }
 
