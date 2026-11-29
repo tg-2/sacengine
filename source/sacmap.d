@@ -15,7 +15,7 @@ import loading: loadingStatus, loadingStep, loadingYield;
 
 // hash used to synchronize a map (CRC32 of the .scp file, as SacMap.crc32), without loading the map
 int mapFileHash(string filename,ubyte[]* mapData=null){
-	if(!filename.endsWith(".scp")) return 0; // (loadSacMap does not compute a hash for other maps)
+	if(!isScpFilename(filename)) return 0; // (loadSacMap does not compute a hash for other maps)
 	import std.file: read;
 	import std.digest.crc;
 	auto data=cast(ubyte[])read(filename);
@@ -33,7 +33,7 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 	string tvarName,mbojName;
 	string[] tvarFolderNames;
 	uint crc32;
-	if(filename.endsWith(".scp")){
+	if(isScpFilename(filename)){
 		import wadmanager;
 		if(!wadManager) wadManager=new WadManager();
 		static void handle(ubyte[] data,string name,string* levlName,string* enviName,string* hmapName,string* tmapName,string* lmapName,string* sidsName,string* nttsName,string* trigName,string* tvarName,string* mbojName,string[]* tvarFolderNames,uint* crc32,ubyte[]* mapData){

@@ -173,7 +173,8 @@ ubyte[] loadTGARGB(string filename,out int width,out int height){
 // .PREV of a .scp map: 128x128 preview (RGB565) shown in the lobby, read without loading the map; returns RGB, null if there is none
 enum mapPreviewSize=128;
 ubyte[] mapPreviewRGB(string filename){
-	if(!filename.endsWith(".scp")) return null;
+	import util: isScpFilename;
+	if(!isScpFilename(filename)) return null;
 	import wadmanager: WadManager;
 	static void handle(ubyte[] data,string name,ubyte[]* preview){
 		if(name.endsWith(".PREV")&&!*preview) *preview=data;

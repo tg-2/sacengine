@@ -111,7 +111,7 @@ string[] expandSettings(string[] settings){
 }
 
 bool isEarlySetting(string opt){
-	return opt.startsWith("--")||opt.endsWith(".scp")||opt.endsWith(".HMAP")||opt.startsWith("export-speech:")||opt.endsWith(".rcp")||opt.endsWith(".zip");
+	return opt.startsWith("--")||isScpFilename(opt)||opt.endsWith(".HMAP")||opt.startsWith("export-speech:")||opt.endsWith(".rcp")||opt.endsWith(".zip");
 }
 
 int applySettings(string[] args,ref Options options){
@@ -424,7 +424,32 @@ int pickMap(string[] candidates,ref Options options){
 	return applySettings(settings,options); // TODO: support quotes
 }
 
-int finalizeSettings(ref Options options){
+// whether the command line asks for a game (or for something else than the main menu), so that the main menu is skipped
+// (this function only decides that: extend it for new game-specific options)
+bool skipMainMenu(ref Options options){
+	return options.map!=""||options.noMap // map given (also by --map-list), or no map at all
+		||options.host&&options.numSlots>0 // --host=n, n>0 (with --host=0 the menu starts, and its games can accept observers)
+		||options.joinIP!=""
+		||options.lobby
+		||options.gameMode==GameMode.scenario
+		||options.playbackFilename!=""||options.continueFilename!="";
+}
+
+// map of a tutorial of the original (Maps/Tutorial/(TU01).SCP etc.), searched in maps/ ignoring case, null if missing
+string tutorialMap(int number){
+	import std.file: exists, isDir, dirEntries, SpanMode;
+	import std.path: baseName;
+	import std.uni: toLower;
+	auto name=text("(tu0",number,").scp");
+	if(!exists("maps")||!isDir("maps")) return null;
+	foreach(entry;dirEntries("maps",SpanMode.depth)){
+		if(entry.isFile&&entry.name.baseName.toLower==name)
+			return entry.name;
+	}
+	return null;
+}
+
+int finalizeSettings(ref Options options,bool mainMenu=false){
 	if(options.teamSizes.length)
 		options.numSlots=max(options.numSlots,std.algorithm.sum(options.teamSizes));
 	foreach(slot;options.botSlots) if(slot<0||options.numSlots<=slot){
@@ -449,7 +474,7 @@ int finalizeSettings(ref Options options){
 		options.spellbook=randomSpells();
 	}else options.spellbook=defaultSpells[options.god];
 
-	if(options.map==""&&!options.noMap&&options.joinIP==""){
+	if(options.map==""&&!options.noMap&&options.joinIP==""&&!mainMenu){
 		import std.file:dirEntries,SpanMode;
 		if(auto r=pickMap(dirEntries("maps","*.scp",SpanMode.depth).map!(x=>cast(string)x).array,options))
 			return r;
@@ -584,7 +609,8 @@ int run(string[] args){
 	import mods : configure;
 	configure(options);
 	if(options.slot==int.min) options.slot=options.observer?-1:0;
-	if(auto r=finalizeSettings(options)) return r;
+	auto mainMenu=!skipMainMenu(options);
+	if(auto r=finalizeSettings(options,mainMenu)) return r;
 	writeln("SacEngine build ",__DATE__," ",__TIME__,commit.length?text(", commit ",commit):"");
 	import audio;
 	if(!loadAudio()){
@@ -611,7 +637,10 @@ int run(string[] args){
 		return 0;
 	}
 	Lobby!B lobby=null;
-	if(!options.noMap||options.host||options.joinIP!=""){
+	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
+	string firstRecordingFilename;
+	int numGames=1;
+	void startLobby(){ // (from the command line or from the main menu)
 		// loadGame!B(options);
 		lobby=makeLobby!B(options); // connects (incl. zerotier and --delay-start) and loads from the main loop
 		import loading: LoadingTask;
@@ -623,6 +652,33 @@ int run(string[] args){
 			if(lobby.network) lobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
 			return !finished;
 		});
+		B.setRestartGame(()=>lobby.canRestart(),(){
+			string next=null;
+			if(recordingInFolder) next=recordingFilenameInFolder(options.recordingFolder);
+			else if(firstRecordingFilename.length) next=numberedRecordingFilename(firstRecordingFilename,++numGames);
+			lobby.restart(options,next);
+		});
+	}
+	if(mainMenu){
+		import dagonBackend: MainMenuActions;
+		MainMenuActions actions={
+			startTutorial: (int number){
+				auto map=tutorialMap(number);
+				if(!map){
+					stderr.writefln!"error: tutorial map (TU0%s).SCP not found in maps/"(number);
+					return false;
+				}
+				// as from the command line: a scenario map, started right away (with --host=0 as host that accepts observers)
+				options.map=map;
+				options.gameMode=GameMode.scenario;
+				if(options.host) options.autoStart=true;
+				startLobby();
+				return true;
+			},
+		};
+		B.openMainMenu(actions);
+	}else if(!options.noMap||options.host||options.joinIP!=""){
+		startLobby();
 	}else B.scene.fpview.active=true;
 
 	if(auto r=applyLateSettings!B(args,options)) return r;
@@ -634,7 +690,6 @@ int run(string[] args){
 		}
 	}+/
 	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
-	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
 	if(options.recordingFolder.length){
 		if(!options.recordingFilename.length){
 			options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
@@ -643,14 +698,7 @@ int run(string[] args){
 	}
 	// "Restart" in the defeat form: every game is recorded into its own file,
 	// --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name-2.rcp, name-3.rcp, ...
-	auto firstRecordingFilename=options.recordingFilename;
-	int numGames=1;
-	if(lobby) B.setRestartGame(()=>lobby.canRestart(),(){
-		string next=null;
-		if(recordingInFolder) next=recordingFilenameInFolder(options.recordingFolder);
-		else if(firstRecordingFilename.length) next=numberedRecordingFilename(firstRecordingFilename,++numGames);
-		lobby.restart(options,next);
-	});
+	firstRecordingFilename=options.recordingFilename;
 	scope(exit) B.releaseMouse();
 	scope(exit) if(B.controller&&B.controller.recording){
 		B.controller.recording.finalize(B.state.commands);

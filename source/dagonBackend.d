@@ -22,6 +22,11 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 
+// actions of the main menu, provided by the application (app.d)
+struct MainMenuActions{
+	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
+}
+
 final class SacScene: Scene{
 	//OBJAsset aOBJ;
 	//Texture txta;
@@ -229,8 +234,9 @@ final class SacScene: Scene{
 		info.statusLabel=null;
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
-		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible); // (also while waiting for the game start)
-		info.menuTunnelVisible=options.lobbyTunnel&&!state&&lobbyVisible&&!info.loadingScreenVisible;
+		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen); // (also while waiting for the game start)
+		info.menuTunnelVisible=(mainMenuOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby)
+		info.topFormModal=mainMenuOpen;
 		info.screenFade=screenFade;
 		info.loadingProgress=loadingStatus.progress;
 		info.loadingMapFolder=loadingStatus.mapFolder;
@@ -511,13 +517,13 @@ final class SacScene: Scene{
 	override void onTextInput(dchar d){
 		if(triggerInputCaptured()) return;
 		if(!mouse.menuMode) return;
-		auto formIndex=0;
+		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		if(!formTargetValid()) mouse.target=Target.init;
-		if(mouse.target.type==TargetType.formElement){
+		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
-		}else if(forms.length!=1) return; // TODO?
+		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
 		if(d!=' ') form.focusType(.form.ElementType.entrybox);
 		if(activeElement.type==.form.ElementType.entrybox){
 			activeElement.enterDchar!DagonBackend(d);
@@ -1233,6 +1239,84 @@ final class SacScene: Scene{
 		return false;
 	}
 
+	// main menu of the original (Sacrifice.exe, handler 0x40f6b0): form titl with the dialogs 1ply and qgam over it
+	// (the start screen unless the command line asks for a game, see skipMainMenu in app.d)
+	MainMenuActions mainMenuActions;
+	bool mainMenuOpen=false;
+	static void setElementText(ref ElementState element,scope const(char)[] text){
+		element.textInput.length=0;
+		foreach(char c;text) element.textInput~=c;
+		element.textStart=0;
+		element.textEnd=element.textCursor=to!int(element.textInput.length);
+	}
+	void openMainMenu(MainMenuActions actions){
+		mainMenuActions=actions;
+		forms.length=0;
+		formsReplaced();
+		auto form=sacFormInstance!DagonBackend("ltit");
+		foreach(ref element;form.elements.data){
+			switch(element.id){
+				case "pm_g": element.enabled=false; break; // multiplayer: TODO (forms mply and tcpi, then the lobby)
+				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
+				case "stpo": element.enabled=false; break; // options: TODO
+				case "srev": // version: the original shows "v0678.05.21", here the commit (about as wide)
+					setElementText(element,options.commit[0..min($,11)]);
+					break;
+				default: break;
+			}
+		}
+		forms~=.move(form);
+		mainMenuOpen=true;
+		enableMenu();
+		if(audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus, as in the lobby)
+	}
+	void closeMainMenu(){
+		if(!mainMenuOpen) return;
+		mainMenuOpen=false;
+		forms.length=0;
+		formsReplaced();
+		disableMenu();
+		if(audio){
+			audio.stopTheme();
+			audio.switchTheme(Theme.none);
+		}
+	}
+	// dialogs over titl (1ply, qgam): only the dialog reacts to the mouse and keyboard until it is closed
+	void openMainMenuDialog(char[4] tag){
+		if(forms.length>1) forms.length=1;
+		auto form=sacFormInstance!DagonBackend(tag);
+		foreach(ref element;form.elements.data){
+			switch(element.id){
+				case "pmcs","ctsc": element.enabled=false; break; // campaign, custom campaign: TODO
+				case "necs": element.enabled=false; break; // scenario: TODO (scenario selection)
+				default: break;
+			}
+		}
+		if(tag=="ylp1") form.activeIndex=1; // (the default, campaign, is disabled: first tutorial instead)
+		forms~=.move(form);
+		formsReplaced();
+	}
+	void closeMainMenuDialog(){
+		if(forms.length<=1) return;
+		forms.length=1;
+		formsReplaced();
+	}
+	void mainMenuElementClicked(char[4] form,char[4] id){
+		switch(id){
+			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
+			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
+			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
+				if(!mainMenuActions.startTutorial) break;
+				auto actions=mainMenuActions;
+				closeMainMenu();
+				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions); // (ids are reversed: "10ut" is tu01)
+				break;
+			case "unem","lcnc": closeMainMenuDialog(); break; // cancel
+			case "__ko": if(form=="magq") DagonBackend.app.exit(); break;
+			default: break;
+		}
+	}
+
 	void control(Duration dt){
 		foreach(_;0..keyDown[KEY_F8]) info.fpsVisible=!info.fpsVisible;
 		foreach(mod;activeMods) mod.control(this,dt);
@@ -1286,6 +1370,10 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
+			case "ltit","ylp1","magq": // main menu
+				if(elementIndex<forms[formIndex].elements.length)
+					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
+				break;
 			case "tuqh","toob": // host has quit, booted by the host
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					DagonBackend.app.exit();
@@ -1311,11 +1399,11 @@ final class SacScene: Scene{
 	void menuControl(Duration dt){
 		enforce(forms.length);
 		updateLobbyScrollDrag();
-		auto formIndex=0;
+		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		if(!formTargetValid()) mouse.target=Target.init;
-		if(mouse.target.type==TargetType.formElement){
+		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
 			auto elementIndex=mouse.target.elementIndex;
 			ref element(){ return form.elements[elementIndex]; }
@@ -1341,7 +1429,7 @@ final class SacScene: Scene{
 					}
 				}
 			}
-		}else if(forms.length!=1) return; // TODO?
+		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
 		import hotkeys_;
 		Modifiers modifiers;
 		if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
@@ -3459,6 +3547,8 @@ static:
 		scene.restartGameCallback=restart;
 	}
 	void showLobbyClosed(bool booted){ scene.showLobbyClosed(booted); }
+	// main menu (start screen), its actions are carried out by the application
+	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
 	ref lobbyActions(){ return scene.lobbyActions; }
 	void focusCamera(int id,bool reset=true){
 		scene.focusCamera(id,reset);
