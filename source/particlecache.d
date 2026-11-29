@@ -4,7 +4,8 @@
 // computes position, size, transparency and animation frame of each particle at the current frame.
 // Every frame the cache is compared with the emitters of the game state: emissions that are gone or dead are freed and
 // missing ones are generated, so rewinds and replaced game states just work.
-// Particles that bump off the ground are still computed on the CPU (eachEmitterParticle).
+// Particles that bump off the ground get their positions from a transform feedback pass (ParticleBounceProgram in
+// dagon), with the terrain histories of their emitters and the map uploaded here.
 module particlecache;
 
 import std.algorithm: min, max, swap, sort;
@@ -12,7 +13,7 @@ import std.typecons: tuple, Tuple;
 import core.lifetime: move;
 import dlib.math;
 import util;
-import state, sacobject;
+import state, sacobject, sacmap;
 
 struct ParticleCache(B){
 	// a run of the state (EmissionRun) with the births that are generated
@@ -26,6 +27,7 @@ struct ParticleCache(B){
 	static struct Emitter{
 		int id,function_,phase;
 		uint seed;
+		int terrainSlot=-1; // terrain history on the GPU (particles that bump off the ground)
 		Array!Run runs; // ordered by serial, as in the state
 	}
 	static struct Batch{
@@ -57,16 +59,39 @@ struct ParticleCache(B){
 	B.ParticleTable basesTable;
 	Array!float baseValues;
 
+	// terrain histories of emitters of particles that bump off the ground (ParticleBounceProgram)
+	static struct TerrainRun{
+		int frame; // first frame of the recorded terrain
+		int offset; // in terrainValues (entries)
+	}
+	static struct TerrainSlot{
+		bool used=false;
+		int i0,j0,width,height; // recorded vertices
+		float maxGround;
+		Array!TerrainRun runs; // ordered by frame
+	}
+	Array!TerrainSlot terrainSlots;
+	Array!int freeTerrainSlots;
+	Array!float terrainValues; // entry: displacement, edge, 0, 0
+	size_t terrainDirtyLo=size_t.max,terrainDirtyHi=0;
+	size_t terrainDead=0; // entries of terrainValues that are not used any more
+	B.ParticleTable terrainTable,slotsTable,runsTable,mapTable;
+	Array!float slotValues,runValues,mapValues;
+	SacMap!B map; // of mapTable
+	int mapColumns,mapRows;
+	bool bounces=false; // some particles bump off the ground
+
 	// scratch
+	Array!TerrainRun terrainRunScratch;
 	Array!Emitter emitterScratch;
 	Array!Run runScratch;
 	Array!(B.ParticleInstance) generated;
 	Array!int order;
 	Array!float curveValues;
 
-	// whether the particles of a group are drawn on the GPU (bouncing off the ground is not done in the shader yet)
-	static bool usesGPU(int group){
-		return !SacParticle!B.bumpsOffGround(particleTypeOfGroup(group));
+	// whether the particles of a group bump off the ground (their positions are computed in a transform feedback pass)
+	static bool bumpsOffGround(int group){
+		return SacParticle!B.bumpsOffGround(particleTypeOfGroup(group));
 	}
 
 	// bring the cache in line with the emitters of the state and upload the changes
@@ -78,12 +103,11 @@ struct ParticleCache(B){
 		bool rewound=state.frame<lastFrame;
 		lastFrame=state.frame;
 		foreach(g;0..cast(int)groups.length){
-			if(!usesGPU(g)) continue;
 			ParticleEmitter!B[] stateEmitters=g<stateGroups.length?(*stateGroups)[g].data:null;
 			auto group=&groups[g];
 			if(!stateEmitters.length&&!group.emitters.length&&!group.instances.length) continue;
 			if(!group.prepared) prepare(*group,g,state);
-			syncGroup(*group,stateEmitters,state);
+			syncGroup(*group,stateEmitters,state,bumpsOffGround(g));
 			compact(*group,rewound);
 			if(group.dirtyLo<group.dirtyHi){
 				if(!group.buffer) group.buffer=B.makeParticleInstanceBuffer();
@@ -92,13 +116,17 @@ struct ParticleCache(B){
 			}
 		}
 		updateBases(state);
+		updateTerrain(state);
 	}
 	bool hasInstances(int group){ return group<groups.length&&groups[group].instances.length; }
 	// draw the particles of a group with the material of its particle type
 	void draw(int g,B.Material material,int now,int renderSide,B.RenderContext rc){
 		auto group=&groups[g];
-		B.drawParticleInstances(material,group.buffer,cast(int)group.instances.length,now,renderSide,group.gravity,
-		                        group.framesPerMesh,group.numMeshes,group.quad,group.curves,group.atlas,basesTable,rc);
+		auto count=cast(int)group.instances.length;
+		bool bounced=bounces&&bumpsOffGround(g);
+		if(bounced) B.computeParticleBounces(group.buffer,count,now,group.gravity,mapTable,mapColumns,mapRows,map.n,map.m,slotsTable,runsTable,terrainTable);
+		B.drawParticleInstances(material,group.buffer,count,now,renderSide,group.gravity,group.framesPerMesh,group.numMeshes,
+		                        group.quad,group.curves,group.atlas,basesTable,bounced,rc);
 	}
 
 private:
@@ -132,7 +160,7 @@ private:
 		group.numCurves=n;
 	}
 
-	void syncGroup(ref Group group,ParticleEmitter!B[] stateEmitters,ObjectState!B state){
+	void syncGroup(ref Group group,ParticleEmitter!B[] stateEmitters,ObjectState!B state,bool bump){
 		emitterScratch.length=0;
 		size_t c=0;
 		foreach(ref se;stateEmitters){
@@ -141,6 +169,7 @@ private:
 				auto ce=&group.emitters[c++];
 				if(ce.function_==se.function_&&ce.seed==se.seed&&ce.phase==se.phase){
 					emitterScratch~=move(*ce);
+					if(emitterScratch.back.terrainSlot!=-1) syncTerrain(terrainSlots[emitterScratch.back.terrainSlot],se);
 					syncEmitter(group,emitterScratch.back,se,state);
 					continue;
 				}
@@ -148,6 +177,10 @@ private:
 			}
 			Emitter e;
 			e.id=se.id; e.function_=se.function_; e.seed=se.seed; e.phase=se.phase;
+			if(bump&&se.tracksTerrain){
+				e.terrainSlot=allocateTerrainSlot(se);
+				syncTerrain(terrainSlots[e.terrainSlot],se);
+			}
 			emitterScratch~=move(e);
 			syncEmitter(group,emitterScratch.back,se,state);
 		}
@@ -158,6 +191,10 @@ private:
 	void freeEmitter(ref Group group,ref Emitter emitter,int now){
 		foreach(ref run;emitter.runs.data) freeRun(group,run,now);
 		emitter.runs.length=0;
+		if(emitter.terrainSlot!=-1){
+			freeTerrainSlot(emitter.terrainSlot);
+			emitter.terrainSlot=-1;
+		}
 	}
 
 	void syncEmitter(ref Group group,ref Emitter ce,ref ParticleEmitter!B se,ObjectState!B state){
@@ -170,7 +207,7 @@ private:
 				auto cr=&ce.runs[c++];
 				if(cr.birth==sr.birth&&cr.args==sr.args){
 					runScratch~=move(*cr);
-					syncRun(group,runScratch.back,se,*sr,state);
+					syncRun(group,ce,runScratch.back,se,*sr,state);
 					continue;
 				}
 				freeRun(group,*cr,state.frame);
@@ -178,7 +215,7 @@ private:
 			Run run;
 			run.serial=sr.serial; run.birth=sr.birth; run.args=sr.args;
 			runScratch~=move(run);
-			syncRun(group,runScratch.back,se,*sr,state);
+			syncRun(group,ce,runScratch.back,se,*sr,state);
 		}
 		while(c<ce.runs.length) freeRun(group,ce.runs[c++],state.frame);
 		swap(ce.runs,runScratch);
@@ -193,7 +230,7 @@ private:
 	}
 
 	// generate the births of the run that can have live particles, free the others
-	void syncRun(ref Group group,ref Run run,ref ParticleEmitter!B se,ref EmissionRun sr,ObjectState!B state){
+	void syncRun(ref Group group,ref Emitter ce,ref Run run,ref ParticleEmitter!B se,ref EmissionRun sr,ObjectState!B state){
 		auto now=state.frame;
 		run.maxLifetime=max(run.maxLifetime,sr.maxLifetime);
 		// births before lo are dead and births after hi are not born yet: the shader does not draw them
@@ -213,19 +250,19 @@ private:
 		}
 		if(lo>hi) return;
 		if(run.lo>run.hi){
-			foreach(b;lo..hi+1) run.batches~=generate(group,se,sr,b,state);
+			foreach(b;lo..hi+1) run.batches~=generate(group,ce,se,sr,b,state);
 			run.lo=lo; run.hi=hi;
 			return;
 		}
 		if(lo<run.lo){ // earlier births are needed again (rewind)
 			order.length=0;
-			foreach(b;lo..run.lo) order~=generate(group,se,sr,b,state);
+			foreach(b;lo..run.lo) order~=generate(group,ce,se,sr,b,state);
 			foreach(batch;run.batches.data) order~=batch;
 			swap(run.batches,order);
 			order.length=0;
 			run.lo=lo;
 		}
-		foreach(b;run.hi+1..hi+1) run.batches~=generate(group,se,sr,b,state);
+		foreach(b;run.hi+1..hi+1) run.batches~=generate(group,ce,se,sr,b,state);
 		run.hi=max(run.hi,hi);
 	}
 
@@ -234,6 +271,7 @@ private:
 		ParticleCache!B* cache;
 		int birth;
 		int maxLifetime;
+		int terrainSlot; // of the emitter, -1: none
 	}
 	static void sink(ref ParticleRecord!B r,void* data){
 		auto gen=cast(Generation*)data;
@@ -242,17 +280,19 @@ private:
 		auto extra0=r.kind==ParticleKind.relativeTwirl?r.angle:r.kind==ParticleKind.decaying?r.scaleRate:0.0f;
 		instance.velocityExtra=[r.velocity.x,r.velocity.y,r.velocity.z,extra0];
 		bool relative=r.kind==ParticleKind.relative||r.kind==ParticleKind.relativeTwirl;
-		auto baseIndex=relative?gen.cache.acquireBase(r.baseId):0;
+		// relative particles: index of the base object; standard particles: terrain slot+1 (0: no bounces)
+		auto baseIndex=relative?gen.cache.acquireBase(r.baseId):r.kind==ParticleKind.standard?gen.terrainSlot+1:0;
 		instance.ints=[gen.birth,r.lifetime,r.frame,B.particleInstanceFlags(cast(int)r.kind,r.kind==ParticleKind.relative&&r.rotate,r.sideFilter,baseIndex)];
 		instance.extra=[r.angleIncrement,r.acceleration,float(r.totalLifetime),0.0f];
 		gen.cache.generated~=instance;
 		gen.maxLifetime=max(gen.maxLifetime,r.lifetime);
 	}
-	int generate(ref Group group,ref ParticleEmitter!B se,ref EmissionRun sr,int birth,ObjectState!B state){
+	int generate(ref Group group,ref Emitter ce,ref ParticleEmitter!B se,ref EmissionRun sr,int birth,ObjectState!B state){
 		generated.length=0;
 		Generation gen;
 		gen.cache=&this;
 		gen.birth=birth;
+		gen.terrainSlot=ce.terrainSlot;
 		// same context as eachEmitterParticle
 		auto frame=birth+se.phase;
 		auto rng=ParticleRng(se.seed,sr.serial,birth-sr.birth);
@@ -323,6 +363,147 @@ private:
 		group.instances.length=w;
 		group.dead=0;
 		markDirty(group,0,w);
+	}
+
+	int allocateTerrainSlot(ref ParticleEmitter!B se){
+		int index;
+		if(freeTerrainSlots.length){
+			index=freeTerrainSlots.back;
+			freeTerrainSlots.length=freeTerrainSlots.length-1;
+		}else{
+			index=cast(int)terrainSlots.length;
+			terrainSlots.length=index+1;
+		}
+		auto slot=&terrainSlots[index];
+		slot.used=true;
+		slot.i0=se.terrainI; slot.j0=se.terrainJ; slot.width=se.terrainWidth; slot.height=se.terrainHeight;
+		slot.runs.length=0;
+		return index;
+	}
+	void freeTerrainSlot(int index){
+		auto slot=&terrainSlots[index];
+		terrainDead+=slot.runs.length*slot.width*slot.height;
+		slot.runs.length=0;
+		slot.used=false;
+		freeTerrainSlots~=index;
+	}
+	// the recorded terrains of the emitter, uploading the new ones (a recorded terrain does not change, but after a
+	// rewind or a different game state it may be a different one for the same frame, so the data is compared)
+	void syncTerrain(ref TerrainSlot slot,ref ParticleEmitter!B se){
+		slot.maxGround=se.maxGround;
+		auto size=slot.width*slot.height;
+		bool same(int offset,int stateOffset){
+			auto values=terrainValues.data[4*offset..4*(offset+size)];
+			auto displacements=se.terrainDisplacements.data[stateOffset..stateOffset+size];
+			auto edges=se.terrainEdges.data[stateOffset..stateOffset+size];
+			foreach(k;0..size)
+				if(values[4*k]!=displacements[k]||values[4*k+1]!=(edges[k]?1.0f:0.0f)) return false;
+			return true;
+		}
+		terrainRunScratch.length=0;
+		size_t c=0;
+		foreach(ref sr;se.terrainRuns.data){
+			while(c<slot.runs.length&&slot.runs[c].frame<sr.frame){ terrainDead+=size; c++; }
+			if(c<slot.runs.length&&slot.runs[c].frame==sr.frame){
+				auto cr=slot.runs[c++];
+				if(same(cr.offset,sr.offset)){
+					terrainRunScratch~=cr;
+					continue;
+				}
+				terrainDead+=size;
+			}
+			// new recorded terrain
+			auto offset=terrainValues.length/4;
+			foreach(k;0..size){
+				terrainValues~=se.terrainDisplacements[sr.offset+k];
+				terrainValues~=se.terrainEdges[sr.offset+k]?1.0f:0.0f;
+				terrainValues~=0.0f; terrainValues~=0.0f;
+			}
+			terrainDirtyLo=min(terrainDirtyLo,offset);
+			terrainDirtyHi=max(terrainDirtyHi,offset+size);
+			terrainRunScratch~=TerrainRun(sr.frame,cast(int)offset);
+		}
+		while(c<slot.runs.length){ terrainDead+=size; c++; }
+		swap(slot.runs,terrainRunScratch);
+		terrainRunScratch.length=0;
+	}
+	// move the used recorded terrains together when at least half of terrainValues is unused
+	void compactTerrain(){
+		auto total=terrainValues.length/4;
+		if(terrainDead<4096||2*terrainDead<total) return;
+		auto values=terrainValues.data;
+		// slots in order of their first recorded terrain keep the copies moving towards the front
+		size_t w=0;
+		order.length=0;
+		foreach(index,ref slot;terrainSlots.data) if(slot.used) foreach(k;0..slot.runs.length) order~=cast(int)(index<<10|k);
+		sort!((a,b)=>terrainSlots[a>>10].runs[a&1023].offset<terrainSlots[b>>10].runs[b&1023].offset)(order.data);
+		foreach(key;order.data){
+			auto slot=&terrainSlots[key>>10];
+			auto run=&slot.runs[key&1023];
+			auto size=slot.width*slot.height;
+			if(run.offset!=w) foreach(k;0..4*size) values[4*w+k]=values[4*run.offset+k];
+			run.offset=cast(int)w;
+			w+=size;
+		}
+		order.length=0;
+		terrainValues.length=4*w;
+		terrainDead=0;
+		terrainDirtyLo=0; terrainDirtyHi=w;
+	}
+	// upload the terrain histories and the map for ParticleBounceProgram
+	void updateTerrain(ObjectState!B state){
+		bounces=false;
+		foreach(ref slot;terrainSlots.data) if(slot.used){ bounces=true; break; }
+		if(!bounces) return;
+		if(!terrainTable){
+			terrainTable=B.makeParticleTable();
+			slotsTable=B.makeParticleTable();
+			runsTable=B.makeParticleTable();
+			mapTable=B.makeParticleTable();
+		}
+		foreach(ref slot;terrainSlots.data) assert(slot.runs.length<1024);
+		compactTerrain();
+		if(terrainDirtyLo<terrainDirtyHi){
+			if(!terrainValues.length) foreach(k;0..4) terrainValues~=0.0f;
+			terrainTable.update(terrainValues.data,terrainDirtyLo,min(terrainDirtyHi,terrainValues.length/4));
+			terrainDirtyLo=size_t.max; terrainDirtyHi=0;
+		}
+		slotValues.length=0;
+		runValues.length=0;
+		foreach(ref slot;terrainSlots.data){
+			slotValues~=slot.i0; slotValues~=slot.j0; slotValues~=slot.width; slotValues~=slot.height;
+			slotValues~=slot.used?slot.runs.length:0; slotValues~=max(slot.maxGround,-1e30f);
+			slotValues~=runValues.length/4; slotValues~=0.0f;
+			if(slot.used) foreach(ref run;slot.runs.data){
+				runValues~=run.frame; runValues~=run.offset; runValues~=0.0f; runValues~=0.0f;
+			}
+		}
+		if(!runValues.length) foreach(k;0..4) runValues~=0.0f;
+		slotsTable.set(slotValues.data);
+		runsTable.set(runValues.data);
+		updateMap(state);
+	}
+	// map heights and the current edges (as eachEmitterParticle uses them outside of recorded rectangles)
+	void updateMap(ObjectState!B state){
+		auto heights=state.map.heights, edges=state.map.edges;
+		bool changed=state.map !is map||mapRows!=heights.length||mapColumns!=(heights.length?heights[0].length:0);
+		if(!changed){
+			outer: foreach(j;0..mapRows) foreach(i;0..mapColumns){
+				auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
+				if(mapValues[4*(j*mapColumns+i)+1]!=(edge?1.0f:0.0f)){ changed=true; break outer; }
+			}
+		}
+		if(!changed) return;
+		map=state.map;
+		mapRows=cast(int)heights.length;
+		mapColumns=mapRows?cast(int)heights[0].length:0;
+		mapValues.length=0;
+		foreach(j;0..mapRows) foreach(i;0..mapColumns){
+			auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
+			mapValues~=heights[j][i]; mapValues~=edge?1.0f:0.0f; mapValues~=0.0f; mapValues~=0.0f;
+		}
+		if(!mapValues.length) foreach(k;0..4) mapValues~=0.0f;
+		mapTable.set(mapValues.data);
 	}
 
 	int acquireBase(int id){

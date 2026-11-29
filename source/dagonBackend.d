@@ -3692,17 +3692,22 @@ static:
 	ParticleTable makeParticleTable(){ return New!ParticleTable(scene.assetManager); }
 	int particleInstanceFlags(int kind,bool rotate,int sideFilter,int baseIndex){ return .particleInstanceFlags(kind,rotate,sideFilter,baseIndex); }
 	enum particleTableWidth=.particleTableWidth;
+	// positions of particles that bump off the ground (transform feedback into buffer.bouncedVbo)
+	void computeParticleBounces(ParticleInstanceBuffer buffer,int count,int now,float gravity,ParticleTable map,
+	                            int mapColumns,int mapRows,int mapN,int mapM,ParticleTable slots,ParticleTable runs,ParticleTable terrain){
+		scene.particleBounceProgram.run(buffer,count,now,updateFPS,gravity,map,mapColumns,mapRows,mapN,mapM,slots,runs,terrain);
+	}
 	// draw count instances with the material of their particle type (blending, texture, color, energy)
 	void drawParticleInstances(Material material,ParticleInstanceBuffer buffer,int count,int now,int renderSide,float gravity,
 	                           int framesPerMesh,int numMeshes,Vector4f quad,ParticleTable curves,ParticleTable atlas,
-	                           ParticleTable bases,RenderContext rc){
+	                           ParticleTable bases,bool useBounced,RenderContext rc){
 		auto backend=particleInstancedMaterialBackend;
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
 		backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		backend.setFrame(now,renderSide,updateFPS,bases);
-		backend.setType(gravity,framesPerMesh,numMeshes,quad,curves,atlas);
+		backend.setType(gravity,framesPerMesh,numMeshes,quad,curves,atlas,useBounced);
 		buffer.draw(count);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
