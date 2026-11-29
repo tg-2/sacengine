@@ -3200,7 +3200,7 @@ final class SacScene: Scene{
 			// if(sac.numFrames(cast(AnimationState)0)) sac.setFrame(cast(AnimationState)0,cast(size_t)(frame%sac.numFrames(cast(AnimationState)0))); // TODO: fix
 		}
 		if(audio&&state) audio.update(dt,fpview.viewMatrix,state.current,renderSide);
-		else if(audio&&(lobbyVisible||audio.currentTheme==Theme.menu)) audio.updateTheme(dt); // (lobby music, until it has faded out)
+		else if(audio&&(lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
 		updateCursor(dt);
 		updateTextCursor(dt);
 		updateTriggerProjection();
