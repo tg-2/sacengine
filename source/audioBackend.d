@@ -123,8 +123,10 @@ final class AudioBackend(B){
 	}
 	enum fadeOutTime=0.5f;
 	void stopTheme(){
+		if(currentTheme==Theme.none) return;
 		themeGain=0.0f;
 		themes[currentTheme].stop();
+		currentTheme=Theme.none;
 	}
 	void updateTheme(Duration dt){
 		if(nextTheme!=currentTheme){
