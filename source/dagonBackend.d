@@ -718,14 +718,15 @@ final class SacScene: Scene{
 				triggerAskFormRunId=ask.runId;
 			}
 			bool submitted=false;
-			foreach(_;0..keyDown[KEY_1]){ submitTriggerResponse(ask.side,ask.runId,1); submitted=true; }
-			foreach(_;0..keyDown[KEY_2]){ submitTriggerResponse(ask.side,ask.runId,2); submitted=true; }
+			// (answered by this player's side: in a network game, commands for other sides are not sent, see Controller.addCommand)
+			foreach(_;0..keyDown[KEY_1]){ submitTriggerResponse(renderSide,ask.runId,1); submitted=true; }
+			foreach(_;0..keyDown[KEY_2]){ submitTriggerResponse(renderSide,ask.runId,2); submitted=true; }
 			if(submitted) closeTriggerAskForm();
 			return submitted;
 		}
 		if(speech!is null&&mouseButtonDown[MB_LEFT]!=0&&renderer.isOnTriggerSpeechContinue(speech.id,state.current,Vector2f(mouse.x,mouse.y),info)){
 			triggerMouseReleaseCaptured=true;
-			submitTriggerResponse(speech.side,speech.runId!=0?speech.runId:-speech.id,0);
+			submitTriggerResponse(renderSide,speech.runId!=0?speech.runId:-speech.id,0); // (as skipping with Esc)
 			return true;
 		}
 		if(triggerHistoryVisible){
@@ -1646,7 +1647,7 @@ final class SacScene: Scene{
 					auto id=forms[formIndex].elements[elementIndex].id;
 					if(id=="1ohc"||id=="2ohc"){
 						if(auto ask=currentTriggerAsk())
-							submitTriggerResponse(ask.side,ask.runId,id=="1ohc"?1:2);
+							submitTriggerResponse(renderSide,ask.runId,id=="1ohc"?1:2);
 						closeTriggerAskForm();
 					}
 				}

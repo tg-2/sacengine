@@ -143,21 +143,29 @@ void updateTriggerPresentation(B)(ref TriggerState!B triggerState){
 	}
 }
 
+// whether the player of side may answer a speech or question of ownerSide: its own, or one of a side that no human plays
+// (e.g. the side of a tutorial's triggers); humanSides: bit mask of the sides of human players that are not defeated
+bool mayAnswerFor(int side,int ownerSide,uint humanSides){
+	if(side==ownerSide) return true;
+	if(!(0<=side&&side<32&&humanSides&(1u<<side))) return false;
+	return !(0<=ownerSide&&ownerSide<32&&humanSides&(1u<<ownerSide));
+}
+
 // Trigger responses use the ordinary command/recording/network path. Ids identify the exact wait;
 // stale, duplicated, misdirected, and otherwise invalid responses have no effect.
-bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref TriggerState!B triggerState,Triggers!B triggers){
+bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref TriggerState!B triggerState,Triggers!B triggers,uint humanSides=0){
 	if(triggerId<0){
 		if(triggerChoice!=0||triggerId==int.min) return false;
 		auto speechId=-triggerId;
 		foreach(i,ref speech;triggerState.speeches){
-			if(speech.id!=speechId||speech.startTick<0||speech.runId!=0||!speech.pauseForInput||speech.side!=side) continue;
+			if(speech.id!=speechId||speech.startTick<0||speech.runId!=0||!speech.pauseForInput||!mayAnswerFor(side,speech.side,humanSides)) continue;
 			eraseTriggerSpeech(triggerState,i);
 			return true;
 		}
 		return false;
 	}
 	auto run=findTriggerRun(triggerState,triggerId);
-	if(run is null||run.side!=side||!(run.flags&TriggerRunFlags.active)) return false;
+	if(run is null||!mayAnswerFor(side,run.side,humanSides)||!(run.flags&TriggerRunFlags.active)) return false;
 	if(run.waitKind==TriggerRunWait.speechInput){
 		if(triggerChoice!=0) return false;
 		foreach(i,ref speech;triggerState.speeches){
@@ -169,7 +177,7 @@ bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref Tr
 	}
 	if(run.waitKind!=TriggerRunWait.ask||run.waitId!=run.id||!triggerChoice.among(1,2)) return false;
 	foreach(i,ref ask;triggerState.asks){
-		if(ask.runId!=run.id||ask.side!=side) continue;
+		if(ask.runId!=run.id||!mayAnswerFor(side,ask.side,humanSides)) continue;
 		setVariable(ask.variable,triggerChoice,*run,triggerState,triggers);
 		foreach(j;i+1..triggerState.asks.length)
 			triggerState.asks[j-1]=triggerState.asks[j];
@@ -207,7 +215,10 @@ bool applyTriggerSkip(B)(int side,int triggerChoice,ObjectState!B state){
 bool applyTriggerResponse(B)(Command!B command,ObjectState!B state){
 	// int.min is reserved for collective speech-skip attempts, not an ordinary response ID.
 	if(command.triggerId==int.min) return applyTriggerSkip(command.side,command.triggerChoice,state);
-	return applyTriggerResponseImpl(command.side,command.triggerId,command.triggerChoice,state.trig,state.triggers);
+	uint humanSides=0; // (as for skipping)
+	foreach(side;0..min(32,state.sid.sides.length))
+		if(state.sid.sides[side].sideType==SideType.human&&!state.isDefeated(side)) humanSides|=1u<<side;
+	return applyTriggerResponseImpl(command.side,command.triggerId,command.triggerChoice,state.trig,state.triggers,humanSides);
 }
 
 void initializeTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
