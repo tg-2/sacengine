@@ -54,13 +54,15 @@ enum LobbyActionType{
 	emote, // chat commands :, /me, /em: "name text"
 	start,
 	whisper, // chat commands /whisper, /msg: chat message to the player in the slot only
+	setSettings, // host: the settings of the game (game settings form, chat commands /souls, /level, /randomgods)
 }
 struct LobbyAction{
 	LobbyActionType type;
 	int slot=-1;
 	Array!char text; // chat
+	LobbySettings settings; // setSettings
 }
-// settings of the game that the lobby shows (chosen by the host)
+// settings of the game that the lobby shows (chosen by the host, the game initialization uses them)
 struct LobbySettings{
 	GameMode gameMode=GameMode.skirmish;
 	int gameModeParam;
@@ -72,6 +74,57 @@ struct LobbySettings{
 	bool shuffleAltars=false, shuffleSides=false, shuffleSlots=false;
 	bool mapCreatures=true;
 	bool mapSouls=true;
+	bool alliedVision=true;
+	bool revealBlueSouls=true;
+	bool randomGods=false;
+	float botDamageFactor=1.0f; // (computer players)
+	// ranges of the original's game settings form (levels, souls, experience rate in steps of 1/32), the commands allow more souls and experience
+	enum maxLevelSetting=9, maxSoulsSetting=24, maxSouls=999, maxXpRateSetting=4.0f, maxXpRate=100.0f, maxGameModeParam=9999;
+	this(ref Options options,bool network){
+		gameMode=options.gameMode;
+		gameModeParam=options.gameModeParam;
+		if(!network||options.synchronizeLevel) level=options.level;
+		if(!network||options.synchronizeLevelBounds) minLevel=options.minLevel, maxLevel=options.maxLevel;
+		if(!network||options.synchronizeSouls) souls=options.souls;
+		if(!network||options.synchronizeXpRate) xpRate=options.xpRate;
+		friendlyFire=options.friendlyFire;
+		collectAlliedSouls=options.collectAlliedSouls;
+		alwaysGib=options.alwaysGib;
+		shuffleAltars=options.shuffleAltars;
+		shuffleSides=options.shuffleSides;
+		shuffleSlots=options.shuffleSlots;
+		mapCreatures=options.mapCreatures;
+		mapSouls=options.mapSouls;
+		alliedVision=options.alliedVision;
+		revealBlueSouls=options.revealBlueSouls;
+		randomGods=options.randomGods;
+		botDamageFactor=options.botDamageFactor;
+	}
+	// settings that the host may choose (others stay as they are), with values in range
+	LobbySettings changedTo(ref const LobbySettings settings)const{
+		import std.math: isNaN;
+		LobbySettings result=this;
+		if(gameMode!=GameMode.scenario&&settings.gameMode!=GameMode.scenario&&GameMode.min<=settings.gameMode&&settings.gameMode<=GameMode.max)
+			result.gameMode=settings.gameMode;
+		result.gameModeParam=clamp(settings.gameModeParam,0,maxGameModeParam);
+		static int optional(int value,int low,int high){ return value==-1?-1:clamp(value,low,high); }
+		result.minLevel=optional(settings.minLevel,1,maxLevelSetting);
+		result.maxLevel=optional(settings.maxLevel,1,maxLevelSetting);
+		if(result.minLevel!=-1&&result.maxLevel!=-1&&result.maxLevel<result.minLevel) result.maxLevel=result.minLevel;
+		result.level=optional(settings.level,result.minLevel==-1?1:result.minLevel,result.maxLevel==-1?maxLevelSetting:result.maxLevel);
+		result.souls=optional(settings.souls,0,maxSouls);
+		result.xpRate=isNaN(settings.xpRate)||settings.xpRate<0.0f?-1.0f:min(settings.xpRate,maxXpRate);
+		result.friendlyFire=settings.friendlyFire;
+		result.collectAlliedSouls=settings.collectAlliedSouls;
+		result.alwaysGib=settings.alwaysGib;
+		result.mapCreatures=settings.mapCreatures;
+		result.mapSouls=settings.mapSouls;
+		result.alliedVision=settings.alliedVision;
+		result.revealBlueSouls=settings.revealBlueSouls;
+		result.randomGods=settings.randomGods;
+		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
+		return result;
+	}
 }
 struct LobbyData{
 	Array!LobbySlot slots;
@@ -161,6 +214,7 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
+			case setSettings: return host;
 			case whisper:
 				if(action.slot<0||action.slot>=slots.length) return false;
 				if(slots[action.slot].type!=LobbySlotType.human||slots[action.slot].player==player) return false;
@@ -201,6 +255,7 @@ struct LobbyData{
 					case human: break;
 				}
 				break;
+			case setSettings: settings=settings.changedTo(action.settings); break;
 			default: break; // (not about the state)
 		}
 		applyRules();
@@ -312,6 +367,13 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			tag=cast(char[4])wizards[uniform!"[)"(0,$)];
 		}
 		auto name=settings.name;
+		with(lobby.settings){ // (chosen by the host, unless they are up to each player)
+			if(level!=-1) settings.level=level;
+			if(souls!=-1) settings.souls=souls;
+			if(minLevel!=-1) settings.minLevel=minLevel;
+			if(maxLevel!=-1) settings.maxLevel=maxLevel;
+			if(xpRate>=0.0f) settings.xpRate=xpRate;
+		}
 		auto level=settings.level;
 		auto souls=settings.souls;
 		float experience=0.0f;
@@ -320,7 +382,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		auto xpRate=settings.xpRate;
 		auto spells=settings.spellbook;
 		if(!computer){
-			if(god==randomGod||options.randomGods) spells=defaultSpells[uniform!"[]"(1,5)];
+			if(god==randomGod||lobby.settings.randomGods) spells=defaultSpells[uniform!"[]"(1,5)];
 			else if(god!=God.none) spells=defaultSpells[god];
 			if(options.randomSpellbooks) spells=randomSpells();
 			god=God.none;
@@ -397,24 +459,25 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			}
 		}
 	}
-	gameInit.gameMode=options.gameMode;
-	gameInit.gameModeParam=options.gameModeParam;
+	// (settings that the lobby has are chosen by the host there)
+	gameInit.gameMode=lobby.settings.gameMode;
+	gameInit.gameModeParam=lobby.settings.gameModeParam;
 	gameInit.replicateCreatures=options.replicateCreatures;
 	gameInit.protectManafounts=options.protectManafounts;
 	gameInit.terrainSineWave=options.terrainSineWave;
 	gameInit.mapWizards=options.mapWizards;
-	gameInit.mapCreatures=options.mapCreatures;
-	gameInit.mapSouls=options.mapSouls;
+	gameInit.mapCreatures=lobby.settings.mapCreatures;
+	gameInit.mapSouls=lobby.settings.mapSouls;
 	gameInit.fogOfWar=options.fogOfWar;
 	gameInit.fogOfWar3d=options.fogOfWar3d;
-	gameInit.alliedVision=options.alliedVision;
+	gameInit.alliedVision=lobby.settings.alliedVision;
 	gameInit.alliedBeamVision=options.alliedBeamVision;
-	gameInit.collectAlliedSouls=options.collectAlliedSouls;
-	gameInit.friendlyFire=options.friendlyFire;
+	gameInit.collectAlliedSouls=lobby.settings.collectAlliedSouls;
+	gameInit.friendlyFire=lobby.settings.friendlyFire;
 	gameInit.damageFactor=options.damageFactor;
-	gameInit.botDamageFactor=options.botDamageFactor;
-	gameInit.alwaysGib=options.alwaysGib;
-	gameInit.revealBlueSouls=options.revealBlueSouls;
+	gameInit.botDamageFactor=lobby.settings.botDamageFactor;
+	gameInit.alwaysGib=lobby.settings.alwaysGib;
+	gameInit.revealBlueSouls=lobby.settings.revealBlueSouls;
 	gameInit.dimUnexplored=options.dimUnexplored;
 	gameInit.randomCreatureScale=options.randomCreatureScale;
 	gameInit.enableDropSoul=options.enableDropSoul;
@@ -1041,22 +1104,7 @@ class Lobby(B){
 		data.gameSlots=to!int(data.slots.length);
 		data.maxSlots=network?max(data.gameSlots,lobbySlotLimit):data.gameSlots; // (nobody joins a local game)
 		data.map.assign(options.map);
-		with(data.settings){
-			gameMode=options.gameMode;
-			gameModeParam=options.gameModeParam;
-			if(!network||options.synchronizeLevel) level=options.level;
-			if(!network||options.synchronizeLevelBounds) minLevel=options.minLevel, maxLevel=options.maxLevel;
-			if(!network||options.synchronizeSouls) souls=options.souls;
-			if(!network||options.synchronizeXpRate) xpRate=options.xpRate;
-			friendlyFire=options.friendlyFire;
-			collectAlliedSouls=options.collectAlliedSouls;
-			alwaysGib=options.alwaysGib;
-			shuffleAltars=options.shuffleAltars;
-			shuffleSides=options.shuffleSides;
-			shuffleSlots=options.shuffleSlots;
-			mapCreatures=options.mapCreatures;
-			mapSouls=options.mapSouls;
-		}
+		data.settings=LobbySettings(options,!!network);
 		findAltars!B(data.altars,data.gameSlots,options);
 		data.gods.assign(options.gods);
 		if(options.gameMode!=GameMode.scenario&&options.teamSizes.length)
@@ -1131,7 +1179,8 @@ class Lobby(B){
 		return name.length?name:"Anonymous";
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
-	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat)
+	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
+	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off)
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	bool chatCommand(ref LobbyAction action){
 		import std.uni: icmp;
@@ -1172,8 +1221,33 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
+		if(isCommand("/souls","/level","/randomgods")){
+			if(!isHost){
+				B.lobbyChat("Only the host can change the settings.");
+				return false;
+			}
+			auto settings=data.settings;
+			if(isCommand("/randomgods")) settings.randomGods=!settings.randomGods;
+			else{
+				int value;
+				try value=to!int(rest);
+				catch(Exception e){
+					B.lobbyChat("Usage: ",command[0]," number");
+					return false;
+				}
+				if(isCommand("/souls")) settings.souls=max(0,value);
+				else{ // (within the level bounds)
+					settings.level=max(1,value);
+					if(settings.minLevel!=-1&&settings.minLevel>value) settings.minLevel=max(1,value);
+					if(settings.maxLevel!=-1&&settings.maxLevel<value) settings.maxLevel=value;
+				}
+			}
+			action=LobbyAction(LobbyActionType.setSettings);
+			action.settings=settings;
+			return true;
+		}
 		if(command[0].startsWith("/")){
-			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper)");
+			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /souls, /level, /randomgods)");
 			return false;
 		}
 		return true;
