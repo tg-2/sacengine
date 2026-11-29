@@ -48,15 +48,23 @@ struct WidgetRenderer(B){
 			B.placeWidgets(group.buffer,mapTable.table,mapTable.columns,mapTable.rows,map.n,map.m,chunksTable,numChunks);
 	}
 
-	// opaque and shadow passes
-	void draw(ObjectState!B state,B.RenderContext rc){
+	// as other objects: opaque parts in the opaque pass (and shadows), transparent and additive parts in the
+	// transparent pass (no shadows)
+	void draw(RenderMode mode)(ObjectState!B state,B.RenderContext rc){
 		prepare(state);
 		foreach(ref group;groups.data){
 			auto sacObject=group.sacObject;
-			auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.materials;
 			enum frame=0;
-			foreach(i,material;materials){
+			foreach(i,material;sacObject.materials){
 				if(!material) continue;
+				auto blending=B.blending(material);
+				bool transparentPart=blending==B.Blending.Additive||blending==B.Blending.Transparent;
+				if((mode==RenderMode.transparent)!=transparentPart) continue;
+				if(rc.shadowMode){
+					if(transparentPart||i>=sacObject.shadowMaterials.length) continue;
+					material=sacObject.shadowMaterials[i];
+					if(!material) continue;
+				}
 				B.drawWidgets(material,group.buffer,sacObject.meshes[frame][i],rc);
 			}
 		}
