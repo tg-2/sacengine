@@ -3716,7 +3716,8 @@ final class SacScene: Scene{
 	AudioBackend!DagonBackend audio;
 	void initializeAudio(){
 		audio=New!(AudioBackend!DagonBackend)(options.volume,options.musicVolume,options.soundVolume);
-		audio.switchTheme(Theme.normal);
+		// (no theme yet: the map music is started by startMapTheme once the map is visible; queued here, it would
+		// start as soon as setTileset loads it, i.e. while the loading screen is still shown)
 	}
 	~this(){
 		if(audio){
