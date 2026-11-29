@@ -3531,6 +3531,10 @@ static:
 	alias MaterialBackend=.GenericMaterialBackend;
 	alias Mesh=.Mesh;
 	alias Mesh2D=.Mesh2D;
+	alias ParticleInstance=.ParticleInstance;
+	alias ParticleInstanceBuffer=.ParticleInstanceBuffer;
+	alias ParticleTable=.ParticleTable;
+	alias ParticleInstanceFlags=.ParticleInstanceFlags;
 	alias BoneMesh=SacrificeBoneMesh;
 	alias TerrainMesh=.TerrainMesh;
 	alias MinimapMesh=.Mesh2D;
@@ -3678,6 +3682,27 @@ static:
 	@property GeometryPassBackend defaultMaterialBackend(){ return scene.defaultMaterialBackend; }
 	@property MorphBackend morphMaterialBackend(){ return scene.morphMaterialBackend; } // TODO
 	@property ShadelessBackend shadelessMaterialBackend(){ return scene.shadelessMaterialBackend; }
+	@property ParticleInstancedBackend particleInstancedMaterialBackend(){ return scene.particleInstancedMaterialBackend; }
+	// instanced particles (renderer.d, ParticleCache)
+	ParticleInstanceBuffer makeParticleInstanceBuffer(){ return New!ParticleInstanceBuffer(scene.assetManager); }
+	ParticleTable makeParticleTable(){ return New!ParticleTable(scene.assetManager); }
+	int particleInstanceFlags(int kind,bool rotate,int sideFilter,int baseIndex){ return .particleInstanceFlags(kind,rotate,sideFilter,baseIndex); }
+	enum particleTableWidth=.particleTableWidth;
+	// draw count instances with the material of their particle type (blending, texture, color, energy)
+	void drawParticleInstances(Material material,ParticleInstanceBuffer buffer,int count,int now,int renderSide,float gravity,
+	                           int framesPerMesh,int numMeshes,Vector4f quad,ParticleTable curves,ParticleTable atlas,
+	                           ParticleTable bases,RenderContext rc){
+		auto backend=particleInstancedMaterialBackend;
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=backend;
+		material.bind(rc);
+		backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
+		backend.setFrame(now,renderSide,updateFPS,bases);
+		backend.setType(gravity,framesPerMesh,numMeshes,quad,curves,atlas);
+		buffer.draw(count);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
+	}
 	@property ShadelessColorBackend shadelessColorMaterialBackend(){ return scene.shadelessColorMaterialBackend; }
 	@property ShadelessMorphBackend shadelessMorphMaterialBackend(){ return scene.shadelessMorphMaterialBackend; }
 
