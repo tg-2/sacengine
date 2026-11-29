@@ -903,6 +903,10 @@ final class SacObject(B){
 		return cast(int)animations[fixAnimation(state)].frames.length;
 	}
 
+	// the animation whose frames getRenderFrame uses for state
+	final AnimationState renderAnimationState(AnimationState state,bool fasterStandupTimes){
+		return needsAnimationFix(state,fasterStandupTimes)?fixAnimation(state):state;
+	}
 	Pose getRenderFrame(AnimationState state,size_t frame,bool fasterStandupTimes)in{
 		if(!needsAnimationFix(state,fasterStandupTimes)) assert(frame<numFrames(state,fasterStandupTimes),text(tag," ",state," ",frame," ",numFrames(state)));
 		else assert(frame<numFrames(fixAnimation(state),fasterStandupTimes));

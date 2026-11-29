@@ -14,6 +14,7 @@ import std.format: format;
 import std.string: startsWith, replace;
 import particlecache: ParticleCache;
 import widgetrenderer: WidgetRenderer;
+import creaturerenderer: CreatureRenderer;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
@@ -206,6 +207,7 @@ struct CreatureOverride(B){
 struct Renderer(B){
 	ParticleCache!B particleCache; // emitter particles on the GPU
 	WidgetRenderer!B widgetRenderer; // widgets of the map, instanced
+	CreatureRenderer!B creatureRenderer; // creatures, instanced
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -1527,6 +1529,12 @@ struct Renderer(B){
 						}
 					}
 					self.replacedCreatures=replaced;
+					// instanced; the renderer draws only the creatures that are left (special cases)
+					bool[] instanced=null;
+					int numRemaining=objects.length;
+					static if(objects.renderMode==RenderMode.opaque)
+						instanced=self.creatureRenderer.draw!mode(objects,changedModel,overrides,state,info.renderSide,rc,numRemaining);
+					if(!numRemaining&&!replaced.length) return;
 				}
 				foreach(i;0..materials.length+replacementMaterials.length){
 					bool replacementPart=i>=materials.length;
@@ -1558,6 +1566,7 @@ struct Renderer(B){
 						foreach(k;0..count){ // TODO: use instanced rendering instead
 							auto j=replacementPart?replaced[k]:cast(int)k;
 							auto id=objects.ids[j];
+							if(!replacementPart && instanced.length && instanced[j]) continue;
 							if(!replacementPart && changedModel && changed(overrides,id)) continue;
 							if(rc.shadowMode&&objects.creatureStatss[j].effects.stealth) continue;
 							material.backend.setTransformationScaled(objects.positions[j], objects.rotations[j], objects.scales[j]*Vector3f(1.0f,1.0f,1.0f), rc);

@@ -1,0 +1,116 @@
+// Creatures drawn with instancing: the poses of all animation frames of a model are uploaded once into a pose table
+// (dagon PoseTable); once per rendered frame the creatures of each model are collected into an instance buffer
+// (transformation, frame index, information, bulk, petrified); one draw call per model and part in each pass.
+// Creatures with rare special cases (slimed, vined, changed by a mod) are drawn by the renderer as before.
+module creaturerenderer;
+
+import dlib.math;
+import std.algorithm: max;
+import util;
+import state, sacobject;
+import renderer: CreatureOverride;
+
+struct CreatureRenderer(B){
+	static struct Model{
+		SacObject!B sacObject;
+		bool supported; // all materials have backends with an instanced version
+		B.PoseTable poses;
+		Array!int animationOffsets; // first pose of each animation in the pose table
+		B.BoneInstanceBuffer buffer;
+		ulong preparedFrame=ulong.max;
+		Array!(B.BoneInstance) instances;
+		Array!bool instanced; // per index in the MovingObjects: drawn instanced (or hidden)
+		int numRemaining; // creatures left to the renderer
+	}
+	Array!(Model*) models;
+
+	private Model* model(SacObject!B sacObject){
+		foreach(m;models.data) if(m.sacObject is sacObject) return m;
+		auto m=new Model; // (uses GC once per model)
+		m.sacObject=sacObject;
+		m.supported=B.supportsInstancedCreatures(sacObject);
+		if(m.supported){
+			// all frames of all animations, in order; numBones matrices per frame (identity for missing bones)
+			int numBones=0;
+			foreach(ref animation;sacObject.animations) foreach(ref pose;animation.frames)
+				numBones=max(numBones,cast(int)pose.matrices.length);
+			numBones=max(numBones,1);
+			Array!float values;
+			int numPoses=0;
+			foreach(ref animation;sacObject.animations){
+				m.animationOffsets~=numPoses;
+				foreach(ref pose;animation.frames){
+					foreach(b;0..numBones){
+						auto matrix=b<pose.matrices.length?pose.matrices[b]:Matrix4f.identity;
+						foreach(x;matrix.arrayof) values~=x; // columns
+					}
+					numPoses++;
+				}
+			}
+			if(!values.length) foreach(k;0..16) values~=Matrix4f.identity.arrayof[k];
+			m.poses=B.makePoseTable(values.data,numBones);
+			m.buffer=B.makeBoneInstanceBuffer();
+		}
+		models~=m;
+		return m;
+	}
+
+	// instances of the creatures of objects for the current frame (the same in all passes of the frame)
+	private void prepare(ref MovingObjects!(B,RenderMode.opaque) objects,Model* m,bool changedModel,CreatureOverride!B[] overrides,ObjectState!B state,int renderSide){
+		if(m.preparedFrame==B.renderFrame) return;
+		m.preparedFrame=B.renderFrame;
+		m.instances.length=0;
+		m.instanced.length=objects.length;
+		m.numRemaining=0;
+		bool fasterStandupTimes=state.fasterStandupTimes;
+		auto sacObject=objects.sacObject;
+		foreach(j;0..objects.length){
+			auto id=objects.ids[j];
+			auto effects=&objects.creatureStatss[j].effects;
+			bool special=effects.slimed||effects.vined;
+			if(changedModel) foreach(ref change;overrides) if(change.id==id) special=true;
+			if(special){ m.instanced[j]=false; m.numRemaining++; continue; }
+			m.instanced[j]=true;
+			auto side=objects.sides[j];
+			auto mode=objects.creatureStates[j].mode;
+			if(renderSide!=side&&mode.isGhost) continue;
+			if(state.fogOfWar3d&&renderSide!=side&&!state.positionVisibleToSide(renderSide,objects.positions[j])) continue;
+			B.BoneInstance instance;
+			instance.position=objects.positions[j];
+			instance.scale=objects.scales[j];
+			instance.rotation=objects.rotations[j];
+			if(renderSide!=side&&(!mode.isVisibleToOtherSides||effects.stealth)&&mode!=CreatureMode.dead) // (as before)
+				instance.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
+			else instance.information=Vector4f(2.0f,id>>16,id&((1<<16)-1),1.0f);
+			auto animation=sacObject.renderAnimationState(objects.animationStates[j],fasterStandupTimes);
+			auto frame=objects.frames[j]/updateAnimFactor;
+			instance.poseIndex=(m.animationOffsets[animation]+frame)*m.poses.numBones;
+			instance.bulk=effects.bulk;
+			instance.petrified=effects.stoneEffect?1.0f:0.0f;
+			instance.castsShadow=effects.stealth?0.0f:1.0f;
+			m.instances~=instance;
+		}
+		B.setBoneInstances(m.buffer,m.instances.data);
+	}
+
+	// draws the creatures of objects that can be drawn instanced; returns for each index whether it was handled
+	// (null: none), and how many creatures are left to the renderer
+	bool[] draw(RenderMode mode)(ref MovingObjects!(B,RenderMode.opaque) objects,bool changedModel,CreatureOverride!B[] overrides,ObjectState!B state,int renderSide,B.RenderContext rc,out int numRemaining){
+		auto m=model(objects.sacObject);
+		if(!m.supported){ numRemaining=objects.length; return null; }
+		prepare(objects,m,changedModel,overrides,state,renderSide);
+		numRemaining=m.numRemaining;
+		if(m.instances.length){
+			auto sacObject=objects.sacObject;
+			auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.materials;
+			foreach(i,material;materials){ // (as the renderer selects the parts)
+				if(!material) continue;
+				auto blending=B.blending(material);
+				if((mode==RenderMode.transparent)!=(blending==B.Blending.Additive||blending==B.Blending.Transparent)) continue;
+				if(rc.shadowMode&&blending==B.Blending.Additive) continue;
+				B.drawCreatures(material,m.poses,m.buffer,sacObject.saxsi.meshes[i],rc);
+			}
+		}
+		return m.instanced.data;
+	}
+}

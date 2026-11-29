@@ -3893,6 +3893,9 @@ static:
 	alias ParticleTable=.ParticleTable;
 	alias ParticleInstanceFlags=.ParticleInstanceFlags;
 	alias WidgetInstanceBuffer=.WidgetInstanceBuffer;
+	alias PoseTable=.PoseTable;
+	alias BoneInstance=.BoneInstance;
+	alias BoneInstanceBuffer=.BoneInstanceBuffer;
 	alias BoneMesh=SacrificeBoneMesh;
 	alias TerrainMesh=.TerrainMesh;
 	alias MinimapMesh=.Mesh2D;
@@ -4073,6 +4076,43 @@ static:
 		if(auto geometry=cast(GeometryPassBackend)backend) geometry.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		else if(auto shadeless=cast(ShadelessBackend)backend) shadeless.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		buffer.draw(mesh);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
+	}
+	// instanced creatures (renderer.d, CreatureRenderer)
+	bool supportsInstancedCreatures(SacObject!DagonBackend sobj){
+		if(!sobj.isSaxs||sobj.materials.length!=sobj.saxsi.meshes.length) return false;
+		foreach(mat;sobj.materials){
+			if(!mat) continue;
+			if(mat.backend !is scene.boneMaterialBackend && mat.backend !is scene.shadelessBoneMaterialBackend) return false;
+		}
+		foreach(mat;sobj.shadowMaterials){
+			if(!mat) continue;
+			if(mat.backend !is scene.shadowMap.bsb) return false;
+		}
+		return true;
+	}
+	PoseTable makePoseTable(float[] matrices,int numBones){ return New!PoseTable(scene.assetManager,matrices,numBones); }
+	BoneInstanceBuffer makeBoneInstanceBuffer(){ return New!BoneInstanceBuffer(scene.assetManager); }
+	void setBoneInstances(BoneInstanceBuffer buffer,BoneInstance[] instances){ buffer.set(instances); }
+	// draw the instances of buffer with a mesh and a material of the model (or its shadow material)
+	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,RenderContext rc){
+		GenericMaterialBackend backend;
+		if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
+		else if(material.backend is scene.shadelessBoneMaterialBackend) backend=scene.instancedShadelessBoneMaterialBackend;
+		else if(material.backend is scene.shadowMap.bsb) backend=scene.instancedBoneShadowBackend;
+		else return;
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=backend;
+		material.bind(rc);
+		if(auto b=cast(InstancedBoneBackend)backend) b.setPoseTable(poses);
+		else if(auto b=cast(InstancedShadelessBoneBackend)backend) b.setPoseTable(poses);
+		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);
+		auto sacMesh=cast(SacrificeBoneMesh)mesh;
+		if(sacMesh&&SacrificeBoneMesh.hideSxmdSeams&&sacMesh.seamFaceCount) buffer.draw(mesh,sacMesh.seamFaceStart,sacMesh.seamFaceCount);
+		else buffer.draw(mesh);
+		poses.table.unbind(poseTableUnit);
+		glActiveTexture(GL_TEXTURE0);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
 	}
