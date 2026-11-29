@@ -479,7 +479,7 @@ int finalizeSettings(ref Options options,bool mainMenu=false){
 		options.spellbook=randomSpells();
 	}else options.spellbook=defaultSpells[options.god];
 
-	if(options.map==""&&!options.noMap&&options.joinIP==""&&!mainMenu){
+	if(options.map==""&&!options.noMap&&options.joinIP==""&&!mainMenu&&!options.lobby){
 		import std.file:dirEntries,SpanMode;
 		if(auto r=pickMap(dirEntries("maps","*.scp",SpanMode.depth).map!(x=>cast(string)x).array,options))
 			return r;
