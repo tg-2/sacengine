@@ -48,7 +48,7 @@ enum LobbyActionType{
 	nextTeam,
 	toggleReady,
 	takeSlot, // move to an open slot, or swap slots with a computer player (host: also with another player)
-	nextSlotType, // host: open, closed, computer player (slots of the game), or open, closed (the last slot, for observers)
+	nextSlotType, // host: open, computer player, closed (slots of the game), or open, closed (the last slot, for observers)
 	boot, // the host removes a player from the game
 	chat,
 	emote, // chat command /me: "name text"
@@ -186,9 +186,9 @@ struct LobbyData{
 			case nextSlotType:
 				auto slot=&slots[action.slot];
 				with(LobbySlotType) final switch(slot.type){
-					case open: *slot=LobbySlot(closed); break;
-					case closed: *slot=LobbySlot(action.slot<gameSlots?computer:open); break;
-					case computer: *slot=LobbySlot(open); break;
+					case open: *slot=LobbySlot(action.slot<gameSlots?computer:closed); break; // TODO: only place bot if side has an altar
+					case computer: *slot=LobbySlot(closed); break;
+					case closed: *slot=LobbySlot(open); break;
 					case human: break;
 				}
 				break;
