@@ -87,6 +87,8 @@ struct Effects{
 	int numHighlights=0;
 	float ghostPhase=0.0f;
 	float ghostValue=0.0f;
+	float missingHealthBonus=0.0f; // taurock evasion / firefist and phoenix accuracy bonus, approaches missing hit points
+	float lightningChargeRamp=0.0f; // original keeps the ramp when the charge runs out, resets it only on discharge
 	@property bool slimed(){ return numSlimes!=0; }
 	@property bool vined(){ return numVines!=0; }
 	@property bool regenerationBlocked(){ return immobilized||ringsOfFire||slimed||vined; }
