@@ -4283,8 +4283,8 @@ struct Erupt(B){
 	enum totalFrames=cast(int)((growDur+waveDur)*updateFPS+0.5f);
 
 	// Bounds on displacement(x,y), used to skip terrain tiles in ray queries. Keep in sync with displacement.
-	// growth: shape<=1, scale<=1 (dist<range); wave: 0.4*height, dist<waveRange+0.8*range (overlap during fall)
-	enum displacementRadius=waveRange+0.8f*range+1.0f;
+	// growth: shape<=1, scale<=1 (dist<range); rebound: negative, dist<waveRange; ring: 0.4*height, dist<rippleRange+rippleWidth
+	enum displacementRadius=max(range,waveRange,rippleRange+rippleWidth)+1.0f;
 	enum maxDisplacement=1.01f*(1.0f+0.4f)*height;
 
 	float displacement(float x,float y){
@@ -4309,10 +4309,15 @@ struct Erupt(B){
 		if(growDur<time&&time<growDur+waveDur){
 			float reboundProgress=time<growDur+fallDur?0.5f*(time-growDur)/fallDur:0.5f+0.5f*(time-growDur-fallDur)/(waveDur-fallDur);
 			if(dist<waveRange) displacement-=(1.0f+cos(pi*dist/waveRange))*sin(pi*reboundProgress)*reboundHeight;
-
-			float progress=(time-growDur)/waveDur;
-			float waveLoc=waveRange*progress;
-			float waveSize=(0.15f+0.65f*(1.0f-progress)*(1.0f-progress))*range;
+		}
+		// the ring follows the original wave (RippleRun 0x441010, range 80, see rippleKnockdown): it lasts 32 ticks (0.53 s)
+		// after the explosion, radius rippleRange*sqrt(progress), half-width rippleWidth*progress^(1/4).
+		// The original updates the terrain only every 6 ticks (not reproduced); the height profile is unchanged.
+		static assert(growDur==4.2f);
+		float progress=rippleProgress(rippleRange,frame-42*updateFPS/10);
+		if(0.0f<progress&&progress<1.0f){
+			float waveLoc=rippleRange*sqrt(progress);
+			float waveSize=rippleWidth*sqrt(sqrt(progress));
 			float wavePos=abs(dist-waveLoc)/waveSize;
 			float waveHeight=height*(1.0f-(progress*progress));
 			if(wavePos<1.0f) displacement+=0.5f*0.4f*(1.0f+cos(pi*wavePos))*waveHeight;
@@ -6315,8 +6320,8 @@ struct Quake(B){
 	enum totalFrames=cast(int)(waveDur*updateFPS+0.5f);
 
 	// Bounds on displacement(x,y), used to skip terrain tiles in ray queries. Keep in sync with displacement.
-	// only the wave adds height: <=2*waveHeight, at dist<waveLoc+waveSize<=1.15*waveRange (radius has extra margin)
-	enum displacementRadius=1.8f*waveRange+1.0f;
+	// the rebound dip is inside waveRange; only the ring adds height: <=2*waveHeight, at dist<range*sqrt(p)+rippleWidth*p^(1/4)<=range+rippleWidth
+	@property float displacementRadius(){ return max(waveRange,range+rippleWidth)+1.0f; }
 	enum maxDisplacement=1.01f*2.0f*waveHeight;
 
 	float displacement(float x,float y){
@@ -6325,13 +6330,17 @@ struct Quake(B){
 		auto epos=position.xy, pos=Vector2f(x,y);
 		auto dist=(pos-epos).length;
 		float displacement=0.0f;
-		// TODO: displacement at time 0 should be constant zero
 		if(time<waveDur){
 			float reboundProgress=time<fallDur?0.5f*time/fallDur:0.5f+0.5f*(time-fallDur)/(waveDur-fallDur);
 			if(dist<waveRange) displacement-=(1.0f+cos(pi*dist/waveRange))*sin(pi*reboundProgress)*reboundHeight;
-			float progress=time/waveDur;
-			float waveLoc=waveRange*progress;
-			float waveSize=(0.15f+0.65f*(1.0f-progress)*(1.0f-progress))*waveRange;
+		}
+		// the ring follows the original wave (RippleRun 0x441010, see rippleKnockdown): it lasts range/2.5 ticks
+		// (Earthquake 1/3 s, Bovine Intervention 0.53 s), radius range*sqrt(progress), half-width rippleWidth*progress^(1/4).
+		// The original updates the terrain only every 6 ticks (not reproduced); the height profile is unchanged.
+		float progress=rippleProgress(range,frame);
+		if(0.0f<progress&&progress<1.0f){
+			float waveLoc=range*sqrt(progress);
+			float waveSize=rippleWidth*sqrt(sqrt(progress));
 			float wavePos=abs(dist-waveLoc)/waveSize;
 			float waveHeight=waveHeight*(1.0f-(progress*progress));
 			if(wavePos<1.0f) displacement+=(1.0f+cos(pi*wavePos))*waveHeight*min(1.0f,time/growDur);
@@ -32072,7 +32081,7 @@ final class ObjectState(B){ // (update logic)
 				if(reaches(e.position,Erupt!B.displacementRadius,x,y)) result+=e.displacement(x,y);
 			}
 			foreach(ref e;state.obj.opaqueObjects.effects.quakes.data){
-				if(reaches(e.position,Quake!B.displacementRadius,x,y)) result+=e.displacement(x,y);
+				if(reaches(e.position,e.displacementRadius,x,y)) result+=e.displacement(x,y);
 			}
 			return result;
 		}
@@ -32098,7 +32107,7 @@ final class ObjectState(B){ // (update logic)
 				if(touches(e.position,Erupt!B.displacementRadius,minX,minY,maxX,maxY))
 					result+=Erupt!B.maxDisplacement;
 			foreach(ref e;effects.quakes.data)
-				if(touches(e.position,Quake!B.displacementRadius,minX,minY,maxX,maxY))
+				if(touches(e.position,e.displacementRadius,minX,minY,maxX,maxY))
 					result+=Quake!B.maxDisplacement;
 			return result;
 		}
@@ -32108,20 +32117,20 @@ final class ObjectState(B){ // (update logic)
 			RegionDisplacement r;
 			r.state=state;
 			auto effects=&state.obj.opaqueObjects.effects;
-			static void collect(T)(T[] list,ref ushort[RegionDisplacement.maxLocal] indices,ref int count,float radius,float minX,float minY,float maxX,float maxY){
+			static void collect(T)(T[] list,ref ushort[RegionDisplacement.maxLocal] indices,ref int count,float minX,float minY,float maxX,float maxY){
 				count=0;
 				foreach(k,ref e;list){
-					static if(is(typeof(e.erupt))) auto position=e.erupt.position;
-					else auto position=e.position;
+					static if(is(typeof(e.erupt))){ auto position=e.erupt.position; auto radius=e.erupt.displacementRadius; }
+					else{ auto position=e.position; auto radius=e.displacementRadius; }
 					if(!touches(position,radius,minX,minY,maxX,maxY)) continue;
 					if(count==indices.length){ count=-1; return; } // too many: fall back to iterating all of them
 					indices[count++]=cast(ushort)k;
 				}
 			}
 			if(effects.eruptCastings.length<=ushort.max&&effects.erupts.length<=ushort.max&&effects.quakes.length<=ushort.max){
-				collect(effects.eruptCastings.data,r.eruptCastings,r.numEruptCastings,Erupt!B.displacementRadius,minX,minY,maxX,maxY);
-				collect(effects.erupts.data,r.erupts,r.numErupts,Erupt!B.displacementRadius,minX,minY,maxX,maxY);
-				collect(effects.quakes.data,r.quakes,r.numQuakes,Quake!B.displacementRadius,minX,minY,maxX,maxY);
+				collect(effects.eruptCastings.data,r.eruptCastings,r.numEruptCastings,minX,minY,maxX,maxY);
+				collect(effects.erupts.data,r.erupts,r.numErupts,minX,minY,maxX,maxY);
+				collect(effects.quakes.data,r.quakes,r.numQuakes,minX,minY,maxX,maxY);
 			}
 			return r;
 		}
