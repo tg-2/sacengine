@@ -51,8 +51,9 @@ enum LobbyActionType{
 	nextSlotType, // host: open, computer player, closed (slots of the game), or open, closed (the last slot, for observers)
 	boot, // the host removes a player from the game
 	chat,
-	emote, // chat command /me: "name text"
+	emote, // chat commands :, /me, /em: "name text"
 	start,
+	whisper, // chat commands /whisper, /msg: chat message to the player in the slot only
 }
 struct LobbyAction{
 	LobbyActionType type;
@@ -160,6 +161,10 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
+			case whisper:
+				if(action.slot<0||action.slot>=slots.length) return false;
+				if(slots[action.slot].type!=LobbySlotType.human||slots[action.slot].player==player) return false;
+				return action.text.length&&action.text.length<=chatMessageLimit;
 		}
 	}
 	void apply(int player,bool host,ref const LobbyAction action)in{
@@ -1124,17 +1129,70 @@ class Lobby(B){
 		auto name=network?network.players[player].settings.name:options.name;
 		return name.length?name:"Anonymous";
 	}
-	// chat messages of this player that start with '/' are commands: "/me text" becomes an emote,
-	// other commands are not sent (returns false), the player gets a line that only they see
+	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
+	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat)
+	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	bool chatCommand(ref LobbyAction action){
-		if(action.type!=LobbyActionType.chat||!action.text.data.startsWith("/")) return true;
+		import std.uni: icmp;
+		if(action.type!=LobbyActionType.chat) return true;
 		auto command=action.text.data.findSplit(" ");
-		if(command[0]=="/me"){
-			action=LobbyAction(LobbyActionType.emote,-1,Array!char(command[2].strip));
+		auto rest=command[2].strip;
+		bool isCommand(scope string[] names...){
+			foreach(name;names) if(icmp(command[0],name)==0) return true;
+			return false;
+		}
+		if(isCommand(":","/me","/em")){
+			action=LobbyAction(LobbyActionType.emote,-1,Array!char(rest));
 			return true;
 		}
-		B.lobbyChat("Unknown command ",command[0]," (commands: /me)");
-		return false;
+		if(isCommand("/kick","/boot","/k","/b")){
+			auto slot=humanSlotNamed(rest,true);
+			if(slot==-1){
+				B.lobbyChat("There is no other player named ",rest,".");
+				return false;
+			}
+			if(isHost) action=LobbyAction(LobbyActionType.boot,slot);
+			else{ // (as the original)
+				Array!char request;
+				foreach(part;only("requests that ",data.slots[slot].name.data," be booted.")) foreach(char c;part) request~=c;
+				action=LobbyAction(LobbyActionType.emote,-1,move(request));
+			}
+			return true;
+		}
+		if(isCommand("/whisper","/msg")){
+			auto slot=humanSlotNamed(rest,false);
+			if(slot==-1){
+				B.lobbyChat("There is no other player whose name ",rest.length?"starts the message.":"is given.");
+				return false;
+			}
+			auto message=rest[data.slots[slot].name.length..$].strip;
+			if(!message.length) return false;
+			B.lobbyChat("*to ",data.slots[slot].name.data,"* ",message); // (formats of the original's internet chat)
+			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
+			return true;
+		}
+		if(command[0].startsWith("/")){
+			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper)");
+			return false;
+		}
+		return true;
+	}
+	// slot of the other human player with this name (case insensitive), or whose name starts the text (followed by a space), -1: none
+	// (the longest name that matches, so that names may have spaces)
+	int humanSlotNamed(const(char)[] text,bool whole){
+		import std.uni: icmp;
+		int result=-1;
+		size_t length=0;
+		foreach(i,ref slot;data.slots.data){
+			if(slot.type!=LobbySlotType.human||slot.player==me) continue;
+			auto name=slot.name.data;
+			if(!name.length||name.length>text.length||result!=-1&&name.length<=length) continue;
+			if(name.length<text.length&&(whole||text[name.length]!=' ')) continue;
+			if(icmp(text[0..name.length],name)!=0) continue;
+			result=to!int(i);
+			length=name.length;
+		}
+		return result;
 	}
 	// a line of the chat (from its parts), shown here and sent to the other players
 	Array!char line;
@@ -1163,9 +1221,21 @@ class Lobby(B){
 				validate(action.text.data);
 				say(playerName(player,options)," ",action.text.data);
 				break;
+			case LobbyActionType.whisper:
+				import std.utf: validate;
+				validate(action.text.data);
+				auto recipient=data.slots[action.slot].player;
+				line.length=0;
+				foreach(part;only("*",playerName(player,options),"* ",action.text.data)) foreach(char c;part) line~=c;
+				if(recipient==me) B.lobbyChat(line.data);
+				else if(network){
+					import serialize_;
+					line.serialized((scope ubyte[] message){ network.sendLobbyMessage(message,recipient); });
+				}
+				break;
 			case LobbyActionType.boot:
 				auto bootedPlayer=data.slots[action.slot].player;
-				say(playerName(bootedPlayer,options)," was booted by the host.");
+				say(playerName(player,options)," boots ",playerName(bootedPlayer,options),"."); // (as the original)
 				if(bootedPlayers.length<=bootedPlayer) bootedPlayers.length=bootedPlayer+1;
 				bootedPlayers[bootedPlayer]=true;
 				if(network) network.kickPlayer(bootedPlayer,null);
