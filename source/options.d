@@ -50,6 +50,7 @@ struct Options{
 	float volume=1.0f;
 	float musicVolume=1.0f;
 	bool lobbyMusic=true; // music of the original's menus in the lobby (--no-lobby-music)
+	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
 	string voiceFolder="local"; // folder in data/ with the localized voices, e.g. "Lokal" (Polish)
 	bool advisorHelpSpeech=true;

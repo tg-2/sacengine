@@ -17,6 +17,8 @@ import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
 import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor;
 import util;
+import menutunnel: MenuTunnel;
+import core.time: MonoTime;
 
 struct Camera{
 	int target=0;
@@ -167,6 +169,7 @@ struct RenderInfo(B){
 	float startCountdownProgress=float.nan; // loading bar before the synchronized game start (NaN: hidden)
 	bool loadingScreenVisible=false;
 	bool gameBlackedOut=false; // the game state is being built, only forms are drawn
+	bool menuTunnelVisible=false; // the moving tunnel of the original's menus is drawn behind the forms (menutunnel.d)
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
 	string lobbyMapFilename=null; // map shown in the lobby (preview picture)
 	const(string)[] lobbyChatMessages; // shown in the lobby ("name: message")
@@ -5384,6 +5387,26 @@ struct Renderer(B){
 		B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
 		B.colorHUDMaterialBackend.unbind(null,rc);
 	}
+	// the moving tunnel of the original's menus (menutunnel.d), behind the forms
+	MenuTunnel menuTunnel;
+	B.MenuTunnelRenderer menuTunnelRenderer;
+	B.Texture menuTunnelTexture;
+	MonoTime menuTunnelTime;
+	void renderMenuTunnel(ref RenderInfo!B info,B.RenderContext rc){
+		if(!info.menuTunnelVisible){
+			menuTunnelTime=MonoTime.init;
+			return;
+		}
+		if(!menuTunnelRenderer){
+			import txtr: loadTXTR;
+			menuTunnelRenderer=B.makeMenuTunnelRenderer();
+			menuTunnelTexture=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/titl.FLDR/tunl.TXTR"),false);
+		}
+		auto now=MonoTime.currTime;
+		if(menuTunnelTime!=MonoTime.init) menuTunnel.advance((now-menuTunnelTime).total!"hnsecs"*1e-7f);
+		menuTunnelTime=now;
+		menuTunnelRenderer.draw(menuTunnel,menuTunnelTexture);
+	}
 	void renderLoadingScreen(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.loadingScreenVisible) return;
 		updateLoadingScreenContents(info.loadingMapFolder);
@@ -6500,6 +6523,7 @@ struct Renderer(B){
 				renderText(state,info,rc);
 			}
 			renderGameBlackout(info,rc);
+			renderMenuTunnel(info,rc);
 			renderLoadingScreen(info,rc);
 			renderSynchronizationForm(info,rc);
 			renderChatMessages(state,networkState,info,rc);
@@ -6518,6 +6542,7 @@ struct Renderer(B){
 				renderText(state,info,rc);
 			}
 			renderGameBlackout(info,rc);
+			renderMenuTunnel(info,rc);
 			renderLoadingScreen(info,rc);
 			renderSynchronizationForm(info,rc);
 			renderChatMessages(state,networkState,info,rc);
