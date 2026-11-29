@@ -656,6 +656,11 @@ struct Stack(T){
 }
 
 import std.string,std.path,std.algorithm,std.range;
+// .scp map files, whatever the case of the extension (the original's tutorials and campaign maps are .SCP)
+bool isScpFilename(string filename){
+	import std.uni: sicmp;
+	return filename.length>=4&&sicmp(filename[$-4..$],".scp")==0;
+}
 string fixPath(string path){ static if(dirSeparator=="/") return path; else return path.replace("/",dirSeparator); }
 string[] fixPaths(string[] paths){ static if(dirSeparator=="/") return paths; else return paths.map!fixPath.array; }
 

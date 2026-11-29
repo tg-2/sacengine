@@ -171,6 +171,7 @@ struct RenderInfo(B){
 	bool loadingScreenVisible=false;
 	bool gameBlackedOut=false; // the game state is being built, only forms are drawn
 	bool menuTunnelVisible=false; // the moving tunnel of the original's menus is drawn behind the forms (menutunnel.d)
+	bool topFormModal=false; // only the last form reacts to the mouse (dialogs of the main menu over titl)
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
 	string lobbyMapFilename=null; // map shown in the lobby (preview picture)
 	Array!(Array!char) lobbyChat; // lines of the lobby chat ("name: message")
@@ -6374,7 +6375,7 @@ struct Renderer(B){
 		B.colorHUDMaterialBackend.unbind(null,rc);
 		foreach(i,ref form;forms){
 			B.colorHUDMaterialBackend.bind(null,rc);
-			renderForm(form,to!ushort(i),info,rc);
+			renderForm(form,to!ushort(i),info,rc,!info.topFormModal||i+1==forms.length);
 			B.colorHUDMaterialBackend.unbind(null,rc);
 			renderLobbyChat(form,info,rc); // (below the forms that follow, e.g. a dialog)
 			renderLobbySlotNumbers(form,info,rc);
