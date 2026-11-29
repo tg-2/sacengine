@@ -24,6 +24,7 @@ enum LobbySlotType{
 	open,
 	human,
 	computer,
+	closed, // (by the host: nobody can take it)
 }
 // (the lobby uses util.Array, not memory of the garbage collector)
 void assign(T)(ref Array!T array,const(T)[] values){
@@ -47,7 +48,7 @@ enum LobbyActionType{
 	nextTeam,
 	toggleReady,
 	takeSlot, // move to an open slot, or swap slots with a computer player (host: also with another player)
-	toggleComputer, // add or remove a computer player
+	nextSlotType, // host: open, closed, computer player (slots of the game), or open, closed (the last slot, for observers)
 	boot, // the host removes a player from the game
 	chat,
 	emote, // chat command /me: "name text"
@@ -90,21 +91,31 @@ struct LobbyData{
 	bool godFixed(size_t slot)const{ return slot<gods.length&&gods[slot]!=God.none; }
 	bool teamFixed(size_t slot)const{ return slot<teams.length; }
 	// what always holds: gods and teams fixed by the host, and after the slots of the game come the occupied slots
-	// for observers, followed by one open slot (unless there are maxSlots slots already)
+	// for observers, followed by one open slot (unless there are maxSlots slots already), which the host can close
 	void applyRules(){
 		foreach(i,ref slot;slots.data){
-			if(slot.type==LobbySlotType.open) continue;
+			if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
 			if(godFixed(i)) slot.god=gods[i];
 			if(teamFixed(i)) slot.team=teams[i];
 		}
 		size_t numSlots=gameSlots;
+		bool closed=false; // (the last slot)
 		foreach(i;gameSlots..slots.length){
-			if(slots[i].type==LobbySlotType.open) continue;
+			if(slots[i].type==LobbySlotType.closed) closed=true;
+			if(slots[i].type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
 			if(i!=numSlots) swap(slots[numSlots],slots[i]);
 			numSlots++;
 		}
-		if(numSlots<maxSlots) numSlots++;
+		if(numSlots<maxSlots){
+			numSlots++;
+			if(slots.length<numSlots) slots.length=numSlots;
+			slots[numSlots-1]=LobbySlot(closed?LobbySlotType.closed:LobbySlotType.open);
+		}
 		if(slots.length!=numSlots) slots.length=numSlots;
+	}
+	bool hasOpenSlot()const{
+		foreach(ref slot;slots.data) if(slot.type==LobbySlotType.open) return true;
+		return false;
 	}
 	// puts a player into the preferred slot if it is open, otherwise players get the first open slot and observers the last one (-1: none)
 	int addPlayer(int player,int preferredSlot,bool observer){
@@ -131,7 +142,7 @@ struct LobbyData{
 		if(action.type<LobbyActionType.min||action.type>LobbyActionType.max) return false;
 		auto own=slotOf(player);
 		final switch(action.type) with(LobbyActionType){
-			case nextGod,nextTeam,toggleReady,takeSlot,toggleComputer,boot:
+			case nextGod,nextTeam,toggleReady,takeSlot,nextSlotType,boot:
 				if(action.slot<0||action.slot>=slots.length) return false;
 				auto type=slots[action.slot].type;
 				if(action.type==boot) return host&&type==LobbySlotType.human&&action.slot!=own;
@@ -139,7 +150,8 @@ struct LobbyData{
 				bool computer=host&&type==LobbySlotType.computer;
 				if(action.type==nextGod) return action.slot==own||computer; // (fixed god: observe or not)
 				if(action.type==nextTeam) return action.slot==own&&(host||!teamFixed(own))||computer;
-				if(action.type==toggleComputer) return host&&type!=LobbySlotType.human&&action.slot<gameSlots;
+				if(action.type==nextSlotType) return host&&type!=LobbySlotType.human&&(action.slot<gameSlots||action.slot+1==slots.length);
+				if(type==LobbySlotType.closed) return false; // (takeSlot)
 				if(type==LobbySlotType.computer&&own>=gameSlots) return false; // (computer players do not observe)
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
@@ -171,9 +183,14 @@ struct LobbyData{
 				if(slot.notReady) slot.ready=false;
 				break;
 			case takeSlot: swap(slots[slotOf(player)],slots[action.slot]); break;
-			case toggleComputer:
+			case nextSlotType:
 				auto slot=&slots[action.slot];
-				*slot=slot.type==LobbySlotType.open?LobbySlot(LobbySlotType.computer):LobbySlot.init;
+				with(LobbySlotType) final switch(slot.type){
+					case open: *slot=LobbySlot(closed); break;
+					case closed: *slot=LobbySlot(action.slot<gameSlots?computer:open); break;
+					case computer: *slot=LobbySlot(open); break;
+					case human: break;
+				}
 				break;
 			default: break; // (not about the state)
 		}
@@ -1158,6 +1175,7 @@ class Lobby(B){
 			network.lobbyActions.length=0;
 		}
 		nameComputers();
+		if(network) network.acceptingNewConnections=data.hasOpenSlot; // (the host may have closed all slots)
 		publish();
 		bool canStart=(!network||allPlayersWaiting())&&playersReady();
 		bool start=canStart&&(startRequested||!lobbyShown(options)||options.autoStart&&enoughPlayers(options));
