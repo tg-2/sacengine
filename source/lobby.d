@@ -690,6 +690,15 @@ class Lobby(B){
 				string name;
 				int committedFrame;
 			}
+			bool isPlayer(int i){
+				auto numSlots=toContinue.gameInit.slots.length;
+				if(!(0<=i&&i<=numSlots)) return false;
+				final switch(toContinue.gameInit.slots[i].sideType) with(SideType){
+					case neutral: return false;
+					case human: return true;
+					case shinyBot: return false;
+				}
+			}
 			SlotData toSlotData(int i){
 				auto wizardIndex=toContinue.gameInit.slots[i].wizardIndex;
 				string name=null;
@@ -699,7 +708,7 @@ class Lobby(B){
 			}
 			assert(network.players.length==1);
 			network.players[network.me].committedFrame=frame;
-			network.initSlots(iota(options.numSlots).map!toSlotData);
+			network.initSlots(iota(options.numSlots).filter!isPlayer.map!toSlotData.array);
 		}else assert(state==LobbyState.offline);
 		options.mapHash=map.crc32;
 	}
