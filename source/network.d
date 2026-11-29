@@ -2399,6 +2399,11 @@ final class Network(B){
 		foreach(i,ref player;players.data)
 			if(i!=me) player.send(Packet.lobbyMessage(data.length),data);
 	}
+	void sendLobbyMessage(scope ubyte[] data,int player)in{ // (to this player only)
+		assert(isHost);
+	}do{
+		if(player!=me&&0<=player&&player<players.length) players[player].send(Packet.lobbyMessage(data.length),data);
+	}
 	void sendLobbyAction(scope ubyte[] data)in{
 		assert(!isHost&&data.length<=lobbyActionLimit);
 	}do{
