@@ -893,7 +893,7 @@ final class SacScene: Scene{
 			case "maet": action=LobbyAction(LobbyActionType.nextTeam,slot); return true;
 			case "yder": action=LobbyAction(LobbyActionType.toggleReady,slot); return true;
 			case "munp": action=LobbyAction(LobbyActionType.takeSlot,slot); return true;
-			case "epyt": action=LobbyAction(LobbyActionType.toggleComputer,slot); return true;
+			case "epyt": action=LobbyAction(LobbyActionType.nextSlotType,slot); return true;
 			default: return false;
 		}
 	}
@@ -1078,7 +1078,7 @@ final class SacScene: Scene{
 				element.visible=used;
 				switch(element.id){
 					case "munp": element.picture=slot<data.gameSlots?SacForm!DagonBackend.lobbySlotNumber(slot):"\x01non"; break; // (observer slots are not numbered)
-					case "epyt": element.picture=human?"vlpl":computer?"alpl":"olsl"; break; // (type: human, computer, open)
+					case "epyt": element.picture=human?"vlpl":computer?"alpl":lobbySlot.type==LobbySlotType.closed?"clsl":"olsl"; break; // (type: human, computer, closed, open)
 					case "maet":
 						element.visible=human||computer;
 						auto team=lobbySlot.team;
