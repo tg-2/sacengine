@@ -3869,29 +3869,12 @@ struct Renderer(B){
 			}else static if(is(T==ParticleEmitters!B)){
 				static if(mode==RenderMode.transparent){
 					if(rc.shadowMode) return; // TODO: particle shadows?
-					// most particles are drawn on the GPU from a cache of generated emissions (particlecache.d), one draw
-					// call per particle group; particles that bump off the ground are computed here
-					static void draw(M)(SacParticle!B sacParticle,Vector3f position,float size,float alpha,B.Mesh mesh,int sideFilter,M material,B.RenderContext rc,int renderSide){
-						if(sideFilter!=int.min&&sideFilter!=renderSide) return;
-						material.backend.setSpriteTransformationScaled(position,size,rc);
-						material.backend.setAlpha(alpha);
-						mesh.render(rc);
-					}
+					// particles are drawn on the GPU from a cache of generated emissions (particlecache.d), one draw call
+					// per particle group (and one transform feedback pass for particles that bump off the ground)
 					self.particleCache.update(state);
-					foreach(group;0..cast(int)max(objects.groups.length,self.particleCache.groups.length)){
-						if(ParticleCache!B.usesGPU(group)){
-							if(self.particleCache.hasInstances(group))
-								self.particleCache.draw(group,particleOfGroup(state,group).material,state.frame,info.renderSide,rc);
-							continue;
-						}
-						if(group>=objects.groups.length||!objects.groups[group].length) continue;
-						auto material=particleOfGroup(state,group).material;
-						material.bind(rc);
-						material.backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-						foreach(ref emitter;objects.groups[group].data)
-							emitter.eachEmitterParticle!draw(state,material,rc,info.renderSide);
-						material.unbind(rc);
-					}
+					foreach(group;0..cast(int)self.particleCache.groups.length)
+						if(self.particleCache.hasInstances(group))
+							self.particleCache.draw(group,particleOfGroup(state,group).material,state.frame,info.renderSide,rc);
 				}
 			}else static if(is(T==CommandCones!B)) with(self){
 				static if(mode==RenderMode.transparent){
