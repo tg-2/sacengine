@@ -180,6 +180,7 @@ struct RenderInfo(B){
 	int lobbyChatScrollMax=0; // (set by the renderer)
 	int lobbyConfigurationScroll=0, lobbyConfigurationScrollMax=0; // rows that the game configuration in the lobby is scrolled down
 	int lobbyNumSlots=0;
+	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
 	float loadingProgress=0.0f;
 	string loadingMapFolder=null;
 	static struct SynchronizationRow{
@@ -6331,7 +6332,7 @@ struct Renderer(B){
 			foreach(ref slotElement;slots.subForms[0].form.sacElements){
 				if(slotElement.type!=ElementType.form||slotElement.subForms.length!=1) continue;
 				scope(exit) slot++;
-				if(slot>=info.lobbyNumSlots||SacForm!B.lobbySlotNumber(slot)!="\x01non") continue;
+				if(slot>=info.lobbyNumSlots||SacForm!B.lobbySlotNumber(slot)!="\x01non"||slot<64&&info.lobbyLockedSlots&1UL<<slot) continue;
 				foreach(ref number;slotElement.subForms[0].form.sacElements){
 					if(number.id!="munp") continue;
 					import std.format: sformat;

@@ -1096,6 +1096,8 @@ final class SacScene: Scene{
 		if(lobbyBootSlot!=-1&&data.slotOf(lobbyBootPlayer)!=lobbyBootSlot) closeLobbyBootForm(); // (the player left or moved)
 		auto numSlots=to!int(data.slots.length);
 		info.lobbyNumSlots=min(numSlots,data.gameSlots); // (numbered slots)
+		info.lobbyLockedSlots=0;
+		foreach(i;0..min(info.lobbyNumSlots,64)) if(data.locked(i)) info.lobbyLockedSlots|=1UL<<i;
 		auto formSlots=SacForm!DagonBackend.lobby(numSlots).height; // (the form only changes for more than five slots)
 		if(!lobbyFormOpen||lobbyFormSlots!=formSlots){
 			closeLobbyForm();
@@ -1145,7 +1147,9 @@ final class SacScene: Scene{
 				static char[4] numbered(string tag,int i){ char[4] r=tag[0..4]; r[0]=cast(char)('1'+i); return r; }
 				element.visible=used;
 				switch(element.id){
-					case "munp": element.picture=slot<data.gameSlots?SacForm!DagonBackend.lobbySlotNumber(slot):"\x01non"; break; // (observer slots are not numbered)
+					case "munp": // (observer slots are not numbered, slots without an altar have a lock)
+						element.picture=data.locked(slot)?"llsl":slot<data.gameSlots?SacForm!DagonBackend.lobbySlotNumber(slot):"\x01non";
+						break;
 					case "epyt": element.picture=human?"vlpl":computer?"alpl":lobbySlot.type==LobbySlotType.closed?"clsl":"olsl"; break; // (type: human, computer, closed, open)
 					case "maet":
 						element.visible=human||computer;

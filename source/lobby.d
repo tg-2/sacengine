@@ -1,6 +1,6 @@
 import options:GameMode,Options,Settings,randomGod;
 import sids, sacmap, state, controller, network, recording_;
-import ntts:God;
+import ntts:God,NTTs,parseNTTs;
 import bots.shiny:SideType;
 import util;
 import loading: loadingPhase, loadingStep, loadingStatus;
@@ -78,6 +78,7 @@ struct LobbyData{
 	int maxSlots=0; // (slots are added after those of the game up to this number, so that there is an open slot for whoever joins)
 	Array!char map;
 	LobbySettings settings;
+	Array!bool altars; // (by slot of the game) whether the side of the slot has an altar on the map: only those get a wizard
 	// chosen by the host for all slots (--gods, --NvN): the players cannot change theirs until the host changes one in the lobby
 	Array!God gods; // (God.none: up to the player)
 	Array!int teams;
@@ -94,6 +95,7 @@ struct LobbyData{
 	// for observers, followed by one open slot (unless there are maxSlots slots already), which the host can close
 	void applyRules(){
 		foreach(i,ref slot;slots.data){
+			if(slot.type==LobbySlotType.computer&&locked(i)) slot=LobbySlot.init;
 			if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
 			if(godFixed(i)) slot.god=gods[i];
 			if(teamFixed(i)) slot.team=teams[i];
@@ -113,6 +115,8 @@ struct LobbyData{
 		}
 		if(slots.length!=numSlots) slots.length=numSlots;
 	}
+	// slots of the game without an altar have a lock instead of their number: they can be open or closed, but get no computer player
+	bool locked(size_t slot)const{ return slot<gameSlots&&slot<altars.length&&!altars[slot]; }
 	bool hasOpenSlot()const{
 		foreach(ref slot;slots.data) if(slot.type==LobbySlotType.open) return true;
 		return false;
@@ -152,7 +156,7 @@ struct LobbyData{
 				if(action.type==nextTeam) return action.slot==own&&(host||!teamFixed(own))||computer;
 				if(action.type==nextSlotType) return host&&type!=LobbySlotType.human&&(action.slot<gameSlots||action.slot+1==slots.length);
 				if(type==LobbySlotType.closed) return false; // (takeSlot)
-				if(type==LobbySlotType.computer&&own>=gameSlots) return false; // (computer players do not observe)
+				if(type==LobbySlotType.computer&&(own>=gameSlots||locked(own))) return false; // (computer players do not observe)
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
@@ -186,7 +190,7 @@ struct LobbyData{
 			case nextSlotType:
 				auto slot=&slots[action.slot];
 				with(LobbySlotType) final switch(slot.type){
-					case open: *slot=LobbySlot(action.slot<gameSlots?computer:closed); break; // TODO: only place bot if side has an altar
+					case open: *slot=LobbySlot(action.slot<gameSlots&&!locked(action.slot)?computer:closed); break;
 					case computer: *slot=LobbySlot(closed); break;
 					case closed: *slot=LobbySlot(open); break;
 					case human: break;
@@ -213,6 +217,53 @@ God lobbyGod(ref Settings settings){
 	foreach(god;God.persephone..God.max+1)
 		if(settings.spellbook==defaultSpells[god]) return cast(God)god;
 	return God.none;
+}
+
+// sides that have an altar on the map (bit mask, sides that are out of range count as side 31)
+uint altarSides(ref NTTs ntts){
+	import nttData: bldgs, altarBaseTags;
+	uint result=0;
+	foreach(ref structure;ntts.structures){
+		auto side=structure.side;
+		if(side<0||side>=32) side=31;
+		auto bldg=structure.tag in bldgs; // (as SacBuilding.isAltar)
+		if(bldg&&bldg.header.numComponents>=1&&altarBaseTags.canFind(bldg.components[0].tag)) result|=1u<<side;
+	}
+	return result;
+}
+// whether the slots of the game get an altar on the map, as in the game initialization before shuffling
+// (all slots in scenarios, or if the map cannot be read)
+void findAltars(B)(ref Array!bool altars,int numSlots,ref Options options){
+	altars.length=numSlots;
+	altars.data[]=true;
+	if(options.gameMode==GameMode.scenario||!options.map.length) return;
+	try{
+		ubyte[] sidsData, nttsData;
+		if(options.map.endsWith(".scp")){
+			import wadmanager: WadManager;
+			static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* nttsData){
+				if(name.endsWith(".SIDS")&&!*sidsData) *sidsData=data;
+				if(name.endsWith(".NTTS")&&!*nttsData) *nttsData=data;
+			}
+			auto wads=new WadManager; // (only used to read the index, the map's files are not registered)
+			wads.indexWAD!(handle,0,false)(options.map,"`_altars",&sidsData,&nttsData);
+		}else if(options.map.endsWith(".HMAP")){
+			auto base=options.map[0..$-".HMAP".length];
+			sidsData=readFile(base~".SIDS");
+			nttsData=readFile(base~".NTTS");
+		}else return;
+		enforce(sidsData.length&&nttsData.length,"no sides or entities");
+		auto entities=parseNTTs(nttsData);
+		auto sides=new Sides!B(parseSids(sidsData));
+		auto withAltar=altarSides(entities);
+		foreach(i;0..numSlots){
+			auto side=sides.multiplayerSide(i<options.sides.length?options.sides[i]:i);
+			altars[i]=0<=side&&side<32&&!!(withAltar&1u<<side);
+		}
+	}catch(Exception e){
+		stderr.writeln("warning: failed to find the altars of the map (",e.msg,")");
+		altars.data[]=true;
+	}
 }
 
 // game initialization from the lobby, playerSettings gives the settings of a human player
@@ -244,13 +295,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	}
 	foreach(i,side;options.sides)
 		if(i<sides.length) sides[i]=options.gameMode==GameMode.scenario?sides_.scenarioSide(side):sides_.multiplayerSide(side);
-	int altarSides=0;
-	import sacobject: SacBuilding;
-	foreach(ref structure;map.ntts.structures){
-		auto side=structure.side;
-		if(side<0||side>=32) side=31;
-		if(SacBuilding!B.get(structure.tag).isAltar) altarSides|=1<<side;
-	}
+	auto altarSides=.altarSides(map.ntts);
 	void placeWizard(int slot,ref Settings settings,God god,bool computer){
 		import std.random: uniform;
 		auto side=sides[slot];
@@ -1006,13 +1051,14 @@ class Lobby(B){
 			mapCreatures=options.mapCreatures;
 			mapSouls=options.mapSouls;
 		}
+		findAltars!B(data.altars,data.gameSlots,options);
 		data.gods.assign(options.gods);
 		if(options.gameMode!=GameMode.scenario&&options.teamSizes.length)
 			foreach(team;teamSizesToTeams(options.teamSizes).take(data.slots.length)) data.teams~=team;
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
 		foreach(k,botSlot;options.botSlots){
-			if(botSlot<0||botSlot>=data.gameSlots||data.slots[botSlot].type!=LobbySlotType.open) continue;
+			if(botSlot<0||botSlot>=data.gameSlots||data.slots[botSlot].type!=LobbySlotType.open||data.locked(botSlot)) continue;
 			auto slot=LobbySlot(LobbySlotType.computer);
 			if(k<options.botNames.length) slot.name.assign(options.botNames[k]);
 			if(k<options.botGods.length&&options.botGods[k]!=God.none) slot.god=options.botGods[k];
