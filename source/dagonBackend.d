@@ -20,6 +20,7 @@ import loading: loadingStatus, loadingScreenSample;
 import bots.shiny: SideType;
 import mods : activeMods;
 import saxs : Saxs;
+import menutunnel : MenuTunnelRenderer;
 
 final class SacScene: Scene{
 	//OBJAsset aOBJ;
@@ -229,6 +230,7 @@ final class SacScene: Scene{
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
 		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible); // (also while waiting for the game start)
+		info.menuTunnelVisible=options.lobbyTunnel&&!state&&lobbyVisible&&!info.loadingScreenVisible;
 		info.screenFade=screenFade;
 		info.loadingProgress=loadingStatus.progress;
 		info.loadingMapFolder=loadingStatus.mapFolder;
@@ -3293,6 +3295,8 @@ static:
 
 	alias Texture=.Texture;
 	alias Material=.GenericMaterial;
+	alias MenuTunnelRenderer=.MenuTunnelRenderer;
+	MenuTunnelRenderer makeMenuTunnelRenderer(){ return New!MenuTunnelRenderer(scene.assetManager); }
 	alias MaterialBackend=.GenericMaterialBackend;
 	alias Mesh=.Mesh;
 	alias Mesh2D=.Mesh2D;
