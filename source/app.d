@@ -669,8 +669,11 @@ int run(string[] args){
 					return false;
 				}
 				// as from the command line: a scenario map, started right away (with --host=0 as host that accepts observers)
+				// TODO: instead of overwriting options, create the correct gameInit directly.
 				options.map=map;
 				options.gameMode=GameMode.scenario;
+				import nttData:WizardTag;
+				options.wizard=WizardTag.shakti;
 				if(options.host) options.autoStart=true;
 				startLobby();
 				return true;
