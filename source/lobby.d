@@ -1177,6 +1177,8 @@ class Lobby(B){
 		wizId=hasSlot?gameState.slots[slot].wizard:0;
 		controller=null;
 		B.setState(gameState);
+		import core.memory:GC;
+		GC.collect();
 		start(options);
 	}
 
