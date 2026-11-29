@@ -3,6 +3,7 @@ import std.range: iota,chain;
 import dlib.math;
 import util;
 import form,txtr,sacfont,nttData;
+import menulogo: MenuLogo;
 
 
 enum FormTexture{
@@ -111,6 +112,7 @@ struct SacFormElement(B){
 	Vector2f scrollKnobOffset;
 	enum scrollKnobSize=16.0f;
 	float scrollTrackLength=0.0f;
+	bool menuLogo=false; // canvas with the waving logo of the main menu (menulogo.d), its mesh is updated when drawn
 }
 
 
@@ -594,6 +596,49 @@ void setProgressbarMesh(B)(ref SacFormElement!B element,float progress)in{
 	B.finalizeMesh2D(mesh); // (uploads the four vertices again into the same buffers)
 }
 
+enum menuLogoTexturePath="extracted/main/MAIN.WAD!/titl.FLDR/LOGO.TXTR";
+// the waving logo of the main menu: one mesh with a quad per grid cell, the vertices are moved by setMenuLogoMesh
+auto makeMenuLogo(B)(Vector2f offset,char[4] id,Vector2f size,string mouseoverText,int formIndex){
+	static B.Texture texture;
+	if(!texture) texture=B.makeTexture(loadTXTR(menuLogoTexturePath));
+	auto mesh=B.makeMesh2D(MenuLogo.numVertices,MenuLogo.numFaces);
+	foreach(j;0..MenuLogo.numRows){
+		foreach(i;0..MenuLogo.numColumns){
+			auto q=MenuLogo.quadIndex(i,j);
+			foreach(k;0..4){
+				auto tc=MenuLogo.texcoord(i,j,k);
+				mesh.texcoords[4*q+k]=Vector2f(tc[0],tc[1]);
+			}
+			// (corners 0: top left, 1: top right, 2: bottom left, 3: bottom right; same winding as makeQuad)
+			mesh.indices[2*q]=[4*q+2,4*q+1,4*q];
+			mesh.indices[2*q+1]=[4*q+2,4*q+3,4*q+1];
+		}
+	}
+	SacFormPart!B[] parts=[SacFormPart!B(mesh,texture)];
+	auto element=SacFormElement!B(ElementType.canvas,id,offset,size,parts,[],mouseoverText,formIndex);
+	element.menuLogo=true;
+	setMenuLogoMesh!B(element,null);
+	return element;
+}
+// logo: null for the flat grid
+void setMenuLogoMesh(B)(ref SacFormElement!B element,const(MenuLogo)* logo)in{
+	assert(element.menuLogo);
+}do{
+	auto mesh=element.parts[0].mesh[0];
+	auto cellSize=Vector2f(element.size.x/MenuLogo.numColumns,element.size.y/MenuLogo.numRows);
+	foreach(j;0..MenuLogo.numRows){
+		foreach(i;0..MenuLogo.numColumns){
+			auto q=MenuLogo.quadIndex(i,j);
+			foreach(k;0..4){
+				int ci=i+(k&1), cj=j+(k>>1);
+				auto y=element.offset.y+cj*cellSize.y+(logo&&logo.initialized?logo.offset(ci,cj):0.0f);
+				mesh.vertices[4*q+k]=Vector2f(element.offset.x+ci*cellSize.x,y);
+			}
+		}
+	}
+	B.finalizeMesh2D(mesh); // (uploads the vertices again into the same buffers)
+}
+
 auto makeText(B)(Vector2f offset,char[4] id,Vector2f size,string text,FormFont formFont,bool centerX,bool centerY,string mouseoverText,int formIndex){
 	SacFormPart!B[] parts;
 	SacFormText[] texts;
@@ -703,6 +748,8 @@ auto makeSacFormElement(B)(Vector2f globalOffset,Vector2f backgroundSize,Element
 			auto offset=globalOffset+Vector2f(element.left,element.top);
 			auto size=Vector2f(element.width,element.height);
 			mixin(center);
+			if(element.unknown19=="ogol") // drawn by the handler "logo" (main menu, form titl)
+				return makeMenuLogo!B(offset,element.id,size,mouseoverTextFromTag(element.mouseover),formIndex);
 			auto title=formTextFromTag(element.text);
 			if(!title) title=""; // e.g., ziws
 			auto largeTitle=!!(element.flags&ElementFlags.largeText);

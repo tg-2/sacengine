@@ -6010,6 +6010,19 @@ struct Renderer(B){
 	}
 
 	enum disabledElementBrightness=0.7f; // (elements that cannot be used are drawn darker, also their text)
+	// the waving logo of the main menu (menulogo.d), state of the original's handler "logo" (canvas in the form titl)
+	import menulogo: MenuLogo;
+	import core.time: MonoTime, dur;
+	MenuLogo menuLogo;
+	MonoTime menuLogoTime;
+	void updateMenuLogo(ref SacFormElement!B sacElement){
+		auto now=MonoTime.currTime;
+		// the original picks new phases whenever the form is opened: here when the logo was not drawn for a while
+		if(menuLogoTime==MonoTime.init||now-menuLogoTime>dur!"msecs"(250)) menuLogo.initialize();
+		else menuLogo.advance((now-menuLogoTime).total!"hnsecs"*1e-7f);
+		menuLogoTime=now;
+		setMenuLogoMesh!B(sacElement,&menuLogo);
+	}
 	void renderForm(ref SacFormState!B form,ushort formIndex,ref RenderInfo!B info,B.RenderContext rc,bool interactive=true,Vector3f shift=Vector3f(0.0f,0.0f,0.0f),float scaling=float.nan){
 		SacFont!B[FormFont.max+1] fonts;
 		import std.traits: EnumMembers;
@@ -6068,7 +6081,10 @@ struct Renderer(B){
 							texture=picture;
 					}
 					B.colorHUDMaterialBackend.bindDiffuse(texture);
-					if(i==0&&sacElement.type==ElementType.canvas){
+					if(sacElement.menuLogo){
+						updateMenuLogo(sacElement);
+						part.mesh[0].render(rc);
+					}else if(i==0&&sacElement.type==ElementType.canvas){
 						B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,1.0f));
 						part.mesh[active].render(rc); // TODO: actually get correct canvas contents
 						B.colorHUDMaterialBackend.setColor(color);
