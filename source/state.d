@@ -4277,8 +4277,8 @@ struct Erupt(B){
 	enum waveRange=90.0f, waveDur=1.0f, reboundHeight=2.0f;
 	// launch at explosion (original: exclusion field 0x44d9a0 called from EruptRun 0x444b70)
 	enum launchDepth=20.0f, launchInnerRange=20.0f, launchOuterRange=40.0f, launchSpeed=20.0f;
-	enum stunMinRange=50.0f,stunMaxRange=75.0f;
-	// TODO: immunity ranges
+	// knock-down ring (original: EruptRun calls the wave 0x440ed0 with range 80 (0x444e1b) right after the explosion)
+	enum rippleRange=80.0f;
 
 	enum totalFrames=cast(int)((growDur+waveDur)*updateFPS+0.5f);
 
@@ -6303,6 +6303,7 @@ struct Quake(B){
 	int side;
 	Vector3f position;
 	SacSpell!B ability;
+	float range; // original: range argument of the wave 0x440ed0 (knock-down ring, see rippleKnockdown)
 	int frame=0;
 
 	enum waveRange = 50.0f;
@@ -6312,8 +6313,6 @@ struct Quake(B){
 	enum growDur = 0.05f;
 	enum reboundHeight = 2.0f;
 	enum totalFrames=cast(int)(waveDur*updateFPS+0.5f);
-
-	enum stunMinRange=0.5f,stunMaxRange=10.0f; // TODO: correct?
 
 	// Bounds on displacement(x,y), used to skip terrain tiles in ray queries. Keep in sync with displacement.
 	// only the wave adds height: <=2*waveHeight, at dist<waveLoc+waveSize<=1.15*waveRange (radius has extra margin)
@@ -15356,8 +15355,8 @@ bool protector(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B sta
 	return true;
 }
 
-bool quake(B)(int creature,int side,Vector3f position,SacSpell!B ability,ObjectState!B state){
-	state.addEffect(Quake!B(creature,side,position,ability));
+bool quake(B)(int creature,int side,Vector3f position,SacSpell!B ability,float range,ObjectState!B state){
+	state.addEffect(Quake!B(creature,side,position,ability,range));
 	return true;
 }
 
@@ -15709,7 +15708,7 @@ bool useAbility(B)(ref MovingObject!B object,SacSpell!B ability,OrderTarget targ
 			if(object.protector(ability,state)) apply();
 			return false;
 		case SpellTag.quake:
-			return act!((ref object,ability,state){ quake(object.id,object.side,object.position,ability,state); })();
+			return act!((ref object,ability,state){ quake(object.id,object.side,object.position,ability,ability.effectRange,state); })(); // original: EarthStomperRun 0x41ed50
 		case SpellTag.firewalk:
 			return shoot!false();
 		case SpellTag.rend:
@@ -15750,7 +15749,7 @@ bool useAbilityWithoutWizard(B)(ref MovingObject!B object,SacSpell!B ability,Obj
 		case SpellTag.protector:
 			return object.protector(ability,state);
 		case SpellTag.quake:
-			quake(object.id,object.side,object.position,ability,state);
+			quake(object.id,object.side,object.position,ability,ability.effectRange,state);
 			return true;
 		// case SpellTag.firewalk: // ranged ability; requires a separate target
 		// case SpellTag.rend: // ranged ability; requires a separate target
@@ -21413,20 +21412,8 @@ bool updateErupt(B)(ref Erupt!B erupt,ObjectState!B state){
 		}else if(frame==eruptFrame){
 			eruptExplosion(erupt,state);
 		}else{
-			auto waveLoc=waveRange*(float(frame)/updateFPS-growDur)/waveDur;
-			if(stunMinRange<waveLoc&&waveLoc<stunMaxRange){
-				// TODO: more efficient method to query creatures currently on the ring
-				static bool callback2(int target,Erupt!B* erupt,float waveLoc,ObjectState!B state){
-					state.movingObjectById!((ref obj,erupt,waveLoc,state){
-							auto diff=obj.position.xy-erupt.position.xy;
-							auto difflen=diff.length;
-							if(erupt.stunMinRange<difflen&&abs(difflen-waveLoc)<1.5f*erupt.waveRange/(erupt.waveDur*updateFPS))
-								obj.stunWithCooldown(stunCooldownFrames,state);
-						},(){})(target,erupt,waveLoc,state);
-					return false;
-				}
-				dealSplashSpellDamageAt!callback2(0,spell,waveLoc+0.1f,wizard,side,position,DamageMod.none,state,&erupt,waveLoc,state);
-			}
+			// centered on the eruption, like the explosion and the terrain wave
+			rippleKnockdown(frame-eruptFrame,rippleRange,position,wizard,side,spell,state);
 		}
 		return frame<=totalFrames;
 	}
@@ -24737,7 +24724,8 @@ void cowExplosion(B)(ref BovineIntervention!B bovineIntervention,ObjectState!B s
 		state.addEffect(debris);
 	}
 	if(state.enableParticles) state.emitParticles!cowExplosionParticles(position);
-	with(bovineIntervention) quake(wizard,side,bovineIntervention.position,spell,state);
+	enum rippleRange=80.0f; // original: BovineInterventionStart calls the wave 0x440ed0 with range 80 (0x443cb3)
+	with(bovineIntervention) quake(wizard,side,bovineIntervention.position,spell,rippleRange,state);
 	addSpellScar("svob",bovineIntervention.position,state); // original: BovineInterventionStart
 }
 
@@ -28687,30 +28675,54 @@ void quakeExplosion(B)(ref Quake!B quake,ObjectState!B state){
 	auto position=quake.position;
 	position.z=state.getHeight(position);
 	state.emitParticles!quakeParticles(position);
-	// TODO: scar?
+	// original: no scar (EarthStomperRun 0x41ed50 only plays the sound, starts the wave and emits particles; `quak` has no `tscr`)
 }
 enum quakeGain=8.0f;
+// Knock-down by the expanding ring of the original wave process RippleRun 0x441010 (started by 0x440ed0),
+// shared by Earthquake (range: effectRange), Bovine Intervention (range 80) and Erupt (range 80).
+// The wave progress grows by 2.5/range per tick. Every 6 ticks, starting on the first tick, while the progress is
+// below 0.5 or the envelope is at least 0.9, 0x44eaf0 checks the ring of radius range*sqrt(progress) and half-width
+// 20*progress^(1/4) around the start position. Every wizard or creature on the ground in it gets a 25% chance of knock_down
+// 0x4591a0. No side check, no shield check, no damage.
+enum rippleWidth=20.0f;
+enum rippleSpeed=2.5f*60.0f; // progress*range per second (original: 2.5 per tick)
+enum rippleCheckFrames=updateFPS/10; // original: every 6 ticks (object tick counter +0x10)
+float rippleProgress(float range,int frame){ return frame*(rippleSpeed/updateFPS)/range; }
+float rippleEnvelope(float progress){
+	if(progress>=1.0f) return 0.0f;
+	if(progress<0.2f) return 5.0f*progress;
+	if(progress<=0.75f) return 1.0f;
+	return 4.0f*(1.0f-progress);
+}
+void rippleKnockdown(B)(int frame,float range,Vector3f position,int attacker,int attackerSide,SacSpell!B spell,ObjectState!B state){
+	// frame: 1 on the first frame of the wave
+	if(frame<1||(frame-1)%rippleCheckFrames!=0) return;
+	auto progress=rippleProgress(range,frame);
+	if(progress>=1.0f) return;
+	if(!(progress<0.5f||rippleEnvelope(progress)>=0.9f)) return;
+	auto radius=range*sqrt(progress), width=rippleWidth*sqrt(sqrt(progress));
+	auto queryRadius=1.2f*(radius+width); // original: 0x492760, 3D distance of the feet
+	position.z=state.getHeight(position); // the wave starts on the ground (the cow and the eruption may be off the ground)
+	static bool callback(int target,Vector3f position,float radius,float width,float queryRadius,ObjectState!B state){
+		state.movingObjectById!((ref obj,position,radius,width,queryRadius,state){
+			if(obj.creatureState.movement!=CreatureMovement.onGround) return; // original: +0x234&2 (flying and airborne units are skipped)
+			if((obj.position-position).lengthsqr>=queryRadius^^2) return;
+			auto distance=(obj.position.xy-position.xy).length;
+			if(abs(radius-distance)>=width) return;
+			if(state.uniform(4)!=0) return; // original: rand()<0.25*32768
+			obj.stunWithCooldown(stunCooldownFrames,state);
+		},(){})(target,position,radius,width,queryRadius,state);
+		return false; // no damage
+	}
+	dealSplashSpellDamageAt!callback(0,spell,queryRadius,attacker,attackerSide,position,DamageMod.none,state,position,radius,width,queryRadius,state);
+}
+
 bool updateQuake(B)(ref Quake!B quake,ObjectState!B state){
 	with(quake){
 		enum quakeFrame=1;
 		if(++frame==quakeFrame) quakeExplosion(quake,state);
-		auto waveLoc=waveRange*(float(frame)/updateFPS)/waveDur;
-		auto maxRange=stunMaxRange;
-		if(ability.tag==SpellTag.bovineIntervention) maxRange=25.0f; // TODO: ok?
-		if(stunMinRange<waveLoc&&waveLoc<maxRange){
-			// TODO: more efficient method to query creatures currently on the ring
-			static bool callback2(int target,Quake!B* quake,float waveLoc,ObjectState!B state){
-				state.movingObjectById!((ref obj,quake,waveLoc,state){
-					auto diff=obj.position.xy-quake.position.xy;
-					auto difflen=diff.length;
-					if(quake.stunMinRange<difflen&&abs(difflen-waveLoc)<1.5f*quake.waveRange/(quake.waveDur*updateFPS))
-						obj.stunWithCooldown(stunCooldownFrames,state);
-					},(){})(target,quake,waveLoc,state);
-				return false;
-			}
-			dealSplashSpellDamageAt!callback2(0,ability,waveLoc+0.1f,id,side,position,DamageMod.none,state,&quake,waveLoc,state);
-		}
-		return frame<=totalFrames;
+		rippleKnockdown(frame,range,position,id,side,ability,state);
+		return frame<=totalFrames||rippleProgress(range,frame)<1.0f;
 	}
 }
 
