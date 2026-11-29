@@ -50,7 +50,7 @@ enum LobbyActionType{
 	toggleComputer, // add or remove a computer player
 	boot, // the host removes a player from the game
 	chat,
-	emote, // chat command /me: "* name text"
+	emote, // chat command /me: "name text"
 	start,
 }
 struct LobbyAction{
@@ -1092,7 +1092,7 @@ class Lobby(B){
 			case LobbyActionType.emote:
 				import std.utf: validate;
 				validate(action.text.data);
-				say("* ",playerName(player,options)," ",action.text.data);
+				say(playerName(player,options)," ",action.text.data);
 				break;
 			case LobbyActionType.boot: // (the others see that the player has left)
 				if(network) network.kickPlayer(data.slots[action.slot].player,null);
