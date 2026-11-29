@@ -687,6 +687,8 @@ final class SacMap(B){
 	NTTs ntts;
 	Trig trig;
 
+	// terrain damage (lava), see TerrainDamage
+	TerrainDamage terrainDamage;
 	// terrain scars (see ScarPool)
 	ScarTerrain scarTerrain;
 	ScarView scarView;
@@ -724,6 +726,7 @@ final class SacMap(B){
 		dti=loadDTIndex(land).dts;
 		auto mapts=loadMAPTs(land);
 		scarTerrain=loadScarTerrain(land,tiles);
+		terrainDamage=loadTerrainDamage(land);
 		auto bumps=loadDTs(land);
 		loadingStep(3,4);
 		auto edge=loadTXTR(buildPath(land,chain(retro(envi.edge[]),".TXTR").to!string));
@@ -1162,6 +1165,26 @@ final class SacMap(B){
 
 	Tuple!(int,"j",int,"i") getTile(Vector3f pos)@nogc{
 		return tuple!("j","i")(cast(int)(pos.y/10),cast(int)(pos.x/10));
+	}
+	// LAND::GetTileProperties (game3d.dll 0x160420d0), only the bytes used for terrain damage
+	TileDamage terrainDamageAt(Vector3f pos){
+		if(!terrainDamage.any) return TileDamage.init;
+		auto x=0.1f*pos.x,y=0.1f*pos.y;
+		auto i=cast(int)x,j=cast(int)y;
+		if(x<0.0f||y<0.0f||j>=tiles.length||i>=tiles[j].length) return TileDamage.init;
+		auto tile=tiles[j][i];
+		with(terrainDamage){
+			if(!isJoin[tile]) return plain[tile];
+			// joined tiles blend the two groups with the 16x16 join mask of the tile (XMNU join.DATA)
+			auto subI=max(0,min(15,cast(int)(16.0f*(x-i)))),subJ=max(0,min(15,cast(int)(16.0f*(y-j))));
+			int alpha=joinMasks.length?joinMasks[256*joinPattern[tile]+16*subJ+subI]:0;
+			auto a=joinA[tile],b=joinB[tile],dominant=alpha>0x80?b:a;
+			TileDamage result;
+			result.flags=cast(ubyte)((a.flags|b.flags)&~0x20|dominant.flags&0x20);
+			result.type=dominant.type;
+			result.rate=cast(ubyte)(a.rate+(((b.rate-a.rate)*alpha)>>8));
+			return result;
+		}
 	}
 	Vector3f getVertex(T)(int j,int i,T displacement){
 		return Vector3f(10.0f*i,10.0f*j,heights[max(0,min(j,cast(int)$-1))][max(0,min(i,cast(int)$-1))]+displacement(i,j));
@@ -1607,6 +1630,90 @@ final class SacMap(B){
 		}
 		return sweepVisible;
 	}
+}
+
+// Terrain damage (lava). Original: the creature tick (0x45a3da) asks LAND::GetTileProperties for the 12 property bytes
+// of the point where a creature on the ground stands: flags (byte 0; 0x10: damage, 0x20: burning visual), damage
+// type (byte 2) and damage per second (byte 3). Each tile has its properties after the mipmaps of its MAPT file;
+// LAND::SetMapGroup (0x160404b0) merges in the properties of its map group, and the tiles of a group that joins two
+// other groups are blended at run time with the 16x16 masks of XMNU join.DATA. In the data, only the Pyro tileset has
+// such tiles: lava (MG04, flags 0x38, type 2, 250 HP/s) and its join with MG05.
+struct TileDamage{
+	ubyte flags;
+	ubyte type;
+	ubyte rate;
+}
+struct TerrainDamage{
+	TileDamage[256] plain; // tiles that are not in a joining group
+	bool[256] isJoin;
+	ubyte[256] joinPattern; // the position of the tile in the list of its joining group (at most 11, otherwise 11)
+	TileDamage[256] joinA,joinB; // properties of the two joined groups
+	ubyte[] joinMasks; // 12 masks of 16x16
+	bool any; // some tile has flag 0x10 or 0x20
+}
+TerrainDamage loadTerrainDamage(string directory){
+	TerrainDamage result;
+	ubyte[12][256] tileProperties;
+	foreach(k;0..256){
+		auto maptFile=buildPath(directory,format("%04d.MAPT",k));
+		if(!fileExists(maptFile)) continue;
+		auto data=readFile(maptFile);
+		if(data.length==5476) tileProperties[k][]=data[5464..5476]; // properties after the 7 mipmap levels
+	}
+	ubyte[][] groups;
+	for(int k=0;fileExists(buildPath(directory,format("MG%02d.MAPG",k)));k++){
+		auto data=readFile(buildPath(directory,format("MG%02d.MAPG",k)));
+		groups~=data.length==60?data.dup:null;
+	}
+	ubyte[256] tileGroup=0;
+	foreach(g,group;groups){ // LAND::SetMapGroup, in the order of the groups
+		if(!group) continue;
+		if(group[32]==1){ // joins two other groups
+			auto a=parseLE(group[0..4]),b=parseLE(group[4..8]);
+			if(a<groups.length&&groups[a]&&b<groups.length&&groups[b]){
+				auto pa=groups[a][48..60],pb=groups[b][48..60];
+				group[48]=pa[0]|pb[0];
+				group[50]=pa[2];
+				group[51]=cast(ubyte)((pa[3]+pb[3])/2);
+			}
+		}
+		foreach(tile;group[34..34+min(group[33],14)]){
+			tileGroup[tile]=cast(ubyte)g;
+			if(!(tileProperties[tile][0]&0x10)){
+				tileProperties[tile][2]=group[50];
+				tileProperties[tile][3]=group[51];
+			}
+			tileProperties[tile][0]|=group[48];
+		}
+	}
+	static TileDamage damage(const(ubyte)[] properties){ return TileDamage(properties[0],properties[2],properties[3]); }
+	foreach(tile;0..256){
+		auto g=tileGroup[tile];
+		auto group=g<groups.length?groups[g]:null;
+		if(group&&group[32]==1){
+			auto a=parseLE(group[0..4]),b=parseLE(group[4..8]);
+			if(!(a<groups.length&&groups[a]&&b<groups.length&&groups[b])) continue;
+			result.isJoin[tile]=true;
+			result.joinA[tile]=damage(groups[a][48..60]);
+			result.joinB[tile]=damage(groups[b][48..60]);
+			ubyte pattern=11;
+			foreach(index,t;group[34..34+min(group[33],11)]) if(t==tile){ pattern=cast(ubyte)index; break; }
+			result.joinPattern[tile]=pattern;
+			if((result.joinA[tile].flags|result.joinB[tile].flags)&0x30) result.any=true;
+		}else{
+			result.plain[tile]=damage(tileProperties[tile]);
+			if(result.plain[tile].flags&0x30) result.any=true;
+		}
+	}
+	if(result.any){
+		enum joinFile="extracted/xmenu/XMNU.WAD!/join.DATA";
+		if(fileExists(fixPath(joinFile))){
+			import data_: loadDATA;
+			auto data=loadDATA(joinFile);
+			if(data.length>=12*256) result.joinMasks=data[0..12*256];
+		}
+	}
+	return result;
 }
 
 ScarTerrain loadScarTerrain(string directory,ubyte[][] tiles){
