@@ -43,6 +43,7 @@ enum ElementFlags{
 	unknown15=1<<15,
 	unknown16=1<<16,
 	unnknown17=1<<17,
+	bigButton=1<<19, // (main menu buttons: 24 high, blue bar FBbb between caps from FMp6)
 	unnknown20=1<<20,
 }
 

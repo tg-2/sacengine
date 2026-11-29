@@ -350,6 +350,41 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 auto makeButton(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool largeText,string mouseoverText,int formIndex){
 	return makeBasicElement!B(ElementType.button,offset,id,size,text,largeText,mouseoverText,formIndex);
 }
+enum bigButtonHeight=24.0f;
+// big button (ElementFlags.bigButton, main menu), as drawn by the original:
+// caps of 24x32 at both ends (top half of FMp6: left quarter inactive, right quarter active; the right cap mirrored),
+// the 32 high caps reach 8 below the 24 high button,
+// between them the bar FBbb, 24 high, one texture width per 24 units horizontally and the top 24 rows of the texture
+auto makeBigButton(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool largeText,string mouseoverText,int formIndex){
+	SacFormPart!B[] parts;
+	auto capSize=Vector2f(24.0f,32.0f);
+	auto capTexOffInactive=Vector2f(0.5f/64.0f,0.5f/64.0f);
+	auto capTexOffActive=Vector2f(0.5f+0.5f/64.0f,0.5f/64.0f);
+	auto capTexSize=Vector2f(0.5f-1.0f/64.0f,0.5f-1.0f/64.0f);
+
+	auto capLeftInactive=makeQuad!B(offset,capSize,capTexOffInactive,capTexSize,false,false);
+	auto capLeftActive=makeQuad!B(offset,capSize,capTexOffActive,capTexSize,false,false);
+	parts~=SacFormPart!B(capLeftInactive,capLeftActive,FormTexture.formPart6);
+
+	auto capRightOffset=offset+Vector2f(size.x-capSize.x,0.0f);
+	auto capRightInactive=makeQuad!B(capRightOffset,capSize,capTexOffInactive,capTexSize,true,false);
+	auto capRightActive=makeQuad!B(capRightOffset,capSize,capTexOffActive,capTexSize,true,false);
+	parts~=SacFormPart!B(capRightInactive,capRightActive,FormTexture.formPart6);
+
+	auto barSize=Vector2f(size.x-2.0f*capSize.x,size.y);
+	auto barTexOff=Vector2f(0.0f,0.5f/32.0f);
+	auto barTexSize=Vector2f(barSize.x/24.0f,size.y/32.0f-1.0f/32.0f);
+	auto bar=makeQuad!B(offset+Vector2f(capSize.x,0.0f),barSize,barTexOff,barTexSize,false,false);
+	parts~=SacFormPart!B(bar,FormTexture.blueButtonBackground);
+
+	// the original centers the text between the caps (from 27 to the width minus 27) and vertically in the 24 high button,
+	// i.e. centered on the button and 4 lower than in a 16 high button
+	auto font=titleSacFont!B(largeText);
+	auto textSize=font.getSize(text,FormatSettings());
+	auto position=offset+Vector2f(0.5f*(size.x-textSize.x),1.0f+0.5f*(size.y-16.0f));
+	SacFormText[] texts=[SacFormText(text,position,titleFont(largeText),true)];
+	return SacFormElement!B(ElementType.button,id,offset,size,parts,texts,mouseoverText,formIndex);
+}
 auto makeEntrybox(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool largeText,string mouseoverText,int formIndex){
 	return makeBasicElement!B(ElementType.entrybox,offset,id,size,text,largeText,mouseoverText,formIndex);
 }
@@ -565,12 +600,14 @@ auto makeSacFormElement(B)(Vector2f globalOffset,Vector2f backgroundSize,Element
 	};
 	switch(element.type) with(ElementType){
 		case button:
+			auto bigButton=!!(element.flags&ElementFlags.bigButton);
 			auto offset=globalOffset+Vector2f(element.left,element.top);
-			auto size=Vector2f(element.width,16.0f);
+			auto size=Vector2f(element.width,bigButton?bigButtonHeight:16.0f);
 			mixin(center);
 			auto text=formTextFromTag(element.text);
 			auto largeText=!!(element.flags&ElementFlags.largeText);
 			auto mouseoverText=mouseoverTextFromTag(element.mouseover);
+			if(bigButton) return makeBigButton!B(offset,element.id,size,text,largeText,mouseoverText,formIndex);
 			return makeButton!B(offset,element.id,size,text,largeText,mouseoverText,formIndex);
 		case form:
 			auto offset=globalOffset+Vector2f(element.left,element.top);
@@ -686,7 +723,7 @@ final class SacForm(B){
 		FormTexture.formPart3: "extracted/interfac/ifac.WAD!/form.FLDR/FMp3.TXTR",
 		FormTexture.formPart4: "extracted/interfac/ifac.WAD!/form.FLDR/FMp4.TXTR",
 		FormTexture.formPart5: "extracted/interfac/ifac.WAD!/form.FLDR/FMp5.TXTR",
-		FormTexture.formPart6: "extracted/interfac/ifac.WAD!/form.FLDR/FMp5.TXTR",
+		FormTexture.formPart6: "extracted/interfac/ifac.WAD!/form.FLDR/FMp6.TXTR",
 		FormTexture.blueButtonBackground: "extracted/interfac/ifac.WAD!/form.FLDR/FBbb.TXTR",
 		FormTexture.buttonBackground: "extracted/interfac/ifac.WAD!/form.FLDR/FBbg.TXTR",
 		FormTexture.entryboxBackground: "extracted/interfac/ifac.WAD!/form.FLDR/FEbg.TXTR",
