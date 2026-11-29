@@ -6206,7 +6206,6 @@ struct LightningCharge(B){
 	int creature;
 	int side;
 	SacSpell!B spell;
-	float ramp=0.0f;
 
 	enum sparkRate=2.0f;
 }
@@ -10340,13 +10339,42 @@ float attackDamageFactor(B)(ref MovingObject!B attacker,bool targetIsCreature,Da
 	float result=1.0f;
 	if(attacker.isGuardian) result*=1.5f;
 	if(damageMod&DamageMod.melee&&attacker.creatureStats.effects.lightningCharged) result*=1.5f;
-	if(auto passive=attacker.sacObject.passiveOnDamage){
-		if(passive.tag==SpellTag.firefistPassive&&damageMod&DamageMod.melee){
-			auto relativeHP=attacker.creatureStats.health/attacker.creatureStats.maxHealth;
-			result*=1.0f+1.5f*(1.0f-relativeHP);
-		}
+	if(attacker.hasBerserk){
+		// original: FireTrollDoDamageInterrupt (0x41efa0) scales all damage dealt by the creature or its objects,
+		// including ranged attacks and the phoenix aura (registered by 0x41ee80 from FireTrollAbility and RedDragonAbility)
+		auto relativeHP=attacker.creatureStats.health/attacker.creatureStats.maxHealth;
+		result*=1.0f+1.5f*(1.0f-relativeHP);
 	}
 	return result;
+}
+
+bool hasBerserk(B)(ref MovingObject!B object){
+	if(auto passive=object.sacObject.passiveOnDamage)
+		return passive.tag==SpellTag.firefistPassive||passive.tag==SpellTag.phoenixShield;
+	return false;
+}
+
+// original: 0x41ee80 (firefist, phoenix) adds the missing hit points to the target melee accuracy stat,
+// 0x41ef30 (taurock) adds them to the target melee evasion stat. current stats approach their targets
+// by 10 units per tick (0x45a670), so the bonus lags behind sudden changes in health.
+enum missingHealthBonusRate=10.0f*60.0f/updateFPS;
+void updateMissingHealthBonus(B)(ref MovingObject!B object){
+	with(object.creatureStats){
+		auto target=max(0.0f,maxHealth-health);
+		auto bonus=effects.missingHealthBonus;
+		if(bonus<target) bonus=min(target,bonus+missingHealthBonusRate);
+		else bonus=max(target,bonus-missingHealthBonusRate);
+		effects.missingHealthBonus=bonus;
+	}
+}
+float meleeAccuracyBonus(B)(ref MovingObject!B object){
+	return object.hasBerserk?object.creatureStats.effects.missingHealthBonus:0.0f;
+}
+float meleeEvasionBonus(B)(ref MovingObject!B object){
+	if(auto passive=object.sacObject.passiveOnDamage)
+		if(passive.tag==SpellTag.taurockPassive)
+			return object.creatureStats.effects.missingHealthBonus;
+	return 0.0f;
 }
 
 float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,Vector3f attackDirection,DamageMod damageMod,ObjectState!B state,bool checkIdle=true)if(is(T==MovingObject!B)||is(T==Building!B)){
@@ -10712,8 +10740,8 @@ float dealMeleeDamage(B)(ref MovingObject!B object,ref MovingObject!B attacker,D
 	auto objectFacing=rotate(object.rotation,Vector3f(0.0f,1.0f,0.0f));
 	auto facing=1.5f+0.5f*(attackerFacing.x*objectFacing.x+attackerFacing.y*objectFacing.y+attackerFacing.z*objectFacing.z);
 	auto damage=facing*pendingDamage;
-	auto accuracy=attacker.creatureStats.meleeAccuracy*(attacker.creatureStats.effects.lightningCharged?1.5f:1.0f)*0.2f^^attacker.creatureStats.effects.numSlimes;
-	auto total=accuracy+object.creatureStats.meleeEvasion*0.2f^^object.creatureStats.effects.numSlimes/facing;
+	auto accuracy=(attacker.creatureStats.meleeAccuracy+attacker.meleeAccuracyBonus)*(attacker.creatureStats.effects.lightningCharged?1.5f:1.0f)*0.2f^^attacker.creatureStats.effects.numSlimes;
+	auto total=accuracy+(object.creatureStats.meleeEvasion+object.meleeEvasionBonus)*0.2f^^object.creatureStats.effects.numSlimes/facing;
 	if(!(total>0.0f)) return 0.0f;
 	auto hitProbability=accuracy/total;
 	auto roll=state.uniform(0.0f,1.0f);
@@ -16323,20 +16351,29 @@ void spawnPhoenixShieldParticles(B)(ref MovingObject!B object,int numParticles,O
 
 void runPhoenixPassive(B)(ref MovingObject!B object,SacSpell!B passive,ObjectState!B state){
 	if(!object.creatureState.mode.canShield) return;
+	object.updateMissingHealthBonus(); // original: 0x41ee80 only runs while the phoenix is alive
 	if(object.creatureStats.mana<passive.manaCost) return;
-	auto hitbox=scaleBox(object.hitbox,1.5f);
-	static void burn(ProximityEntry target,ObjectState!B state,SacSpell!B spell,int attacker,int side,bool* hasTarget){
+	// original (RedDragonAbility 0x413bd0 → 0x427350): 200 hit points per second to every enemy whose hitbox is closer
+	// than 2.0 to the phoenix hitbox, as continuous damage of type 0x22 (splash spell resistance), scaled by the berserk factor
+	enum phoenixAuraRange=2.0f;
+	enum phoenixAuraDamagePerSecond=200.0f;
+	auto ownHitbox=object.hitbox;
+	auto hitbox=ownHitbox;
+	hitbox[0]-=Vector3f(phoenixAuraRange,phoenixAuraRange,phoenixAuraRange);
+	hitbox[1]+=Vector3f(phoenixAuraRange,phoenixAuraRange,phoenixAuraRange);
+	static void burn(ProximityEntry target,ObjectState!B state,Vector3f[2] ownHitbox,int attacker,int side,bool* hasTarget){
 		if(target.id==attacker) return;
+		if(boxBoxDistanceSqr(ownHitbox,target.hitbox)>=phoenixAuraRange^^2) return;
 		state.movingObjectById!((ref obj,damage,attacker,side,hasTarget,state){
-			if(state.getStance(side,obj.side)!=Stance.ally){
-				if(obj.ignite(damage,attacker,side,state))
-					*hasTarget=true;
-			}
-		},(){})(target.id,spell.amount/updateFPS,attacker,side,hasTarget,state);
+			// original enemy test (callback 0x4272c0 → vfunc +0x6c = 0x45d010/0x46b000): either side hostile,
+			// or the target's grudge against the phoenix's side; neutral creatures are not burned
+			if(obj.getStance(side,state)!=Stance.enemy&&state.getStance(side,obj.side)!=Stance.enemy) return;
+			if(obj.ignite(damage,attacker,side,state,DamageMod.splash|DamageMod.continuous))
+				*hasTarget=true;
+		},(){})(target.id,phoenixAuraDamagePerSecond/updateFPS,attacker,side,hasTarget,state);
 	}
-	auto fireform=SacSpell!B.get(SpellTag.fireform); // TODO: ok?
 	bool hasTarget=false;
-	collisionTargets!burn(hitbox,state,fireform,object.id,object.side,&hasTarget);
+	collisionTargets!burn(hitbox,state,ownHitbox,object.id,object.side,&hasTarget);
 	if(hasTarget){
 		// object.drainMana(passive.manaCost,state);
 		spawnPhoenixShieldParticles(object,phoenixShieldParticleRate,state);
@@ -16365,6 +16402,9 @@ void runPassive(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case SpellTag.ghost:
 			runGhostPassive(object,state);
+			break;
+		case SpellTag.taurockPassive,SpellTag.firefistPassive:
+			object.updateMissingHealthBonus();
 			break;
 		default:
 			break;
@@ -19897,10 +19937,10 @@ bool updateFireformCasting(B)(ref FireformCasting!B fireformCast,ObjectState!B s
 	}
 }
 
-bool ignite(B)(ref MovingObject!B obj,float damage,int attacker,int side,ObjectState!B state){
+bool ignite(B)(ref MovingObject!B obj,float damage,int attacker,int side,ObjectState!B state,DamageMod damageMod=DamageMod.none){
 	if(!obj.canDamage(state)) return false; // e.g., wizards in ghost form do not burn
 	enum numParticles=3;
-	obj.dealFireDamage(0.0f,damage,attacker,side,DamageMod.peirceShield,state);
+	obj.dealFireDamage(0.0f,damage,attacker,side,DamageMod.peirceShield|damageMod,state);
 	obj.spawnFireParticles(numParticles,state);
 	if(obj.creatureStats.effects.ignitionTime+updateFPS/3<state.frame)
 		playSoundAt("1ngi",obj.id,state,2.0f);
@@ -28007,8 +28047,14 @@ bool updateLightningCharge(B)(ref LightningCharge!B lightningCharge,ObjectState!
 		auto center=boxCenter(hitbox);
 		auto frames=state.movingObjectById!((ref obj)=>--obj.creatureStats.effects.lightningChargeFrames,()=>0)(creature);
 		if(frames<=0) return false;
-		ramp=min(ramp+1.0f/updateFPS,1.0f);
-		if(frames>=spell.amount&&state.uniform(0.0f,1.0f)<ramp/updateFPS){
+		// original (LightningChargeAbility 0x41f410): the ramp lives as long as the passive, grows only while charged
+		// and the discharge chance per tick is ramp^2/60 (ramp^2·546.13 compared against rand() in 0..32767)
+		auto ramp=state.movingObjectById!((ref obj){
+			auto r=&obj.creatureStats.effects.lightningChargeRamp;
+			*r=min(*r+1.0f/updateFPS,1.0f);
+			return *r;
+		},()=>0.0f)(creature);
+		if(frames>=spell.amount&&state.uniform(0.0f,1.0f)<ramp*ramp/updateFPS){
 			static void collect(ref CenterProximityEntry entry,SmallArray!(int,24)* candidates){
 				if(entry.isStatic||entry.zeroHealth) return;
 				if(candidates.length==256) return;
@@ -28033,7 +28079,7 @@ bool updateLightningCharge(B)(ref LightningCharge!B lightningCharge,ObjectState!
 					end=OrderTarget(TargetType.terrain,0,position);
 				}else end=centerTarget(target,state);
 				state.movingObjectById!((ref obj,int amount){ obj.creatureStats.effects.lightningChargeFrames-=amount>>1; },(){})(creature,cast(int)spell.amount);
-				ramp=0.0f;
+				state.movingObjectById!((ref obj){ obj.creatureStats.effects.lightningChargeRamp=0.0f; },(){})(creature);
 				auto start=OrderTarget(TargetType.creature,creature,center);
 				lightning(creature,side,start,end,spell,state,false);
 			}
