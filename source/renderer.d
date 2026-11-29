@@ -13,6 +13,7 @@ import std.conv: to;
 import std.format: format;
 import std.string: startsWith, replace;
 import particlecache: ParticleCache;
+import widgetrenderer: WidgetRenderer;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
@@ -204,6 +205,7 @@ struct CreatureOverride(B){
 
 struct Renderer(B){
 	ParticleCache!B particleCache; // emitter particles on the GPU
+	WidgetRenderer!B widgetRenderer; // widgets of the map, instanced
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -1482,8 +1484,6 @@ struct Renderer(B){
 				auto sacObject=objects.sacObject;
 				enum isMoving=is(T==MovingObjects!(B, renderMode), RenderMode renderMode);
 				enum isStatic=is(T==StaticObjects!(B, renderMode), RenderMode renderMode);
-				enum isFixed=is(T==FixedObjects!B);
-				static if(isFixed) if(!enableWidgets) return; // TODO: instanced rendering
 
 				static if(objects.renderMode==RenderMode.opaque){
 					enum prepareMaterials=RenderMode.opaque;
@@ -1541,7 +1541,7 @@ struct Renderer(B){
 						else material.backend=B.buildingSummonMaterialBackend2;
 						scope(success) material.backend=originalBackend;
 					}
-					static if((isStatic||isFixed)&&objects.renderMode==RenderMode.opaque){
+					static if(isStatic&&objects.renderMode==RenderMode.opaque){
 						auto originalBackend=material.backend;
 						static if(__traits(hasMember,B,"modSceneryBackend")){
 							if(!rc.shadowMode && originalBackend is B.defaultMaterialBackend)
@@ -1644,7 +1644,6 @@ struct Renderer(B){
 								}else static assert(0);
 							}
 							auto position=objects.positions[j];
-							static if(isFixed) position.z=state.getGroundHeight(position);
 							static if(isStatic){
 								if(state.fogOfWar3d){
 									auto fogSide=state.buildingById!((ref b)=>b.side,()=>-1)(objects.buildingIds[j]);
@@ -4766,7 +4765,7 @@ struct Renderer(B){
 		static void render(T)(ref T objects,float minimapFactor,Vector3f minimapCenter,Vector3f mapCenter,float radius,Quaternionf mapRotation,Renderer!B* self,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){ // TODO: why does this need to be static? DMD bug?
 			enum isMoving=is(T==MovingObjects!(B, renderMode), RenderMode renderMode);
 			enum isStatic=is(T==StaticObjects!(B, renderMode), RenderMode renderMode);
-			static if((is(typeof(objects.sacObject))||is(T==Souls!(B)))&&!is(T==FixedObjects!B)){
+			static if(is(typeof(objects.sacObject))||is(T==Souls!(B))){
 				auto defaultQuad=self.minimapQuad;
 				auto defaultIconScaling=info.hudScaling*Vector3f(2.0f,2.0f,0.0f);
 				static if(is(typeof(objects.sacObject))){
@@ -4891,8 +4890,6 @@ struct Renderer(B){
 						}
 					}
 				}
-			}else static if(is(T==FixedObjects!B)){
-				// do nothing
 			}else static if(is(T==Buildings!B)){
 				// do nothing
 			}else static if(is(T==Effects!B)){
@@ -4909,7 +4906,7 @@ struct Renderer(B){
 		}
 		state.eachByType!(render,EachByTypeFlags.movingFirst|EachByTypeFlags.wizardsLast)(minimapFactor,minimapCenter,mapCenter,radius,mapRotation,&this,state,&info,rc);
 		static void renderArrow(T)(ref T object,float minimapFactor,Vector3f minimapCenter,Vector3f mapCenter,float radius,Quaternionf mapRotation,Renderer!B* self,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){ // TODO: why does this need to be static? DMD bug?
-			static if(is(typeof(object.sacObject))&&!is(T==FixedObjects!B)){
+			static if(is(typeof(object.sacObject))){
 				auto sacObject=object.sacObject;
 				enum isMoving=is(T==MovingObject!B);
 				static if(isMoving){
@@ -6394,11 +6391,13 @@ struct Renderer(B){
 
 	void renderShadowCastingEntities3D(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderMap(options,state,info,rc);
+		if(options.enableWidgets) widgetRenderer.draw(state,rc);
 		renderNTTs!(RenderMode.opaque)(options,state,info,rc);
 	}
 
 	void renderOpaqueEntities3D(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderMap(options,state,info,rc);
+		if(options.enableWidgets) widgetRenderer.draw(state,rc);
 		renderNTTs!(RenderMode.opaque)(options,state,info,rc);
 		if(showHitboxes) renderHitboxes(state,info,rc);
 	}

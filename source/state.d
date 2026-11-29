@@ -1656,18 +1656,6 @@ Vector3f[2] hitbox2d(B,RenderMode mode)(ref StaticObjects!(B,mode) objects,int i
 	return objects.sacObject.hitbox2d(objects.rotations[index],modelViewProjectionMatrix);
 }
 
-struct FixedObject(B){
-	SacObject!B sacObject;
-	Vector3f position;
-	Quaternionf rotation;
-
-	this(SacObject!B sacObject,Vector3f position,Quaternionf rotation){
-		this.sacObject=sacObject;
-		this.position=position;
-		this.rotation=rotation;
-	}
-}
-
 
 enum SoulState{
 	normal,
@@ -2137,29 +2125,6 @@ auto each(alias f,B,RenderMode mode,T...)(ref StaticObjects!(B,mode) staticObjec
 		f(obj,args);
 		staticObjects[i]=move(obj);
 	}
-}
-
-struct FixedObjects(B){
-	enum renderMode=RenderMode.opaque;
-	SacObject!B sacObject;
-	Array!Vector3f positions;
-	Array!Quaternionf rotations;
-	mixin Assign;
-	@property int length(){ assert(positions.length<=int.max); return cast(int)positions.length; }
-
-	void addFixed(FixedObject!B object)in{
-		assert(sacObject==object.sacObject);
-	}do{
-		positions~=object.position;
-		rotations~=object.rotation;
-	}
-	FixedObject!B opIndex(int i){
-		return FixedObject!B(sacObject,positions[i],rotations[i]);
-	}
-}
-auto each(alias f,B,T...)(ref FixedObjects!B fixedObjects,T args){
-	foreach(i;0..length)
-		f(fixedObjects[i],args);
 }
 
 struct Souls(B){
@@ -8556,7 +8521,6 @@ struct Objects(B,RenderMode mode){
 	Array!(MovingObjects!(B,mode)) movingObjects;
 	Array!(StaticObjects!(B,mode)) staticObjects;
 	static if(mode == RenderMode.opaque){
-		FixedObjects!B[] fixedObjects;
 		Souls!B souls;
 		Buildings!B buildings;
 		WizardInfos!B wizards;
@@ -8643,28 +8607,6 @@ struct Objects(B,RenderMode mode){
 		}
 	}
 	static if(mode==RenderMode.opaque){
-		private int insertFixed(SacObject!B sacObject){ // (uses GC)
-			fixedObjects.length=fixedObjects.length+1;
-			fixedObjects[$-1].sacObject=sacObject;
-			return sacObject.stateIndex[mode]=cast(int)fixedObjects.length-1;
-		}
-		int getIndexFixed(SacObject!B sacObject,bool insert){
-			// cache, does not change semantics
-			auto cand=sacObject.stateIndex[mode];
-			if(0<=cand&&cand<fixedObjects.length)
-				if(fixedObjects[cand].sacObject is sacObject)
-					return cand;
-			foreach(i,ref obj;fixedObjects)
-				if(obj.sacObject is sacObject)
-					return sacObject.stateIndex[mode]=cast(int)i;
-			if(insert) return insertFixed(sacObject);
-			return sacObject.stateIndex[mode]=-1;
-		}
-		void addFixed(FixedObject!B object){
-			auto index=getIndexFixed(object.sacObject,true);
-			enforce(0<=index&&index<fixedObjects.length);
-			fixedObjects[index].addFixed(object);
-		}
 		Id addObject(Soul!B object){
 			auto result=Id(mode,ObjectType.soul,souls.length);
 			souls.addObject(object);
@@ -8733,8 +8675,6 @@ auto each(alias f,B,RenderMode mode,T...)(ref Objects!(B,mode) objects,T args){
 		static if(mode == RenderMode.opaque){
 			foreach(ref staticObject;staticObjects)
 				staticObject.each!f(args);
-			foreach(ref fixedObject;fixedObjects)
-				fixedObject.each!f(args);
 			souls.each!f(args);
 		}
 		foreach(ref movingObject;movingObjects)
@@ -8814,8 +8754,6 @@ auto eachByType(alias f,EachByTypeFlags flags,B,RenderMode mode,T...)(ref Object
 		foreach(ref staticObject;staticObjects.data)
 			f(staticObject,args);
 		static if(mode == RenderMode.opaque){
-			foreach(ref fixedObject;fixedObjects)
-				f(fixedObject,args);
 			f(souls,args);
 			f(buildings,args);
 			static if(opaqueEffectsBeforeParticles) f(effects,args,true);
@@ -8953,9 +8891,6 @@ struct ObjectManager(B){
 	}
 	void removeWizard(int id){
 		opaqueObjects.removeWizard(id);
-	}
-	void addFixed(FixedObject!B object){
-		opaqueObjects.addFixed(object);
 	}
 	void addEffect(T)(T proj){
 		opaqueObjects.addEffect(proj);
@@ -31406,7 +31341,7 @@ void addToProximity(T,B)(ref T objects, ObjectState!B state){
 				if(!(flagsFromBuildingId(objects.buildingIds[j],state)&AdditionalBuildingFlags.inactive))
 					proximity.addAltar(sideFromBuildingId(objects.buildingIds[j],state),objects.positions[j]);
 		}
-	}else static if(is(T==Souls!B)||is(T==Buildings!B)||is(T==FixedObjects!B)||is(T==Effects!B)||is(T==Particles!(B,kind),ParticleKind kind)||is(T==ParticleEmitters!B)||is(T==CommandCones!B)||is(T==Highlights!B)){
+	}else static if(is(T==Souls!B)||is(T==Buildings!B)||is(T==Effects!B)||is(T==Particles!(B,kind),ParticleKind kind)||is(T==ParticleEmitters!B)||is(T==CommandCones!B)||is(T==Highlights!B)){
 		// do nothing
 	}else static assert(0);
 }
@@ -31438,7 +31373,7 @@ void addToProximitySingle(T,B)(ref T obj, ObjectState!B state){
 		}
 	}else static if(isStatic){ // TODO: cache those?
 		static assert(0,"TODO");
-	}else static if(is(T==Souls!B)||is(T==Buildings!B)||is(T==FixedObj!B)||is(T==Effects!B)||is(T==Particles!(B,kind),ParticleKind kind)||is(T==ParticleEmitters!B)||is(T==CommandCones!B)){
+	}else static if(is(T==Souls!B)||is(T==Buildings!B)||is(T==Effects!B)||is(T==Particles!(B,kind),ParticleKind kind)||is(T==ParticleEmitters!B)||is(T==CommandCones!B)){
 		// do nothing
 	}else static assert(0);
 }
@@ -32868,9 +32803,6 @@ final class ObjectState(B){ // (update logic)
 	}
 	TargetType targetTypeFromId(int id){
 		return obj.targetTypeFromId(id);
-	}
-	void addFixed(FixedObject!B object){
-		obj.addFixed(object);
 	}
 	void addEffect(T)(T proj){
 		obj.addEffect(proj);
@@ -34791,22 +34723,8 @@ void placeSpirit(B)(ObjectState!B state,ref Spirit spirit){
 		position.z=state.getGroundHeight(position);
 	state.addObject(Soul!B(1,position,SoulState.normal));
 }
-void placeWidgets(B)(ObjectState!B state,Widgets w){
-	auto curObj=SacObject!B.getWIDG(w.tag);
-	foreach(pos;w.positions){
-		auto position=Vector3f(pos[0],pos[1],0);
-		if(!state.isOnGround(position)) continue;
-		position.z=state.getGroundHeight(position);
-		// original engine screws up widget rotations
-		// values look like angles in degrees, but they are actually radians
-		auto rotation=facingQuaternion(-pos[2]);
-		state.addFixed(FixedObject!B(curObj,position,rotation));
-	}
-}
-
 void initMap(B)(ObjectState!B state){
-	foreach(widgets;state.map.ntts.widgetss) // TODO: improve engine to be able to handle this
-		state.placeWidgets(widgets);
+	// widgets are not part of the game state (SacMap.widgets, drawn by the renderer)
 }
 
 struct GameInit(B){

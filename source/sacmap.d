@@ -1163,6 +1163,36 @@ final class SacMap(B){
 		}
 	}
 
+	// Widgets (decorations on the ground) are not part of the game state: the renderer draws them instanced and
+	// computes their heights on the GPU from the terrain (also on falling land chunks).
+	static struct WidgetInstances{
+		SacObject!B sacObject;
+		float[] instances; // x, y, rotation around the z axis, 0 for each widget
+	}
+	private WidgetInstances[] widgets_;
+	private bool widgetsPlaced=false;
+	WidgetInstances[] widgets(){ // (uses GC the first time)
+		if(!widgetsPlaced){
+			widgetsPlaced=true;
+			foreach(w;ntts.widgetss){
+				auto sacObject=SacObject!B.getWIDG(w.tag);
+				WidgetInstances* group=null;
+				foreach(ref g;widgets_) if(g.sacObject is sacObject) group=&g;
+				if(!group){
+					widgets_~=WidgetInstances(sacObject,null);
+					group=&widgets_[$-1];
+				}
+				foreach(pos;w.positions){
+					if(!isOnGround(Vector3f(pos[0],pos[1],0.0f))) continue;
+					// original engine screws up widget rotations
+					// values look like angles in degrees, but they are actually radians
+					group.instances~=[pos[0],pos[1],-pos[2],0.0f];
+				}
+			}
+		}
+		return widgets_;
+	}
+
 	Tuple!(int,"j",int,"i") getTile(Vector3f pos)@nogc{
 		return tuple!("j","i")(cast(int)(pos.y/10),cast(int)(pos.x/10));
 	}

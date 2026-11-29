@@ -1054,8 +1054,8 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Cha
 void serialize(alias sink,B)(ref ChatMessages!B chatMessages){ serializeStruct!sink(chatMessages); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==ChatMessages!B)){ deserializeStruct(result,state,data); }
 
-void serialize(alias sink,B,RenderMode mode)(ref Objects!(B,mode) objects){ serializeStruct!(sink,["fixedObjects"])(objects); }
-void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Objects!(B,mode),RenderMode mode)){ deserializeStruct!(["fixedObjects"])(result,state,data); }
+void serialize(alias sink,B,RenderMode mode)(ref Objects!(B,mode) objects){ serializeStruct!sink(objects); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Objects!(B,mode),RenderMode mode)){ deserializeStruct(result,state,data); }
 
 void serialize(alias sink)(ref Id id){ serializeStruct!sink(id); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Id)){ deserializeStruct(result,state,data); }
@@ -1191,16 +1191,6 @@ void deserialize(T,R)(T state,ref R data)if(is(T==ObjectState!B,B)){
 }
 ObjectState!B deserializeObjectState(B,R)(SacMap!B map,Sides!B sides,Proximity!B proximity,PathFinder!B pathFinder,Triggers!B triggers,ref R data){
 	auto state=new ObjectState!B(map,sides,proximity,pathFinder,triggers);
-	foreach(w;map.ntts.widgetss){ // TODO: get rid of code duplication
-		auto curObj=SacObject!B.getWIDG(w.tag);
-		foreach(pos;w.positions){
-			auto position=Vector3f(pos[0],pos[1],0);
-			if(!state.isOnGround(position)) continue;
-			position.z=state.getGroundHeight(position);
-			auto rotation=facingQuaternion(-pos[2]);
-			state.addFixed(FixedObject!B(curObj,position,rotation));
-		}
-	}
 	deserialize(state,data);
 	return state;
 }

@@ -8,7 +8,7 @@
 module mods;
 
 import core.time : Duration;
-import dagon : GenericMaterial, GeometryPassBackend, RenderingContext;
+import dagon : GenericMaterial, GeometryPassBackend, RenderingContext, WidgetBackend;
 import dagonBackend : DagonBackend, SacScene;
 import options : Options;
 import renderer : CreatureOverride, RenderInfo;
@@ -37,6 +37,7 @@ abstract class Mod{
 	// Materials and terrain
 	void materialCreated(SacObject!B object,GenericMaterial material){}
 	GeometryPassBackend sceneryBackend(){ return null; }          // opaque pass of static scenery
+	WidgetBackend widgetBackend(){ return null; }                 // opaque pass of widgets (instanced)
 	void terrainTexture(SacMap!B map,int tile,bool scarred){}     // terrain texture about to be drawn (-1: done)
 
 	// Models: the original model only, never a replacement model; called after
