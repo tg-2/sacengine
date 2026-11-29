@@ -55,6 +55,7 @@ enum LobbyActionType{
 	start,
 	whisper, // chat commands /whisper, /msg: chat message to the player in the slot only
 	setSettings, // host: the settings of the game (game settings form, chat commands /souls, /level, /randomgods)
+	shuffle, // host: shuffles the players and computer players among the slots of the game (chat command /shuffle)
 }
 struct LobbyAction{
 	LobbyActionType type;
@@ -122,6 +123,7 @@ struct LobbySettings{
 		result.alliedVision=settings.alliedVision;
 		result.revealBlueSouls=settings.revealBlueSouls;
 		result.randomGods=settings.randomGods;
+		result.shuffleSides=settings.shuffleSides; // (random altar: the sides are shuffled when the game starts)
 		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
 		return result;
 	}
@@ -214,7 +216,7 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
-			case setSettings: return host;
+			case setSettings,shuffle: return host;
 			case whisper:
 				if(action.slot<0||action.slot>=slots.length) return false;
 				if(slots[action.slot].type!=LobbySlotType.human||slots[action.slot].player==player) return false;
@@ -256,6 +258,18 @@ struct LobbyData{
 				}
 				break;
 			case setSettings: settings=settings.changedTo(action.settings); break;
+			case shuffle: // (slots of the game that are not closed and have an altar, the teams stay with the slots: they are usually given by the map)
+				import std.random: uniform;
+				Array!int shuffled;
+				foreach(i;0..min(gameSlots,slots.length))
+					if(slots[i].type!=LobbySlotType.closed&&!locked(i)) shuffled~=to!int(i);
+				foreach_reverse(k;1..shuffled.length){
+					auto a=shuffled[k], b=shuffled[uniform!"[]"(0,k)];
+					if(a==b) continue;
+					swap(slots[a],slots[b]);
+					swap(slots[a].team,slots[b].team);
+				}
+				break;
 			default: break; // (not about the state)
 		}
 		applyRules();
@@ -349,7 +363,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		import std.random: randomShuffle;
 		randomShuffle(teams);
 	}
-	if(options.shuffleSides){
+	if(lobby.settings.shuffleSides){ // (random altar, also --shuffle-sides)
 		import std.random: randomShuffle;
 		randomShuffle(zip(sides,teams));
 	}
@@ -1180,7 +1194,7 @@ class Lobby(B){
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
-	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off)
+	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off), "/shuffle" (the slots)
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	bool chatCommand(ref LobbyAction action){
 		import std.uni: icmp;
@@ -1221,6 +1235,14 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
+		if(isCommand("/shuffle")){
+			if(!isHost){
+				B.lobbyChat("Only the host can shuffle the slots.");
+				return false;
+			}
+			action=LobbyAction(LobbyActionType.shuffle);
+			return true;
+		}
 		if(isCommand("/souls","/level","/randomgods")){
 			if(!isHost){
 				B.lobbyChat("Only the host can change the settings.");
@@ -1247,7 +1269,7 @@ class Lobby(B){
 			return true;
 		}
 		if(command[0].startsWith("/")){
-			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /souls, /level, /randomgods)");
+			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /shuffle, /souls, /level, /randomgods)");
 			return false;
 		}
 		return true;
@@ -1316,6 +1338,10 @@ class Lobby(B){
 				if(network) network.kickPlayer(bootedPlayer,null);
 				break;
 			case LobbyActionType.start: startRequested=true; break;
+			case LobbyActionType.shuffle:
+				data.apply(player,host,action);
+				say(playerName(player,options)," shuffles the slots.");
+				break;
 			default: data.apply(player,host,action); break;
 		}
 	}
