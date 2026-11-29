@@ -6088,6 +6088,18 @@ struct Renderer(B){
 					const(char)[] textInput=elements[elementIndex].textInput.data[elements[elementIndex].textStart..elements[elementIndex].textEnd];
 					auto displayedText=textInput.length?textInput:text.text;
 					auto textPosition=text.position;
+					if(textInput.length&&sacElement.type==ElementType.text&&text.centerX&&font.getSize(displayedText,FormatSettings()).x>sacElement.size.x){
+						// (text set by the game that is wider than the element, e.g. with a player name: broken into centered lines)
+						auto numLines=countLines(font,displayedText,sacElement.size.x);
+						auto y=sacElement.offset.y+0.5f*(sacElement.size.y-numLines*font.lineHeight);
+						wrapLines(font,displayedText,sacElement.size.x,(const(char)[] line){
+							auto x=sacElement.offset.x+0.5f*(sacElement.size.x-font.getSize(line,FormatSettings()).x);
+							drawText(font,line,offset.x+x*scale.x,offset.y+y*scale.y,settings,info,rc);
+							y+=font.lineHeight;
+						});
+						unbindFont(font,rc);
+						continue;
+					}
 					if(textInput.length&&(text.centerX||text.centerY)){
 						auto originalSize=font.getSize(text.text,FormatSettings());
 						auto displayedSize=font.getSize(displayedText,FormatSettings());
