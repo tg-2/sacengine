@@ -1008,11 +1008,17 @@ class Lobby(B){
 	}
 	// players get a slot when they arrive (as they prefer, if possible) and free it when they leave
 	Array!bool inLobby; // (by player id)
+	Array!bool bootedPlayers; // (host: by player id, until they are disconnected)
 	void updatePlayers(ref Options options)in{
 		assert(isHost);
 	}do{
 		void update(int player,ref Settings settings,bool present,bool ready){
 			if(inLobby.length<=player) inLobby.length=player+1;
+			if(player<bootedPlayers.length&&bootedPlayers[player]){ // (the chat already says that the host booted the player)
+				if(!present) bootedPlayers[player]=false;
+				present=false;
+				inLobby[player]=false;
+			}
 			if(inLobby[player]!=present){ // (messages of the original lobby)
 				import nttData: formTexts;
 				inLobby[player]=present;
@@ -1094,8 +1100,12 @@ class Lobby(B){
 				validate(action.text.data);
 				say(playerName(player,options)," ",action.text.data);
 				break;
-			case LobbyActionType.boot: // (the others see that the player has left)
-				if(network) network.kickPlayer(data.slots[action.slot].player,null);
+			case LobbyActionType.boot:
+				auto bootedPlayer=data.slots[action.slot].player;
+				say(playerName(bootedPlayer,options)," was booted by the host.");
+				if(bootedPlayers.length<=bootedPlayer) bootedPlayers.length=bootedPlayer+1;
+				bootedPlayers[bootedPlayer]=true;
+				if(network) network.kickPlayer(bootedPlayer,null);
 				break;
 			case LobbyActionType.start: startRequested=true; break;
 			default: data.apply(player,host,action); break;
