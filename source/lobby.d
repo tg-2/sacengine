@@ -1036,7 +1036,8 @@ class Lobby(B){
 	void initializeLobby(ref Options options)in{
 		assert(isHost&&!lobbyInitialized);
 	}do{
-		data.slots.length=max(0,options.numSlots);
+		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
+		data.slots.length=max(network&&!options.observer?1:0,options.numSlots);
 		data.gameSlots=to!int(data.slots.length);
 		data.maxSlots=network?max(data.gameSlots,lobbySlotLimit):data.gameSlots; // (nobody joins a local game)
 		data.map.assign(options.map);
