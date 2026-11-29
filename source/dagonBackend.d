@@ -1415,7 +1415,14 @@ final class SacScene: Scene{
 					case "eman":
 						element.visible=human||computer;
 						element.enabled=true;
-						setText(element,lobbySlot.name.length?lobbySlot.name.data:human?"Anonymous":computer?"Computer":"");
+						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?"Anonymous":computer?"Computer":"";
+						if(human&&lobbySlot.download!=-1){ // (getting the map: how much has arrived)
+							import std.format: sformat;
+							char[128] buffer;
+							try name=sformat(buffer[],"%s (%d%%)",name[0..min($,100)],lobbySlot.download);
+							catch(Exception e){}
+							setText(element,name);
+						}else setText(element,name);
 						break;
 					case "_dog":
 						element.visible=human||computer;

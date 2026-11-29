@@ -79,6 +79,7 @@ struct Options{
 	bool randomSpellbook=false;
 	// global settings
 	bool noMap=false;
+	string[] mapList; // (--map-list: the maps that the host can choose in the lobby, otherwise those in the folder maps)
 	int[] teamSizes;
 	bool mirrorMatch=false;
 	bool shuffleSides=false;

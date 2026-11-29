@@ -40,6 +40,7 @@ struct LobbySlot{
 	bool observer=false; // human: watches the game
 	bool ready=false; // human: ready for the game to start
 	bool notReady=false; // human: the player switched to "not ready"
+	int download=-1; // human: percentage of the map that has arrived while the player gets it from the host (-1: not getting it)
 	float damageFactor=1.0f; // computer
 	bool playing()const{ return type==LobbySlotType.computer||type==LobbySlotType.human&&!observer; }
 }
@@ -56,6 +57,7 @@ enum LobbyActionType{
 	whisper, // chat commands /whisper, /msg: chat message to the player in the slot only
 	setSettings, // host: the settings of the game (game settings form, chat commands /souls, /level, /randomgods)
 	shuffle, // host: shuffles the players and computer players among the slots of the game (chat command /shuffle)
+	setMap, // host: changes the map (chat command /map name)
 }
 struct LobbyAction{
 	LobbyActionType type;
@@ -173,6 +175,19 @@ struct LobbyData{
 	}
 	// slots of the game without an altar have a lock instead of their number: they can be open or closed, but get no computer player
 	bool locked(size_t slot)const{ return slot<gameSlots&&slot<altars.length&&!altars[slot]; }
+	// another map: the slots of the game are those of the map, players in slots that are no longer slots of the game observe,
+	// computer players there are removed, the slots for observers stay
+	void setGameSlots(int numSlots,int maxSlots){
+		Array!LobbySlot newSlots;
+		newSlots.length=numSlots;
+		foreach(i;0..min(numSlots,gameSlots,slots.length)) swap(newSlots[i],slots[i]);
+		foreach(i;numSlots..slots.length)
+			if(slots[i].type==LobbySlotType.human) newSlots~=move(slots[i]);
+		slots=move(newSlots);
+		gameSlots=numSlots;
+		this.maxSlots=maxSlots;
+		applyRules();
+	}
 	bool hasOpenSlot()const{
 		foreach(ref slot;slots.data) if(slot.type==LobbySlotType.open) return true;
 		return false;
@@ -217,6 +232,7 @@ struct LobbyData{
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
 			case setSettings,shuffle: return host;
+			case setMap: return host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case whisper:
 				if(action.slot<0||action.slot>=slots.length) return false;
 				if(slots[action.slot].type!=LobbySlotType.human||slots[action.slot].player==player) return false;
@@ -964,8 +980,10 @@ class Lobby(B){
 			if(isHost) updateSettings(options);
 			with(LobbyState)
 			if(state.among(synched,commitHashReady,waitingForClients,readyToLoad,readyToStart)){
-				if(!synchronizeSettings(options))
+				if(!synchronizeSettings(options)){
+					if(!isHost&&lobbyFollowed&&!gameStarting) followLobby(options); // (the host changed the map, this player hashes or gets it)
 					return false;
+				}
 			}
 		}
 		//writeln(3);
@@ -1143,7 +1161,7 @@ class Lobby(B){
 	void updatePlayers(ref Options options)in{
 		assert(isHost);
 	}do{
-		void update(int player,ref Settings settings,bool present,bool ready){
+		void update(int player,ref Settings settings,bool present,bool ready,int download){
 			if(inLobby.length<=player) inLobby.length=player+1;
 			if(player<bootedPlayers.length&&bootedPlayers[player]){ // (the chat already says that the host booted the player)
 				if(!present) bootedPlayers[player]=false;
@@ -1168,11 +1186,15 @@ class Lobby(B){
 			}
 			if(data.slots[slot].name.data!=settings.name) data.slots[slot].name.assign(settings.name);
 			data.slots[slot].ready=ready&&!data.slots[slot].notReady;
+			data.slots[slot].download=download;
 		}
 		if(network){
-			foreach(i,ref player;network.players.data)
-				update(to!int(i),player.settings,isConnectedStatus(player.status),i==network.host||player.status==PlayerStatus.pendingGameInit);
-		}else update(me,options.settings,true,true);
+			foreach(i,ref player;network.players.data){
+				import std.math: floor;
+				auto download=player.status==PlayerStatus.waitingOnData?cast(int)floor(100.0f*player.loadingProgress):-1; // (map)
+				update(to!int(i),player.settings,isConnectedStatus(player.status),i==network.host||player.status==PlayerStatus.pendingGameInit,download);
+			}
+		}else update(me,options.settings,true,true,-1);
 		data.applyRules();
 	}
 	// computer players get a random name that no other player in the lobby has (unless they were named with --bot-names)
@@ -1192,9 +1214,74 @@ class Lobby(B){
 		auto name=network?network.players[player].settings.name:options.name;
 		return name.length?name:"Anonymous";
 	}
+	// the host changes the map (/map): the slots of the game follow the slots of the new map that have an altar
+	enum maxMapSlots=32; // (sides)
+	void changeMap(string map,ref Options options)in{
+		assert(isHost);
+	}do{
+		options.map=map;
+		if(network){
+			hashMap(options);
+			network.changeMap(options.map,options.mapHash,mapData);
+		}
+		data.map.assign(map);
+		Array!bool altars;
+		findAltars!B(altars,maxMapSlots,options);
+		int numSlots=0;
+		foreach(i;0..altars.length) if(altars[i]) numSlots=to!int(i)+1;
+		if(numSlots>0&&numSlots<maxMapSlots){ // (otherwise the altars are not known)
+			data.setGameSlots(numSlots,network?max(numSlots,lobbySlotLimit):numSlots);
+			options.numSlots=numSlots;
+		}
+		findAltars!B(data.altars,data.gameSlots,options);
+		data.applyRules();
+	}
+	// map that the host means with "/map name": the name of the file without ".scp", also without the number of players in front ("(2) "),
+	// case insensitive, or the start of such a name; if it matches several maps, the one for the number of players of the game
+	// (from --1v1 etc., else the players that do not observe, else the slots of the game), the maps are those of --map-list or of the folder maps
+	string findMap(const(char)[] query,ref Options options,out string error){
+		import std.path: baseName, stripExtension;
+		import std.uni: toLower;
+		import std.file: dirEntries, SpanMode, exists, isDir;
+		static int players(const(char)[] name){ // ("(n) name")
+			if(!name.startsWith("(")) return -1;
+			auto close=name.indexOf(')');
+			if(close<2) return -1;
+			try return to!int(name[1..close]);
+			catch(Exception e) return -1;
+		}
+		static const(char)[] withoutPlayers(const(char)[] name){ return players(name)==-1?name:name[name.indexOf(')')+1..$].stripLeft; }
+		static bool same(const(char)[] a,const(char)[] b){ return a.length==b.length&&a.startsWith!((x,y)=>toLower(x)==toLower(y))(b); }
+		static bool starts(const(char)[] a,const(char)[] b){ return a.startsWith!((x,y)=>toLower(x)==toLower(y))(b); }
+		string[] candidates=options.mapList;
+		if(!candidates.length&&exists("maps")&&isDir("maps"))
+			foreach(entry;dirEntries("maps","*.{scp,SCP}",SpanMode.shallow)) candidates~=entry.name;
+		string[] matches;
+		int quality=0; // (2: name, 1: start of name)
+		foreach(candidate;candidates){
+			auto name=candidate.baseName.stripExtension;
+			int q=same(name,query)||same(withoutPlayers(name),query)?2:starts(name,query)||starts(withoutPlayers(name),query)?1:0;
+			if(q==0||q<quality) continue;
+			if(q>quality) matches=[], quality=q;
+			matches~=candidate;
+		}
+		if(matches.length>1){
+			int numPlayers=0;
+			foreach(size;options.teamSizes) numPlayers+=size;
+			if(!numPlayers) foreach(ref slot;data.slots.data[0..data.gameSlots]) if(slot.playing) numPlayers++;
+			if(!numPlayers) numPlayers=data.gameSlots;
+			auto fitting=matches.filter!(map=>players(map.baseName.stripExtension)==numPlayers).array;
+			if(fitting.length) matches=fitting;
+		}
+		if(matches.length==1) return matches[0];
+		if(!matches.length) error=text("There is no map named ",query,".");
+		else error=text("Several maps fit ",query,": ",matches.map!(map=>map.baseName.stripExtension).joiner(", "));
+		return null;
+	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
-	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off), "/shuffle" (the slots)
+	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off), "/shuffle" (the slots),
+	// "/map name" 
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	bool chatCommand(ref LobbyAction action){
 		import std.uni: icmp;
@@ -1235,6 +1322,18 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
+		if(isCommand("/map")){
+			if(!isHost){
+				B.lobbyChat("Only the host can change the map.");
+				return false;
+			}
+			if(!rest.length){
+				B.lobbyChat("Usage: /map name");
+				return false;
+			}
+			action=LobbyAction(LobbyActionType.setMap,-1,Array!char(rest));
+			return true;
+		}
 		if(isCommand("/shuffle")){
 			if(!isHost){
 				B.lobbyChat("Only the host can shuffle the slots.");
@@ -1269,7 +1368,7 @@ class Lobby(B){
 			return true;
 		}
 		if(command[0].startsWith("/")){
-			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /shuffle, /souls, /level, /randomgods)");
+			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /map, /shuffle, /souls, /level, /randomgods)");
 			return false;
 		}
 		return true;
@@ -1338,6 +1437,17 @@ class Lobby(B){
 				if(network) network.kickPlayer(bootedPlayer,null);
 				break;
 			case LobbyActionType.start: startRequested=true; break;
+			case LobbyActionType.setMap:
+				string error;
+				auto map=findMap(action.text.data,options,error);
+				if(!map.length){
+					if(player==me) B.lobbyChat(error);
+					break;
+				}
+				changeMap(map,options);
+				import std.path: baseName, stripExtension;
+				say(playerName(player,options)," changes the map to ",map.baseName.stripExtension,".");
+				break;
 			case LobbyActionType.shuffle:
 				data.apply(player,host,action);
 				say(playerName(player,options)," shuffles the slots.");
@@ -1401,10 +1511,23 @@ class Lobby(B){
 		return start;
 	}
 	// other players of a network game: show the lobby of the host and send it the actions of this player
+	bool lobbyFollowed=false; // (the lobby of the host was shown)
+	bool gettingMap=false;
 	void followLobby(ref Options options)in{
 		assert(network&&!isHost&&!gameStarting);
 	}do{
 		import serialize_;
+		lobbyFollowed=true;
+		// getting the map from the host: the others see how much has arrived (the main loop sends the loading progress)
+		if(network.waitingOnData){
+			import std.math: isNaN;
+			auto progress=network.mapDownloadProgress;
+			loadingStatus.progress=isNaN(progress)?0.0f:progress;
+			gettingMap=true;
+		}else if(gettingMap){
+			loadingStatus.progress=0.0f;
+			gettingMap=false;
+		}
 		if(network.lobbyStateReceived){
 			network.lobbyStateReceived=false;
 			auto stateData=network.lobbyState.data;
@@ -1423,7 +1546,9 @@ class Lobby(B){
 		foreach(ref action;B.lobbyActions.data)
 			if(chatCommand(action)&&data.allowed(me,false,action)) action.serialized(&network.sendLobbyAction);
 		B.lobbyActions.length=0;
-		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,options.map));
+		import std.path: baseName;
+		auto mapFilename=baseName(options.map)==baseName(data.map.data)?options.map:null; // (preview: only once this player has the map)
+		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,mapFilename));
 	}
 	// the host can start the game once no player in a slot is still connecting or downloading the map
 	bool allPlayersWaiting()in{

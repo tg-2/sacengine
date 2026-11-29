@@ -338,7 +338,12 @@ int applySettings(string[] args,ref Options options){
 			options.xpRate=to!float(opt["--xp-rate=".length..$]);
 		}else if(opt.startsWith("--map-list=")){
 			auto mapList=opt["--map-list=".length..$];
-			pickMap(File(mapList).byLineCopy.map!(l=>stripComment(l.strip)).filter!(l=>!l.empty).array,options);
+			auto candidates=File(mapList).byLineCopy.map!(l=>stripComment(l.strip)).filter!(l=>!l.empty).array;
+			foreach(candidate;candidates){ // (the maps that the host can choose in the lobby)
+				auto end=candidate.indexOf(".scp");
+				if(end!=-1) options.mapList~=candidate[0..end+".scp".length].strip;
+			}
+			pickMap(candidates,options);
 		}else if(opt=="--scenario"){
 			options.gameMode=GameMode.scenario;
 		}else if(opt=="--skirmish"){
