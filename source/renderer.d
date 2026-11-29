@@ -12,6 +12,7 @@ import std.typecons: tuple, Tuple;
 import std.conv: to;
 import std.format: format;
 import std.string: startsWith, replace;
+import particlecache: ParticleCache;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
@@ -200,6 +201,7 @@ struct CreatureOverride(B){
 }
 
 struct Renderer(B){
+	ParticleCache!B particleCache; // emitter particles on the GPU
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -3866,20 +3868,26 @@ struct Renderer(B){
 			}else static if(is(T==ParticleEmitters!B)){
 				static if(mode==RenderMode.transparent){
 					if(rc.shadowMode) return; // TODO: particle shadows?
-					// the emitters are stored by particle group: bind the material of each group once and draw the
-					// particles as they are computed
+					// most particles are drawn on the GPU from a cache of generated emissions (particlecache.d), one draw
+					// call per particle group; particles that bump off the ground are computed here
 					static void draw(M)(SacParticle!B sacParticle,Vector3f position,float size,float alpha,B.Mesh mesh,int sideFilter,M material,B.RenderContext rc,int renderSide){
 						if(sideFilter!=int.min&&sideFilter!=renderSide) return;
 						material.backend.setSpriteTransformationScaled(position,size,rc);
 						material.backend.setAlpha(alpha);
 						mesh.render(rc);
 					}
-					foreach(group,ref emitters;objects.groups.data){
-						if(!emitters.length) continue;
-						auto material=particleOfGroup(state,cast(int)group).material;
+					self.particleCache.update(state);
+					foreach(group;0..cast(int)max(objects.groups.length,self.particleCache.groups.length)){
+						if(ParticleCache!B.usesGPU(group)){
+							if(self.particleCache.hasInstances(group))
+								self.particleCache.draw(group,particleOfGroup(state,group).material,state.frame,info.renderSide,rc);
+							continue;
+						}
+						if(group>=objects.groups.length||!objects.groups[group].length) continue;
+						auto material=particleOfGroup(state,group).material;
 						material.bind(rc);
 						material.backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-						foreach(ref emitter;emitters.data)
+						foreach(ref emitter;objects.groups[group].data)
 							emitter.eachEmitterParticle!draw(state,material,rc,info.renderSide);
 						material.unbind(rc);
 					}
