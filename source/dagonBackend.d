@@ -818,6 +818,8 @@ final class SacScene: Scene{
 		lobbyFormOpen=false;
 		lobbyBootSlot=-1;
 		info.lobbyChatScroll=0;
+		info.lobbyConfigurationScroll=0;
+		lobbyScrollDrag="\0\0\0\0";
 		info.lobbyConfiguration.length=0;
 		info.lobbyConfigurationSelection=-1;
 		forms.length=0;
@@ -897,23 +899,88 @@ final class SacScene: Scene{
 			default: return false;
 		}
 	}
-	// chat: the mouse wheel scrolls three lines, the upper and lower half of the scrollbar one line
-	enum lobbyChatWheelLines=3;
-	bool lobbyChatClicked(){
+	// scrolling the chat (tahc) and the game configuration (PYTG): the mouse wheel scrolls three rows, the arrows one row,
+	// clicking the track of the scrollbar a page, and the knob can be dragged
+	enum lobbyWheelRows=3;
+	Vector2f lobbyMousePosition(){ // (relative to the lobby form)
 		auto sacForm=forms[0].sacForm;
 		auto scaling=renderer.defaultFormScaling(sacForm,info);
-		auto position=Vector2f((info.mouse.x-0.5f*(info.width-scaling*sacForm.width))/scaling,(info.mouse.y-0.5f*(info.height-scaling*sacForm.height))/scaling);
-		foreach(ref sacElement;sacForm.sacElements){
-			if(sacElement.id!="tahc") continue;
-			enum scrollbarWidth=24.0f;
-			if(position.x<sacElement.offset.x+sacElement.size.x-scrollbarWidth) return false;
-			info.lobbyChatScroll+=position.y<sacElement.offset.y+0.5f*sacElement.size.y?1:-1;
-			return true;
+		return Vector2f((info.mouse.x-0.5f*(info.width-scaling*sacForm.width))/scaling,(info.mouse.y-0.5f*(info.height-scaling*sacForm.height))/scaling);
+	}
+	bool lobbyScrollbar(char[4] id,out Vector2f knob,out float trackLength,out Vector2f boxSize){ // (knob at the top, relative to the form)
+		foreach(ref sacElement;forms[0].sacForm.sacElements){
+			if(sacElement.id==id&&sacElement.scrollKnobPart!=-1){
+				knob=sacElement.scrollKnobOffset;
+				trackLength=sacElement.scrollTrackLength;
+				boxSize=sacElement.size;
+				return true;
+			}
+			if(sacElement.subForms.length!=1) continue;
+			foreach(ref subElement;sacElement.subForms[0].form.sacElements){
+				if(subElement.id!=id||subElement.scrollKnobPart==-1) continue;
+				knob=sacElement.subForms[0].offset+subElement.scrollKnobOffset;
+				trackLength=subElement.scrollTrackLength;
+				boxSize=subElement.size;
+				return true;
+			}
 		}
 		return false;
 	}
+	static bool isLobbyScrolled(char[4] id){ return id=="tahc"||id=="PYTG"; }
+	// position of the knob in [0,1], the chat is scrolled up from its bottom
+	float lobbyScrollPosition(char[4] id){
+		auto scrollMax=id=="tahc"?info.lobbyChatScrollMax:info.lobbyConfigurationScrollMax;
+		if(scrollMax<=0) return 0.0f;
+		return id=="tahc"?1.0f-float(info.lobbyChatScroll)/scrollMax:float(info.lobbyConfigurationScroll)/scrollMax;
+	}
+	void setLobbyScrollPosition(char[4] id,float position){
+		import std.math: round;
+		position=clamp(position,0.0f,1.0f);
+		if(id=="tahc") info.lobbyChatScroll=cast(int)round((1.0f-position)*info.lobbyChatScrollMax);
+		else info.lobbyConfigurationScroll=cast(int)round(position*info.lobbyConfigurationScrollMax);
+	}
+	void scrollLobbyText(char[4] id,int rows){ // (positive: up)
+		if(id=="tahc") info.lobbyChatScroll+=rows;
+		else info.lobbyConfigurationScroll-=rows;
+	}
+	int lobbyRowsInView(char[4] id,Vector2f boxSize){
+		auto font=formSacFont!DagonBackend(FormFont.standard);
+		with(Renderer!DagonBackend) return max(1,cast(int)((boxSize.y-2.0f*lobbyTextBorder-(id=="PYTG"?lobbyConfigurationTitleHeight:0.0f))/font.lineHeight));
+	}
+	char[4] lobbyScrollDrag="\0\0\0\0"; // (textbox whose knob is dragged)
+	float lobbyScrollDragOffset=0.0f; // (from the top of the knob to the mouse)
+	bool lobbyScrollbarPressed(char[4] id){ // (returns whether the mouse is on the scrollbar)
+		Vector2f knob,boxSize;
+		float trackLength;
+		if(!lobbyScrollbar(id,knob,trackLength,boxSize)) return false;
+		enum knobSize=SacFormElement!DagonBackend.scrollKnobSize;
+		auto mouse=lobbyMousePosition();
+		if(mouse.x<knob.x||mouse.x>=knob.x+knobSize) return false;
+		auto knobY=knob.y+lobbyScrollPosition(id)*trackLength;
+		auto page=max(1,lobbyRowsInView(id,boxSize)-1);
+		if(mouse.y<knob.y) scrollLobbyText(id,1); // (arrow)
+		else if(mouse.y>=knob.y+trackLength+knobSize) scrollLobbyText(id,-1);
+		else if(mouse.y<knobY) scrollLobbyText(id,page); // (track)
+		else if(mouse.y>=knobY+knobSize) scrollLobbyText(id,-page);
+		else{ // (knob)
+			lobbyScrollDrag=id;
+			lobbyScrollDragOffset=mouse.y-knobY;
+			return true;
+		}
+		playMenuActionSound();
+		return true;
+	}
+	void updateLobbyScrollDrag(){
+		if(lobbyScrollDrag=="\0\0\0\0") return;
+		Vector2f knob,boxSize;
+		float trackLength;
+		if(!lobbyFormOpen||!eventManager.mouseButtonPressed[MB_LEFT]||!lobbyScrollbar(lobbyScrollDrag,knob,trackLength,boxSize)||trackLength<=0.0f){
+			lobbyScrollDrag="\0\0\0\0";
+			return;
+		}
+		setLobbyScrollPosition(lobbyScrollDrag,(lobbyMousePosition().y-lobbyScrollDragOffset-knob.y)/trackLength);
+	}
 	bool lobbyElementClicked(int elementIndex){
-		if(forms[0].elements[elementIndex].id=="tahc") return lobbyChatClicked();
 		if(forms[0].elements[elementIndex].id=="PYTG") return lobbyConfigurationClicked();
 		auto slot=lobbySlotOfElement(elementIndex);
 		if(slot!=-1&&forms[0].elements[elementIndex].id=="eman") return lobbyPasteName(slot);
@@ -1009,11 +1076,11 @@ final class SacScene: Scene{
 	bool lobbyConfigurationClicked(){
 		auto sacForm=forms[0].sacForm;
 		auto scaling=renderer.defaultFormScaling(sacForm,info);
-		auto position=Vector2f((info.mouse.x-0.5f*(info.width-scaling*sacForm.width))/scaling,(info.mouse.y-0.5f*(info.height-scaling*sacForm.height))/scaling);
+		auto position=lobbyMousePosition();
 		Vector2f boxPosition,boxSize;
 		if(!Renderer!DagonBackend.lobbyConfigurationBox(sacForm,boxPosition,boxSize)) return false;
-		if(position.x<boxPosition.x||position.x>=boxPosition.x+boxSize.x) return false;
-		auto line=Renderer!DagonBackend.lobbyConfigurationLineAt(info.lobbyConfiguration.data,boxSize,position.y-boxPosition.y);
+		if(position.x<boxPosition.x||position.x>=boxPosition.x+boxSize.x||position.y>=boxPosition.y+boxSize.y) return false;
+		auto line=Renderer!DagonBackend.lobbyConfigurationLineAt(info.lobbyConfiguration.data,boxSize,info.lobbyConfigurationScroll,position.y-boxPosition.y);
 		if(line==-1) return false;
 		info.lobbyConfigurationSelection=line;
 		return true;
@@ -1060,6 +1127,7 @@ final class SacScene: Scene{
 				}
 				continue;
 			}
+			if(isLobbyScrolled(element.id)) element.scrollPosition=lobbyScrollPosition(element.id);
 			if(parentId=="iPAM"){ // map
 				if(element.id=="pam_") element.picture=lobbyView.mapFilename.length?"PREV":"\0\0\0\0";
 				else if(element.id=="eman"){
@@ -1238,6 +1306,7 @@ final class SacScene: Scene{
 
 	void menuControl(Duration dt){
 		enforce(forms.length);
+		updateLobbyScrollDrag();
 		auto formIndex=0;
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
@@ -1248,20 +1317,23 @@ final class SacScene: Scene{
 			ref element(){ return form.elements[elementIndex]; }
 			auto mbDown=mouseButtonDown[MB_LEFT]+mouseButtonDown[MB_MIDDLE]+mouseButtonDown[MB_RIGHT];
 			auto mbUp=mouseButtonUp[MB_LEFT]+mouseButtonUp[MB_MIDDLE]+mouseButtonUp[MB_RIGHT];
+			bool scrollbarPressed=false;
 			if(mbDown!=0){
 				form.activeIndex=mouse.target.elementIndex;
 				resetTextCursor();
+				if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id)&&mouseButtonDown[MB_LEFT])
+					scrollbarPressed=lobbyScrollbarPressed(element.id);
 			}
-			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&element.id=="tahc")
-				info.lobbyChatScroll+=lobbyChatWheelLines*eventManager.mouseWheelY;
-			if(mbUp!=0){
+			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
+				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
+			if(mbUp!=0&&!scrollbarPressed){
 				if(elementIndex==form.activeIndex){
 					if(element.activate()){
 						playMenuActionSound();
 						updateForm(formIndex,form.activeIndex);
 						if(formIndex>=forms.length) return;
 					}else if(element.type.among(.form.ElementType.picture,.form.ElementType.textbox)&&form.sacForm.tag=="ybol"){
-						if(lobbyElementClicked(elementIndex)) playMenuActionSound(); // (slot icons, chat scrollbar)
+						if(lobbyElementClicked(elementIndex)) playMenuActionSound(); // (slot icons, game configuration)
 					}
 				}
 			}

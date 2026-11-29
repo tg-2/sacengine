@@ -175,7 +175,9 @@ struct RenderInfo(B){
 	Array!(Array!char) lobbyChat; // lines of the lobby chat ("name: message")
 	Array!char lobbyConfiguration; // game configuration shown below the map picture in the lobby, one line per setting ('\n')
 	int lobbyConfigurationSelection=-1; // selected line of the game configuration (-1: none)
-	int lobbyChatScroll=0; // lines that the lobby chat is scrolled up (limited by the renderer, which knows the lines)
+	int lobbyChatScroll=0; // rows that the lobby chat is scrolled up (limited by the renderer, which knows the rows)
+	int lobbyChatScrollMax=0; // (set by the renderer)
+	int lobbyConfigurationScroll=0, lobbyConfigurationScrollMax=0; // rows that the game configuration in the lobby is scrolled down
 	int lobbyNumSlots=0;
 	float loadingProgress=0.0f;
 	string loadingMapFolder=null;
@@ -6072,6 +6074,11 @@ struct Renderer(B){
 						B.colorHUDMaterialBackend.setColor(color);
 					}else if(i+1==sacElement.parts.length&&sacElement.type==ElementType.checkbox){
 						part.mesh[elements[elementIndex].checked].render(rc);
+					}else if(i==sacElement.scrollKnobPart&&elements[elementIndex].scrollPosition>0.0f){ // (moved along the track)
+						auto shift=min(max(elements[elementIndex].scrollPosition,0.0f),1.0f)*sacElement.scrollTrackLength;
+						B.colorHUDMaterialBackend.setTransformationScaled(offset+Vector3f(0.0f,shift*scale.y,0.0f),rotation,scale,rc);
+						part.mesh[active].render(rc);
+						B.colorHUDMaterialBackend.setTransformationScaled(offset,rotation,scale,rc);
 					}else{
 						part.mesh[active].render(rc);
 					}
@@ -6163,17 +6170,20 @@ struct Renderer(B){
 			scaling=min(scaling,cast(float)info.height/sacForm.height,cast(float)info.width/sacForm.width);
 		return scaling;
 	}
-	// lobby (form ybol): the most recent chat messages (element tahc), and the game configuration
+	// lobby (form ybol): the chat (element tahc) and the game configuration (element PYTG of the map subform)
+	// both can be scrolled (by the lobby screen, which gets the range from here): the chat is scrolled up from its most recent lines
+	// (rows of text in view stay the same when lines are added), the configuration down from its first line
 	void renderLobbyChat(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
 		if(sacForm.tag!="ybol") return;
-		foreach(ref sacElement;sacForm.sacElements){
-			if(sacElement.id=="tahc") renderLobbyLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,true,info,rc,&info.lobbyChatScroll);
-		}
+		foreach(ref sacElement;sacForm.sacElements)
+			if(sacElement.id=="tahc") renderLobbyChatLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,info,rc);
 		renderLobbyConfiguration(sacForm,info,rc);
 	}
-	// game configuration (textbox PYTG of the map subform, below its title): lines centered, the selected one highlighted in blue
 	enum lobbyTextBorder=8.0f, lobbyTextScrollbarWidth=16.0f, lobbyConfigurationTitleHeight=8.0f;
+	// the highlight of a line is centered on its letters
+	static float lobbyHighlightShift(SacFont!B font){ return 0.5f*(font.textTop+font.textBottom-font.lineHeight); }
+	// game configuration: lines centered, the selected one highlighted in blue
 	static bool lobbyConfigurationBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
 		foreach(ref sacElement;sacForm.sacElements){
 			if(sacElement.id!="iPAM"||sacElement.subForms.length!=1) continue;
@@ -6186,24 +6196,28 @@ struct Renderer(B){
 		}
 		return false;
 	}
-	// calls dg(line index,first row,number of rows) for the lines of the configuration that are in the box (broken to fit its width)
-	static void lobbyConfigurationLines(const(char)[] configuration,Vector2f boxSize,scope void delegate(int,int,int,const(char)[]) dg){
+	// calls dg(line index,first row,number of rows,line) for the lines of the configuration that are (partly) in view, rows relative to
+	// the top of the box (broken to fit its width, scrolled down by scroll rows), returns the number of rows of all lines
+	static int lobbyConfigurationLines(const(char)[] configuration,Vector2f boxSize,int scroll,scope void delegate(int,int,int,const(char)[]) dg){
 		auto font=formSacFont!B(FormFont.standard);
-		int maxRows=cast(int)(boxSize.y/font.lineHeight);
-		int row=0, index=0;
+		int maxRows=lobbyConfigurationRows(boxSize);
+		int row=-scroll, index=0;
 		foreach(line;configuration.splitter('\n')){
-			if(row>=maxRows) break;
-			auto rows=min(countLines(font,line,boxSize.x),maxRows-row);
-			dg(index++,row,rows,line);
+			auto rows=countLines(font,line,boxSize.x);
+			if(row+rows>0&&row<maxRows&&dg) dg(index,row,rows,line);
 			row+=rows;
+			index++;
 		}
+		return row+scroll;
 	}
-	static int lobbyConfigurationLineAt(const(char)[] configuration,Vector2f boxSize,float y){ // (y relative to the box, -1: no line)
+	static int lobbyConfigurationRows(Vector2f boxSize){ return cast(int)(boxSize.y/formSacFont!B(FormFont.standard).lineHeight); }
+	static int lobbyConfigurationLineAt(const(char)[] configuration,Vector2f boxSize,int scroll,float y){ // (y relative to the box, -1: no line)
 		auto font=formSacFont!B(FormFont.standard);
 		int result=-1;
+		y-=lobbyHighlightShift(font);
 		if(y>=0.0f){
 			int row=cast(int)(y/font.lineHeight);
-			lobbyConfigurationLines(configuration,boxSize,(int index,int first,int rows,const(char)[] line){
+			lobbyConfigurationLines(configuration,boxSize,scroll,(int index,int first,int rows,const(char)[] line){
 				if(first<=row&&row<first+rows) result=index;
 			});
 		}
@@ -6212,18 +6226,26 @@ struct Renderer(B){
 	enum lobbySelectionColor=Color4f(0.0f,0.2f,0.6f,1.0f);
 	void renderLobbyConfiguration(SacForm!B sacForm,ref RenderInfo!B info,B.RenderContext rc){
 		Vector2f position,size;
-		if(!info.lobbyConfiguration.length||!lobbyConfigurationBox(sacForm,position,size)) return;
+		if(!lobbyConfigurationBox(sacForm,position,size)) return;
+		auto font=formSacFont!B(FormFont.standard);
+		auto numRows=lobbyConfigurationLines(info.lobbyConfiguration.data,size,0,null);
+		auto maxRows=lobbyConfigurationRows(size);
+		info.lobbyConfigurationScrollMax=max(0,numRows-maxRows);
+		info.lobbyConfigurationScroll=min(max(info.lobbyConfigurationScroll,0),info.lobbyConfigurationScrollMax);
+		if(!info.lobbyConfiguration.length) return;
+		auto scroll=info.lobbyConfigurationScroll;
 		auto scaling=defaultFormScaling(sacForm,info);
 		auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*position;
-		auto font=formSacFont!B(FormFont.standard);
 		if(info.lobbyConfigurationSelection!=-1){
 			B.colorHUDMaterialBackend.bind(null,rc);
 			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
 			B.colorHUDMaterialBackend.setColor(lobbySelectionColor);
-			lobbyConfigurationLines(info.lobbyConfiguration.data,size,(int index,int first,int rows,const(char)[] line){
+			lobbyConfigurationLines(info.lobbyConfiguration.data,size,scroll,(int index,int first,int rows,const(char)[] line){
 				if(index!=info.lobbyConfigurationSelection) return;
-				auto rectPosition=Vector3f(offset.x,offset.y+scaling*first*font.lineHeight,0.0f);
-				auto rectSize=Vector3f(scaling*size.x,scaling*rows*font.lineHeight,0.0f);
+				auto top=max(first*font.lineHeight+lobbyHighlightShift(font),0.0f), bottom=min((first+rows)*font.lineHeight+lobbyHighlightShift(font),size.y);
+				if(top>=bottom) return;
+				auto rectPosition=Vector3f(offset.x,offset.y+scaling*top,0.0f);
+				auto rectSize=Vector3f(scaling*size.x,scaling*(bottom-top),0.0f);
 				B.colorHUDMaterialBackend.setTransformationScaled(rectPosition,Quaternionf.identity(),rectSize,rc);
 				quad.render(rc);
 			});
@@ -6233,60 +6255,59 @@ struct Renderer(B){
 		FormatSettings settings={flowType:FlowType.left,scale:scaling};
 		bindFont(font,rc);
 		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
-		lobbyConfigurationLines(info.lobbyConfiguration.data,size,(int index,int first,int rows,const(char)[] line){
+		lobbyConfigurationLines(info.lobbyConfiguration.data,size,scroll,(int index,int first,int rows,const(char)[] line){
 			int row=first;
 			wrapLines(font,line,size.x,(const(char)[] part){
-				if(row>=first+rows) return;
+				scope(exit) row++;
+				if(row<0||row>=maxRows) return;
 				auto width=font.getSize(part,FormatSettings()).x;
 				import std.math: round;
 				drawText(font,part,round(offset.x+scaling*0.5f*(size.x-width)),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels)
-				row++;
 			});
 		});
 		unbindFont(font,rc);
 	}
-	// lines of text in a textbox of the lobby form (given relative to the form), broken to fit: the first lines, or the last ones (bottom)
-	// the last ones can be scrolled up by *scroll lines, the lines in view stay the same when further lines are added
-	size_t lobbyLinesScrolled=0; // (number of lines when the text was scrolled up)
-	void renderLobbyLines(SacForm!B sacForm,Vector2f position,Vector2f size,const(Array!char)[] lines,bool bottom,ref RenderInfo!B info,B.RenderContext rc,int* scroll){
-		if(scroll&&!lines.length) *scroll=0;
+	// chat: the most recent lines (broken to fit), scrolled up by info.lobbyChatScroll rows
+	size_t lobbyChatLinesCounted=0;
+	int lobbyChatRows=0; // (rows of the lines counted so far)
+	void renderLobbyChatLines(SacForm!B sacForm,Vector2f position,Vector2f size,const(Array!char)[] lines,ref RenderInfo!B info,B.RenderContext rc){
+		auto font=formSacFont!B(FormFont.standard);
+		auto left=position.x+lobbyTextBorder, top=position.y+lobbyTextBorder;
+		auto width=size.x-2.0f*lobbyTextBorder-lobbyTextScrollbarWidth, height=size.y-2.0f*lobbyTextBorder;
+		int maxRows=cast(int)(height/font.lineHeight);
+		if(lines.length<lobbyChatLinesCounted) lobbyChatLinesCounted=0, lobbyChatRows=0; // (the chat was cleared)
+		int newRows=0;
+		foreach(ref line;lines[lobbyChatLinesCounted..$]) newRows+=countLines(font,line.data,width);
+		lobbyChatLinesCounted=lines.length;
+		lobbyChatRows+=newRows;
+		if(info.lobbyChatScroll>0) info.lobbyChatScroll+=newRows; // (the rows in view stay the same)
+		info.lobbyChatScrollMax=max(0,lobbyChatRows-maxRows);
+		info.lobbyChatScroll=min(max(info.lobbyChatScroll,0),info.lobbyChatScrollMax);
 		if(!lines.length) return;
+		auto scrolled=info.lobbyChatScroll;
+		size_t first=lines.length;
+		int numRows=0;
+		while(first>0&&numRows<maxRows+scrolled) numRows+=countLines(font,lines[--first].data,width);
+		int skip=max(0,numRows-maxRows-scrolled); // (rows of the first shown line that are above the box)
+		int shown=0;
 		auto scaling=defaultFormScaling(sacForm,info);
 		auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height));
-		enum border=8.0f, scrollbarWidth=16.0f;
-		auto left=position.x+border, top=position.y+border;
-		auto width=size.x-2.0f*border-scrollbarWidth, height=size.y-2.0f*border;
-		auto font=formSacFont!B(FormFont.standard);
-		int maxLines=cast(int)(height/font.lineHeight);
-		size_t first=bottom?lines.length:0;
-		int numLines=0;
-		int scrolled=0;
-		if(scroll){
-			if(*scroll>0&&lobbyLinesScrolled<lines.length)
-				foreach(ref line;lines[lobbyLinesScrolled..$]) *scroll+=countLines(font,line.data,width);
-			lobbyLinesScrolled=lines.length;
-			scrolled=max(0,*scroll);
-		}
-		if(bottom) while(first>0&&numLines<maxLines+scrolled) numLines+=countLines(font,lines[--first].data,width);
-		if(scroll) *scroll=scrolled=min(scrolled,max(0,numLines-maxLines));
-		int skip=max(0,numLines-maxLines-scrolled); // (lines of the first shown message that are above the box)
-		int shown=0;
 		FormatSettings settings={flowType:FlowType.left,scale:scaling};
 		bindFont(font,rc);
 		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
 		auto y=offset.y+scaling*top;
 		foreach(ref message;lines[first..$]){
-			if(shown>=maxLines) break;
+			if(shown>=maxRows) break;
 			wrapLines(font,message.data,width,(const(char)[] line){
 				if(skip>0){ skip--; return; }
-				if(shown++>=maxLines) return;
-				drawText(font,line,offset.x+scaling*left,y,settings,info,rc);
+				if(shown++>=maxRows) return;
+				import std.math: round;
+				drawText(font,line,round(offset.x+scaling*left),round(y),settings,info,rc); // (whole pixels)
 				y+=scaling*font.lineHeight;
 			});
 		}
 		unbindFont(font,rc);
 	}
-
 	// lobby: numbers of slots after the fourth (the original only has icons for 1-4), centered on the slot number element
 	void renderLobbySlotNumbers(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
