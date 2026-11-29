@@ -356,6 +356,38 @@ void findAltars(B)(ref Array!bool altars,int numSlots,ref Options options){
 	}
 }
 
+// maps that the host can choose in the lobby: those of --map-list, else those directly in the folder maps (as the original), by name
+string[] lobbyMaps(ref Options options){
+	if(options.mapList.length) return options.mapList;
+	import std.file: dirEntries, SpanMode, exists, isDir;
+	import std.path: baseName;
+	string[] maps;
+	try{
+		if(exists("maps")&&isDir("maps"))
+			foreach(entry;dirEntries("maps","*.{scp,SCP}",SpanMode.shallow)) maps~=entry.name;
+	}catch(Exception e){}
+	maps.sort!((a,b)=>a.baseName<b.baseName);
+	return maps;
+}
+// number of players of a map from its name, "(n) name" (-1: not given)
+int mapPlayers(const(char)[] name){
+	if(!name.startsWith("(")) return -1;
+	auto close=name.indexOf(')');
+	if(close<2) return -1;
+	foreach(c;name[1..close]) if(c<'0'||c>'9') return -1;
+	try return to!int(name[1..close]);
+	catch(Exception e) return -1;
+}
+const(char)[] mapNameWithoutPlayers(const(char)[] name){ return mapPlayers(name)==-1?name:name[name.indexOf(')')+1..$].stripLeft; }
+// number of players that a map should have: from --1v1 etc., else the players that do not observe, else the slots of the game
+int wantedMapPlayers(ref const LobbyData data,ref Options options){
+	int numPlayers=0;
+	foreach(size;options.teamSizes) numPlayers+=size;
+	if(!numPlayers) foreach(i;0..min(data.gameSlots,data.slots.length)) if(data.slots[i].playing) numPlayers++;
+	if(!numPlayers) numPlayers=data.gameSlots;
+	return numPlayers;
+}
+
 // game initialization from the lobby, playerSettings gives the settings of a human player
 // a slot only gets a wizard if the map has an altar for its side
 GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,scope Settings delegate(int player) playerSettings,ref Options options){
@@ -1246,40 +1278,25 @@ class Lobby(B){
 		data.applyRules();
 	}
 	// map that the host means with "/map name": the name of the file without ".scp", also without the number of players in front ("(2) "),
-	// case insensitive, or the start of such a name; if it matches several maps, the one for the number of players of the game
-	// (from --1v1 etc., else the players that do not observe, else the slots of the game), the maps are those of --map-list or of the folder maps
+	// case insensitive, or the start of such a name; if it matches several maps, the one for the number of players (wantedMapPlayers)
 	string findMap(const(char)[] query,ref Options options,out string error){
 		import std.path: baseName, stripExtension;
 		import std.uni: toLower;
-		import std.file: dirEntries, SpanMode, exists, isDir;
-		static int players(const(char)[] name){ // ("(n) name")
-			if(!name.startsWith("(")) return -1;
-			auto close=name.indexOf(')');
-			if(close<2) return -1;
-			try return to!int(name[1..close]);
-			catch(Exception e) return -1;
-		}
-		static const(char)[] withoutPlayers(const(char)[] name){ return players(name)==-1?name:name[name.indexOf(')')+1..$].stripLeft; }
 		static bool same(const(char)[] a,const(char)[] b){ return a.length==b.length&&a.startsWith!((x,y)=>toLower(x)==toLower(y))(b); }
 		static bool starts(const(char)[] a,const(char)[] b){ return a.startsWith!((x,y)=>toLower(x)==toLower(y))(b); }
-		string[] candidates=options.mapList;
-		if(!candidates.length&&exists("maps")&&isDir("maps"))
-			foreach(entry;dirEntries("maps","*.{scp,SCP}",SpanMode.shallow)) candidates~=entry.name;
 		string[] matches;
 		int quality=0; // (2: name, 1: start of name)
-		foreach(candidate;candidates){
+		foreach(candidate;lobbyMaps(options)){
 			auto name=candidate.baseName.stripExtension;
-			int q=same(name,query)||same(withoutPlayers(name),query)?2:starts(name,query)||starts(withoutPlayers(name),query)?1:0;
+			auto withoutPlayers=mapNameWithoutPlayers(name);
+			int q=same(name,query)||same(withoutPlayers,query)?2:starts(name,query)||starts(withoutPlayers,query)?1:0;
 			if(q==0||q<quality) continue;
 			if(q>quality) matches=[], quality=q;
 			matches~=candidate;
 		}
 		if(matches.length>1){
-			int numPlayers=0;
-			foreach(size;options.teamSizes) numPlayers+=size;
-			if(!numPlayers) foreach(ref slot;data.slots.data[0..data.gameSlots]) if(slot.playing) numPlayers++;
-			if(!numPlayers) numPlayers=data.gameSlots;
-			auto fitting=matches.filter!(map=>players(map.baseName.stripExtension)==numPlayers).array;
+			auto numPlayers=wantedMapPlayers(data,options);
+			auto fitting=matches.filter!(map=>mapPlayers(map.baseName.stripExtension)==numPlayers).array;
 			if(fitting.length) matches=fitting;
 		}
 		if(matches.length==1) return matches[0];

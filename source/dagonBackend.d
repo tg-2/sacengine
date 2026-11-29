@@ -836,6 +836,7 @@ final class SacScene: Scene{
 		info.lobbyChatScroll=0;
 		info.lobbyConfigurationScroll=0;
 		lobbyScrollDrag="\0\0\0\0";
+		closeGameSettingsMaps();
 		info.lobbyConfiguration.length=0;
 		info.lobbyConfigurationSelection=-1;
 		forms.length=0;
@@ -955,8 +956,8 @@ final class SacScene: Scene{
 	// scrolling the chat (tahc) and the game configuration (PYTG): the mouse wheel scrolls three rows, the arrows one row,
 	// clicking the track of the scrollbar a page, and the knob can be dragged
 	enum lobbyWheelRows=3;
-	Vector2f lobbyMousePosition(){ // (relative to the lobby form)
-		auto sacForm=forms[0].sacForm;
+	Vector2f lobbyMousePosition(int formIndex=0){ // (relative to the form, by default the lobby's)
+		auto sacForm=forms[formIndex].sacForm;
 		auto scaling=renderer.defaultFormScaling(sacForm,info);
 		return Vector2f((info.mouse.x-0.5f*(info.width-scaling*sacForm.width))/scaling,(info.mouse.y-0.5f*(info.height-scaling*sacForm.height))/scaling);
 	}
@@ -1214,9 +1215,61 @@ final class SacScene: Scene{
 			dg(to!int(i),slider);
 		}
 	}
+	// maps that the host can choose in the game settings form (lobbyMaps): the current one is chosen, the list starts with the maps
+	// for the number of players of the game (wantedMapPlayers)
+	string[] gameSettingsMapPaths;
+	void listGameSettingsMaps(){
+		import std.path: baseName, stripExtension;
+		gameSettingsMapPaths=lobbyMaps(options);
+		info.gameSettingsMaps.length=0;
+		info.gameSettingsMapSelection=-1;
+		info.gameSettingsMapScroll=0;
+		auto wanted=wantedMapPlayers(*lobbyView.data,options);
+		int first=-1;
+		foreach(i,path;gameSettingsMapPaths){
+			if(i) info.gameSettingsMaps~='\n';
+			auto name=path.baseName.stripExtension;
+			foreach(char c;name) info.gameSettingsMaps~=c;
+			if(path.baseName==lobbyView.data.map.data.baseName) info.gameSettingsMapSelection=to!int(i);
+			if(first==-1&&mapPlayers(name)==wanted) first=to!int(i);
+		}
+		if(first!=-1) info.gameSettingsMapScroll=first; // (limited by the renderer)
+		info.gameSettingsMapFilename=lobbyView.mapFilename;
+	}
+	void closeGameSettingsMaps(){
+		info.gameSettingsMaps.length=0;
+		info.gameSettingsMapSelection=-1;
+		info.gameSettingsMapFilename=null;
+		gameSettingsMapPaths=null;
+	}
+	// mouse button pressed on the map list: chooses a map, or scrolls with the scrollbar (as a slider)
+	void gameSettingsMapsPressed(int formIndex,int elementIndex){
+		Vector2f position,size;
+		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[formIndex].sacForm,position,size)) return;
+		auto mouse=lobbyMousePosition(formIndex);
+		if(mouse.x>=position.x+size.x){
+			pressSlider(formIndex,elementIndex);
+			return;
+		}
+		if(mouse.x<position.x||mouse.y<position.y||mouse.y>=position.y+size.y) return;
+		auto map=Renderer!DagonBackend.lobbyConfigurationLineAt(info.gameSettingsMaps.data,size,info.gameSettingsMapScroll,mouse.y-position.y);
+		if(map==-1||map>=gameSettingsMapPaths.length) return;
+		info.gameSettingsMapSelection=map;
+		info.gameSettingsMapFilename=gameSettingsMapPaths[map];
+	}
+	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
+		if(!gameSettingsFormOpen) return;
+		foreach(ref element;forms[$-1].elements.data){
+			if(element.id!="spam") continue;
+			auto scrollMax=info.gameSettingsMapScrollMax;
+			element.knobSteps=max(1,scrollMax);
+			element.knobPosition=scrollMax?float(info.gameSettingsMapScroll)/scrollMax:0.0f;
+		}
+	}
 	void openGameSettingsForm(){
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
+		listGameSettingsMaps();
 		forms~=sacFormInstance!DagonBackend("magc");
 		formsReplaced();
 		forEachGameSettingsElement((int i,int slider){
@@ -1237,7 +1290,7 @@ final class SacScene: Scene{
 				return;
 			}
 			with(gameSettings) switch(element.id){
-				case "pam_": element.picture=lobbyView.mapFilename.length?"PREV":"\0\0\0\0"; break;
+				case "pam_": element.picture="PRVS"; break; // (the chosen map)
 				case "##TG":
 					import std.format: sformat;
 					char[16] buffer;
@@ -1291,9 +1344,15 @@ final class SacScene: Scene{
 				auto action=LobbyAction(LobbyActionType.setSettings);
 				action.settings=gameSettings;
 				lobbyAction(action);
+				auto map=info.gameSettingsMapSelection;
+				if(0<=map&&map<gameSettingsMapPaths.length&&gameSettingsMapPaths[map]!=lobbyView.data.map.data){ // (another map: as /map)
+					import std.path: baseName, stripExtension;
+					lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(gameSettingsMapPaths[map].baseName.stripExtension.dup)));
+				}
 			}
 			forms.length=formIndex;
 			formsReplaced();
+			closeGameSettingsMaps();
 			return;
 		}
 		forEachGameSettingsElement((int i,int slider){
@@ -1318,6 +1377,10 @@ final class SacScene: Scene{
 					}
 					break;
 				case "clpr": shuffleSides=element.checked; break;
+				case "spam": // (scrollbar)
+					import std.math: round;
+					info.gameSettingsMapScroll=cast(int)round(element.knobPosition*info.gameSettingsMapScrollMax);
+					break;
 				case "siva": alliedVision=element.checked; break;
 				case "rpsa": collectAlliedSouls=element.checked; break;
 				case "riff": friendlyFire=element.checked; break;
@@ -1347,6 +1410,7 @@ final class SacScene: Scene{
 			return;
 		}
 		updateLobbyConfiguration();
+		updateGameSettingsMapScrollbar();
 		if(lobbyBootSlot!=-1&&data.slotOf(lobbyBootPlayer)!=lobbyBootSlot) closeLobbyBootForm(); // (the player left or moved)
 		auto numSlots=to!int(data.slots.length);
 		info.lobbyNumSlots=min(numSlots,data.gameSlots); // (numbered slots)
@@ -1678,10 +1742,14 @@ final class SacScene: Scene{
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
 				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
 					pressSlider(formIndex,elementIndex);
+				if(gameSettingsFormOpen&&formIndex+1==forms.length&&element.id=="spam"&&mouseButtonDown[MB_LEFT])
+					gameSettingsMapsPressed(formIndex,elementIndex);
 				if(formIndex>=forms.length) return;
 			}
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
+			if(gameSettingsFormOpen&&formIndex+1==forms.length&&element.id=="spam")
+				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(mbUp!=0&&!scrollbarPressed){
 				if(elementIndex==form.activeIndex){
 					if(element.activate()){
