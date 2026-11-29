@@ -14383,7 +14383,8 @@ bool moveWithinRange2D(B)(ref MovingObject!B object,Vector3f targetPosition,floa
 }
 
 bool retreatTowards(B)(ref MovingObject!B object,Vector3f targetPosition,float range,ObjectState!B state){
-	return object.patrolAround(targetPosition,state) ||
+	auto guardRange=object.guardRange(state); // not checked against the original: retreat keeps its leash
+	return ((object.position-targetPosition).lengthsqr<=guardRange^^2&&object.patrolAround(targetPosition,state)) ||
 		object.moveWithinRange(targetPosition,range,state) ||
 		object.stop(float.init,state);
 }
@@ -14431,7 +14432,7 @@ bool hasClearShot(B)(ref MovingObject!B object,bool isAbility,Vector3f targetPos
 		state.hasLineOfSightTo(object.firstShotPosition(isAbility),adjustedTarget,object.id,target.id);+/
 }
 float shootRange(B)(ref MovingObject!B object,ObjectState!B state){
-	if(auto ra=object.rangedAttack) return max(0.8f*ra.range,ra.range-30.0f);
+	if(auto ra=object.rangedAttack) return 0.75f*ra.range; // 0x46e3db: approach until the gap is at most 0.75*range
 	return 0.0f;
 }
 float useAbilityDistance(B)(ref MovingObject!B object,ObjectState!B state){
@@ -14818,8 +14819,10 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 			if(target&&state.movingObjectById!((ref obj,side)=>obj.side==side,()=>false)(target,object.side))
 				target=0;
 		}
-		if(!target||object.rangedMeleeAttackDistance(state)^^2<boxBoxDistanceSqr(hitbox,targetHitbox))
-			return object.shoot(ra,targetId,state);
+		bool shooting;
+		if(ra.tag==SpellTag.scarabShoot) shooting=!target||object.rangedMeleeAttackDistance(state)^^2<boxBoxDistanceSqr(hitbox,targetHitbox);
+		else shooting=object.creatureStats.mana>=ra.manaCost; // 0x494466, cast_check: shoot while the shot can be paid for (also in melee contact), otherwise melee
+		if(shooting) return object.shoot(ra,targetId,state);
 	}
 	auto targetDistance=(position-meleeHitboxCenter).xy.length;
 	if(target||!object.moveWithinRange(movementPosition,2.8f*targetDistance,state,!object.isMeleeAttacking(state),false,false,targetId)){
@@ -14888,57 +14891,82 @@ void markVisibleNTTs(B)(int side,Vector3f observerPosition,float eyeHeight,float
 	state.proximity.eachInRange!mark(observerPosition,sightRange,side,observerPosition,eyeHeight,observerFacing,alertness,sightRange,sightFov,state);
 }
 
-int updateTarget(bool advance=false,B,T...)(ref MovingObject!B object,Vector3f position,float range,ObjectState!B state,float refRange=100.0f,float threshold=0.25f){
-	static float targetScore(ref CenterProximityEntry entry,Vector3f referencePosition,float refRange,int lastAttackerId,int currentTargetId,ObjectState!B state){
-		auto distance=sqrt((entry.position-referencePosition).lengthsqr);
-		auto score=distance<refRange?1.0f-0.75f*(distance/refRange):0.25f*(refRange/distance);
-		score*=score;
-		score*=state.dangerGrid.dangerFactor(entry.position);
-		if(state.targetTypeFromId(entry.id)==TargetType.building) return score;
-		score*=1.25f;
-		if(entry.id==lastAttackerId) score*=1.2f;
-		if(entry.id==currentTargetId) score*=1.3f;
-		return score;
+// Creature target selection, as in the original (0x493b70, 0x494d60; SacrificeModern select_attack).
+// The caller gives the centre, the melee range R, the ability reach and the threshold of the creature's order:
+// idle: self, 100, 0, 0.25; guard location: point, 50/100, 10, d/100; guard object: guarded object, 50/100, 10, 1-n^2;
+// advance: 15 ahead, 150, 25, 0.25.
+// Melee: near=d<R?1-0.75d/R:0.25R/d, value=near^2*danger*bias. Ranged attack: only within reach+range of the centre,
+// value=(1-0.5d^2/limit^2)*bias. bias: 1.2 last attacker, 1.3 current target. The value is compared with the threshold
+// before the ranking scale (0x494bd2): 1.25 melee / 2 ranged for creatures, 1 for buildings.
+// A ranged creature with mana scores only its ranged attack (0x494466) and only if it has enough mana for it (cast_check).
+float creatureTargetValue(B)(ref CenterProximityEntry entry,Vector3f center,float range,float reach,bool ranged,int lastAttackerId,int currentTargetId,ObjectState!B state){
+	auto position=Vector3f(entry.position.x,entry.position.y,entry.height); // feet
+	auto distancesqr=(position-center).lengthsqr;
+	float value;
+	if(ranged){ // 0x494d60: limit checked before the bonuses
+		auto limit=reach+range;
+		if(distancesqr>limit^^2) return -1.0f;
+		value=limit>0.0f?1.0f-0.5f*distancesqr/limit^^2:1.0f;
+	}else{
+		auto distance=sqrt(distancesqr);
+		auto near=distance<range?1.0f-0.75f*distance/range:0.25f*range/distance;
+		value=near*near*state.dangerGrid.dangerFactor(entry.position);
 	}
-	static bool visibleFilter(ref CenterProximityEntry entry,int side,ObjectState!B state,Vector3f referencePosition,float refRange,float threshold,int lastAttackerId,int currentTargetId){
+	if(entry.id==lastAttackerId) value*=1.2f;
+	if(entry.id==currentTargetId) value*=1.3f;
+	return value;
+}
+
+int updateTarget(B)(ref MovingObject!B object,Vector3f center,ObjectState!B state,float meleeRange=100.0f,float reach=0.0f,float threshold=0.25f){
+	static bool filter(ref CenterProximityEntry entry,int side,ObjectState!B state,Vector3f center,float range,float reach,bool ranged,float threshold,int lastAttackerId,int currentTargetId){
 		if(!state.isVisibleToSide(side,entry.id,entry.side)) return false;
-		return targetScore(entry,referencePosition,refRange,lastAttackerId,currentTargetId,state)>threshold;
+		return creatureTargetValue(entry,center,range,reach,ranged,lastAttackerId,currentTargetId,state)>threshold;
 	}
-	static float scorePriority(T2...)(ref CenterProximityEntry entry,T2 args){
-		return targetScore(entry,args[$-5],args[$-4],args[$-2],args[$-1],args[$-6]);
+	static float priority(T...)(ref CenterProximityEntry entry,T args){
+		auto state=args[$-8];
+		auto center=args[$-7], range=args[$-6], reach=args[$-5], ranged=args[$-4];
+		auto lastAttackerId=args[$-2], currentTargetId=args[$-1];
+		auto value=creatureTargetValue(entry,center,range,reach,ranged,lastAttackerId,currentTargetId,state);
+		if(entry.isStatic) return value; // buildings: scale 1
+		return value*(ranged?2.0f:1.25f);
 	}
-	auto newPosition=position;
+	auto newPosition=center;
 	newPosition.z=state.getHeight(newPosition)+object.position.z-state.getHeight(object.position);
 	if(state.frontOfAIQueue(object.side,object.id)){
 		if(isBlindlyRaging(object,state)){
 			float maxHeight=object.maxTargetHeight(state);
-			object.creatureAI.targetId=state.proximity.closestCreatureInRangeExcept(newPosition,range,object.id,state,maxHeight);
+			object.creatureAI.targetId=state.proximity.closestCreatureInRangeExcept(newPosition,object.sightRange(state),object.id,state,maxHeight);
 		}else if(object.rangedAttack&&object.rangedAttack.tag==SpellTag.scarabShoot){
-			static bool filter(ref CenterProximityEntry entry,ObjectState!B state){
+			static bool scarabFilter(ref CenterProximityEntry entry,ObjectState!B state){
 				if(!entry.isVisibleToAI) return false;
 				if(state.movingObjectById!((ref obj)=>obj.creatureStats.health==obj.creatureStats.maxHealth,()=>true)(entry.id))
 					return false;
 				return true;
 			}
-			auto targetId=state.proximity.lowestHealthCreatureInRange!filter(object.side,object.id,newPosition,object.rangedAttack.range,state,state);
-			if(!targetId) targetId=state.proximity.lowestHealthCreatureInRange!filter(object.side,object.id,newPosition,range,state,state);
+			auto targetId=state.proximity.lowestHealthCreatureInRange!scarabFilter(object.side,object.id,newPosition,object.rangedAttack.range,state,state);
+			if(!targetId) targetId=state.proximity.lowestHealthCreatureInRange!scarabFilter(object.side,object.id,newPosition,object.sightRange(state),state,state);
 			object.creatureAI.targetId=targetId;
 		}else{
-			float maxHeight=object.maxTargetHeight(state);
-			enum maxWeight=1.25f*1.2f*1.3f;
-			auto sqrtThreshold=sqrt(threshold/maxWeight);
-			auto scoreCutoff=0.25f<sqrtThreshold?refRange*(1.0f-sqrtThreshold)/0.75f:0.25f*refRange/sqrtThreshold;
+			enum queryMargin=50.0f; // proximity entries are hitbox centres; the exact test uses the feet
 			enum maxDist=5120.0f;
-			auto lastAttackerId=object.creatureAI.lastAttackerId, currentTargetId=object.creatureAI.targetId;
-			static if(advance){
-				auto toDest=position-object.position;
-				auto referencePosition=object.position+min(1.0f,15.0f/toDest.length)*toDest;
-				auto queryRadius=min(maxDist,(referencePosition-object.position).length+scoreCutoff);
-				object.creatureAI.targetId=state.proximity.enemyInRangeAndClosestToPreferringAttackersOf!(visibleFilter,scorePriority)(object.side,object.position,queryRadius,referencePosition,object.id,EnemyType.all,state,maxHeight,object.side,state,referencePosition,refRange,threshold,lastAttackerId,currentTargetId);
-			}
-			else{
-				auto queryRadius=min(maxDist,(position-object.position).length+scoreCutoff);
-				object.creatureAI.targetId=state.proximity.closestEnemyInRange!(visibleFilter,scorePriority)(object.side,object.position,queryRadius,EnemyType.all,state,maxHeight,object.side,state,position,refRange,threshold,lastAttackerId,currentTargetId);
+			auto ra=object.rangedAttack;
+			bool hasMana=object.creatureStats.mana>0.0f;
+			if(ra&&hasMana&&object.creatureStats.mana<ra.manaCost){
+				object.creatureAI.targetId=0; // 0x494466: no melee, not enough mana to shoot
+			}else{
+				bool ranged=ra&&hasMana;
+				float range=ranged?ra.range:meleeRange;
+				float queryRadius;
+				if(ranged) queryRadius=reach+range;
+				else{
+					enum maxWeight=1.2f*1.3f;
+					auto sqrtThreshold=sqrt(max(0.0f,threshold)/maxWeight);
+					queryRadius=sqrtThreshold==0.0f?maxDist:0.25f<sqrtThreshold?range*(1.0f-sqrtThreshold)/0.75f:0.25f*range/sqrtThreshold;
+				}
+				queryRadius=min(maxDist,queryRadius+queryMargin);
+				float maxHeight=ranged||object.creatureState.movement==CreatureMovement.flying?float.infinity:object.relativeMeleeHitbox[1].z;
+				auto lastAttackerId=object.creatureAI.lastAttackerId, currentTargetId=object.creatureAI.targetId;
+				object.creatureAI.targetId=state.proximity.closestEnemyInRange!(filter,priority)(object.side,center,queryRadius,EnemyType.all,state,maxHeight,object.side,state,center,range,reach,ranged,threshold,lastAttackerId,currentTargetId);
 			}
 		}
 	}
@@ -14967,13 +14995,31 @@ bool retreatFromDanger(B)(ref MovingObject!B object,ObjectState!B state){
 	return object.moveTo(bestPosition,object.creatureState.facing,state);
 }
 
+// melee range of guard orders: 50 for creatures of a human wizard (wizard +0xb80 = 0), 100 otherwise (0x493e71)
+float guardMeleeRange(B)(ref MovingObject!B object,ObjectState!B state){
+	return state.sideType(object.side)==SideType.human?50.0f:100.0f;
+}
+
+// guard location (order 4, 0x493dd2): centre = the point, threshold = creature's distance from the point / 100, no leash
 bool patrolAround(B)(ref MovingObject!B object,Vector3f position,ObjectState!B state){
 	if(state.trig.cinematics||!object.isAggressive(state)) return false;
-	auto guardRange=object.guardRange(state);
-	if((object.position-position).lengthsqr>guardRange^^2) return false;
-	auto range=object.sightRange(state);
-	auto threshold=min(100.0f,(object.position-position).length)*0.01f;
-	if(auto targetId=object.updateTarget(position,range,state,100.0f,threshold))
+	auto distance=sqrt((object.position-position).lengthsqr);
+	auto threshold=distance<=0.0f?0.0f:distance<100.0f?0.01f*distance:1.0f;
+	if(auto targetId=object.updateTarget(position,state,object.guardMeleeRange(state),10.0f,threshold))
+		if(object.retreatFromDanger(state)||object.attack(targetId,state))
+			return true;
+	return false;
+}
+
+// guard object (order 5, 0x493eb4): centre = the guarded object's position, n = d<100?1-0.0075d:25/d, threshold 1-n^2,
+// x1/3 for sides with a computer controller (0x4c1164)
+bool patrolAroundObject(B)(ref MovingObject!B object,Vector3f guardedPosition,ObjectState!B state){
+	if(state.trig.cinematics||!object.isAggressive(state)) return false;
+	auto distance=sqrt((object.position-guardedPosition).lengthsqr);
+	auto n=distance<100.0f?1.0f-0.0075f*distance:25.0f/distance;
+	auto threshold=1.0f-n*n;
+	if(state.sideType(object.side)==SideType.shinyBot) threshold*=1.0f/3.0f;
+	if(auto targetId=object.updateTarget(guardedPosition,state,object.guardMeleeRange(state),10.0f,threshold))
 		if(object.retreatFromDanger(state)||object.attack(targetId,state))
 			return true;
 	return false;
@@ -14985,9 +15031,10 @@ bool guard(B)(ref MovingObject!B object,int targetId,ref Order order,ref bool id
 	auto targetPosition=targetPositionTargetFacingTargetSpeedTargetMode[0], targetFacing=targetPositionTargetFacingTargetSpeedTargetMode[1], targetSpeed=targetPositionTargetFacingTargetSpeedTargetMode[2],targetMode=targetPositionTargetFacingTargetSpeedTargetMode[3];
 	order.target.position=targetPosition;
 	order.targetFacing=targetFacing;
+	auto guardedPosition=targetPosition;
 	auto formationOffset=order.formationOffset;
 	targetPosition=getTargetPosition(targetPosition,targetFacing,formationOffset,state);
-	if(!object.patrolAround(targetPosition,state)){ // TODO: prefer enemies that attack the guard target?
+	if(!object.patrolAroundObject(guardedPosition,state)){ // TODO: prefer enemies that attack the guard target?
 		idle&=!object.moveTo(targetPosition,targetFacing,state);
 	}
 	return true;
@@ -14997,20 +15044,22 @@ bool guard(B)(ref MovingObject!B object,int targetId,ref bool idle,ObjectState!B
 	return object.guard(targetId,object.creatureAI.order,idle,state);
 }
 
+// no order (0x493b70 defaults): centre = self, R 100, threshold 0.25
 bool patrol(B)(ref MovingObject!B object,ObjectState!B state){
 	if(state.trig.cinematics||!object.isAggressive(state)) return false;
-	auto position=object.position;
-	auto range=object.sightRange(state);
-	if(auto targetId=object.updateTarget(position,range,state))
+	if(auto targetId=object.updateTarget(object.position,state))
 		if(object.retreatFromDanger(state)||object.attack(targetId,state))
 			return true;
 	return false;
 }
 
+// attack location (order 7, 0x4943a9): centre = 15 towards the destination (the destination when closer), R 150, reach 25, threshold 0.25
 bool advance(B)(ref MovingObject!B object,Vector3f targetPosition,ObjectState!B state){
 	if(state.trig.cinematics||object.isPacifist(state)) return false;
-	auto range=object.sightRange(state);
-	if(auto targetId=object.updateTarget!true(targetPosition,range,state,150.0f,0.25f))
+	auto toDest=targetPosition-object.position;
+	auto length=toDest.length;
+	auto center=length<=15.0f?targetPosition:object.position+(15.0f/length)*toDest;
+	if(auto targetId=object.updateTarget(center,state,150.0f,25.0f,0.25f))
 		if(object.retreatFromDanger(state)||object.attack(object.creatureAI.targetId,state))
 			return true;
 	return false;
