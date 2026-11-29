@@ -106,12 +106,13 @@ struct SacFormElement(B){
 	string mouseoverText;
 	int formIndex=-1;
 	SubSacForm!B[] subForms;
-	// textbox with a scrollbar: the knob (part scrollKnobPart) is at scrollKnobOffset at the top and moves down by up to scrollTrackLength,
-	// as the element's scrollPosition goes from 0 to 1 (the arrows are directly above and below the track)
-	int scrollKnobPart=-1;
-	Vector2f scrollKnobOffset;
-	enum scrollKnobSize=16.0f;
-	float scrollTrackLength=0.0f;
+	// slider, textbox with a scrollbar: the knob (part knobPart, knobSize square) is at knobOffset at the start of its track and moves
+	// by up to knobTrack (slider: to the right, scrollbar: down, its arrows are directly before and after the track)
+	// as the element's knobPosition goes from 0 to 1
+	int knobPart=-1;
+	Vector2f knobOffset;
+	enum knobSize=16.0f;
+	Vector2f knobTrack=Vector2f(0.0f,0.0f);
 	bool menuLogo=false; // canvas with the waving logo of the main menu (menulogo.d), its mesh is updated when drawn
 }
 
@@ -282,6 +283,9 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 	assert(type==ElementType.button||type==ElementType.entrybox||type==ElementType.checkbox||type==ElementType.slider||type==ElementType.dropdown);
 }do{
 	SacFormPart!B[] parts;
+	int knobPart=-1;
+	Vector2f knobOffset;
+	Vector2f knobTrack=Vector2f(0.0f,0.0f);
 	auto cornerSize=Vector2f(16.0f,size.y);
 	auto cornerTexOffInactive=Vector2f(0.5f/32.0f,0.5f/32.0f);
 	auto cornerTexOffActive=Vector2f(0.5f+0.5f/32.0f,0.5f/32.0f);
@@ -329,7 +333,10 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 		auto sliderTexOff=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
 		auto sliderTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
 
-		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,false,false); // TODO: this should be moveable
+		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,false,false);
+		knobPart=to!int(parts.length);
+		knobOffset=sliderOffset;
+		knobTrack=Vector2f(max(0.0f,barSize.x-sliderSize.x),0.0f); // (the knob moves along the bar)
 		parts~=SacFormPart!B(slider,FormTexture.formPart5);
 	}else if(type==ElementType.dropdown){
 		auto arrowOffset=offset+Vector2f(size.x-2*cornerSize.x,0.0f);
@@ -352,7 +359,11 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 		}
 		texts~=SacFormText(text,position,titleFont(largeText),type!=ElementType.checkbox);
 	}
-	return SacFormElement!B(type,id,offset,size,parts,texts,mouseoverText,formIndex);
+	auto element=SacFormElement!B(type,id,offset,size,parts,texts,mouseoverText,formIndex);
+	element.knobPart=knobPart;
+	element.knobOffset=knobOffset;
+	element.knobTrack=knobTrack;
+	return element;
 }
 
 auto makeButton(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool largeText,string mouseoverText,int formIndex){
@@ -424,9 +435,9 @@ auto makePicture(B)(Vector2f offset,char[4] id,Vector2f size,B.Texture texture,s
 }
 
 auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool largeTitle,bool border,bool scrollbar,string mouseoverText,int formIndex){
-	int scrollKnobPart=-1;
-	Vector2f scrollKnobOffset;
-	float scrollTrackLength=0.0f;
+	int knobPart=-1;
+	Vector2f knobOffset;
+	Vector2f knobTrack=Vector2f(0.0f,0.0f);
 	SacFormPart!B[] parts;
 	auto backOffset=offset;
 	auto backSize=size;
@@ -524,9 +535,9 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		auto sliderTexOff=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
 		auto sliderTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
 		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,true,false,true);
-		scrollKnobPart=to!int(parts.length);
-		scrollKnobOffset=sliderOffset;
-		scrollTrackLength=max(0.0f,sliderBackgroundSize.y-sliderSize.y);
+		knobPart=to!int(parts.length);
+		knobOffset=sliderOffset;
+		knobTrack=Vector2f(0.0f,max(0.0f,sliderBackgroundSize.y-sliderSize.y));
 		parts~=SacFormPart!B(slider,FormTexture.formPart5);
 	}
 	SacFormText[] texts;
@@ -559,9 +570,9 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 	}
 
 	auto element=SacFormElement!B(ElementType.textbox,id,offset,size,parts,texts,mouseoverText,formIndex);
-	element.scrollKnobPart=scrollKnobPart;
-	element.scrollKnobOffset=scrollKnobOffset;
-	element.scrollTrackLength=scrollTrackLength;
+	element.knobPart=knobPart;
+	element.knobOffset=knobOffset;
+	element.knobTrack=knobTrack;
 	return element;
 }
 
@@ -994,8 +1005,25 @@ struct ElementState{
 	int textStart=0;
 	int textEnd=0;
 	float progress=0.0f; // progressbar, in [0,1]
-	float scrollPosition=0.0f; // textbox: position of the scrollbar knob, in [0,1] (0: top)
+	float knobPosition=0.0f; // slider, textbox with a scrollbar: position of the knob, in [0,1] (0: left, top)
+	int knobSteps=0; // slider: number of steps between 0 and 1 that the knob snaps to (0: none)
 	char[4] picture=0; // picture: shown instead of the default one (see SacFormPicture, "PREV": preview of the map), 0: default
+}
+
+// slider: sets the position of the knob (snapped to its steps), returns whether it changed
+bool setKnobPosition(ref ElementState element,float position){
+	import std.math: isNaN, round;
+	if(isNaN(position)) return false;
+	position=min(max(position,0.0f),1.0f);
+	if(element.knobSteps>0) position=round(position*element.knobSteps)/element.knobSteps;
+	if(position==element.knobPosition) return false;
+	element.knobPosition=position;
+	return true;
+}
+// slider: moves the knob by a number of steps (by tenths without steps)
+bool moveKnob(ref ElementState element,int steps){
+	auto step=element.knobSteps>0?1.0f/element.knobSteps:0.1f;
+	return element.setKnobPosition(element.knobPosition+steps*step);
 }
 
 bool activate(ref ElementState element){
