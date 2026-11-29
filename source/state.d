@@ -3733,6 +3733,7 @@ struct Ritual(B){
 	int numRounds=0;
 	bool stopped=false;
 	Vector3f shrinePosition;
+	bool drainHeld=false; // desecration: the drain is waiting for the dead target wizard to be gone
 }
 
 struct TeleportCasting(B){
@@ -6384,6 +6385,7 @@ struct Disappearance{
 	int id;
 	int lifetime;
 	int frame=0;
+	int desecrator=-1; // side that desecrates the altar of a disappearing wizard, -1: none
 }
 
 struct AltarDestruction{
@@ -15424,10 +15426,18 @@ void appear(B)(int id,int lifetime,ObjectState!B state){
 	state.addEffect(Appearance(id,lifetime));
 }
 
-void disappear(B)(ref MovingObject!B object,int lifetime,ObjectState!B state){
+void disappear(B)(ref MovingObject!B object,int lifetime,ObjectState!B state,int desecrator=-1){
 	if(object.creatureStats.effects.disappearing) return;
 	object.creatureStats.effects.disappearing=true;
-	state.addEffect(Disappearance(object.id,lifetime));
+	state.addEffect(Disappearance(object.id,lifetime,0,desecrator));
+}
+
+// side of a running desecration ritual that targets this wizard, -1 if there is none
+int desecratingSide(B)(int wizard,ObjectState!B state){
+	foreach(ref ritual;state.obj.opaqueObjects.effects.rituals.data)
+		if(ritual.type==RitualType.desecrate&&!ritual.stopped&&ritual.targetWizard==wizard)
+			return ritual.side;
+	return -1;
 }
 
 int makeManafount(B)(Vector3f position,int flags,ObjectState!B state){
@@ -15549,20 +15559,22 @@ bool destroyAltar(B)(ref StaticObject!B shrine,ObjectState!B state){
 	return state.buildingById!(destroy,()=>false)(shrine.buildingId,&shrine,state);
 }
 
-void destroyAltars(B)(int side,ObjectState!B state){
-	static void destroy(T)(ref T objects,int side,ObjectState!B state){
+bool destroyAltars(B)(int side,ObjectState!B state){
+	static void destroy(T)(ref T objects,int side,ObjectState!B state,bool* destroyed){
 		static if(is(T==StaticObjects!(B,renderMode),RenderMode renderMode)){
 			if(objects.sacObject.isAltar){
 				foreach(j;0..objects.length){
 					if(state.buildingById!((ref bldg,side)=>bldg.side!=side,()=>true)(objects.buildingIds[j],side))
 						continue;
 					auto shrine=objects[j];
-					destroyAltar(shrine,state);
+					if(destroyAltar(shrine,state)) *destroyed=true;
 				}
 			}
 		}
 	}
-	state.eachByType!(destroy,EachByTypeFlags.none)(side,state);
+	bool destroyed=false;
+	state.eachByType!(destroy,EachByTypeFlags.none)(side,state,&destroyed);
+	return destroyed;
 }
 
 void lose(B)(int side,ObjectState!B state){
@@ -16537,7 +16549,13 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 							if(object.isWizard){
 								bool noAltar=!hasAltar(object.side,state);
 								if(object.creatureStats.effects.numDesecrations||noAltar){
-									object.disappear(object.creatureStats.effects.numDesecrations?4*updateFPS:updateFPS,state);
+									// original: at the end of the death animation the respawn is denied (FSM RESP dned) if the altar is
+									// being desecrated or there is no altar; the wizard fades out for 60 ticks and only then the altar is
+									// desecrated and the wizard is removed (WizardRespawnDenied, 0x4824a0), see updateDisappearance
+									auto desecrator=object.creatureStats.effects.numDesecrations?desecratingSide(object.id,state):-1;
+									// original: the desecration message is shown right when the respawn is denied
+									if(desecrator!=-1) state.desecrationMessage(object.side,desecrator);
+									object.disappear(updateFPS,state,desecrator);
 								}else{
 									object.creatureState.mode=CreatureMode.deadToGhost;
 									object.setCreatureState(state);
@@ -18529,9 +18547,10 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 		++frame;
 		if(!state.isValidTarget(targetWizard,TargetType.creature)) targetWizard=0;
 		bool targetDead=!targetWizard||state.movingObjectById!(isDead,()=>true)(targetWizard);
+		// original: the wizard is drained only while it is alive (0x448190)
+		bool targetAlive=targetWizard&&state.movingObjectById!(isAlive,()=>false)(targetWizard);
 		if(type==RitualType.desecrate&&targetWizard&&targetDead){
-			if(state.staticObjectById!(destroyAltar,()=>false)(shrine,state))
-				state.desecrate(state.staticObjectById!(.side,()=>-1)(shrine,state),side);
+			// the altar is desecrated when the dead wizard has faded out (updateDisappearance), not here
 			if(isNaN(desecrateBolts[0].displacement[0].x)||frame%6==0){
 				if(!isNaN(vortex.position.x))
 					foreach(ref bolt;desecrateBolts) bolt.changeShape(state);
@@ -18630,8 +18649,20 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 				enum changeShapeDelay=9;
 				if(progress>=walkTime+boltDelay+tortureStart&&progress<walkTime+boltDelay+tortureEnd){
 					enum tortureFrames=tortureEnd-tortureStart;
+					// original (0x448190): while the target wizard is not alive, the drain counter is reset to 60 ticks on every
+					// tick, so the ritual stays in the drain until the wizard is gone; the drain then ends 60 ticks later and,
+					// as the wizard is gone, the ritual finishes (stage 97 -> 240: the victim is gibbed)
+					if(type==RitualType.desecrate&&progress>walkTime+boltDelay+tortureStart){
+						if(targetWizard){
+							drainHeld=!targetAlive;
+							if(drainHeld) advance=false;
+						}else if(drainHeld){
+							drainHeld=false;
+							ritual.roundFrame=max(ritual.roundFrame,walkTime+boltDelay+tortureEnd-updateFPS);
+						}
+					}
 					auto maxHealth=creature?state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature):0.0f;
-					giveXPToSide(side,maxHealth/tortureFrames,state);
+					if(advance) giveXPToSide(side,maxHealth/tortureFrames,state);
 					// the victim bleeds while it is tortured (original: 0x448190)
 					if(creature) state.movingObjectById!((ref obj,state){ obj.bleed(1,2.0f,Vector3f(0.0f,0.0f,0.0f),state); },(){})(creature,state);
 					if(progress==walkTime+boltDelay+tortureStart||frame%changeShapeDelay==0){
@@ -18647,7 +18678,7 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 							drainMana(wizard,(40.0f*(1+numSouls))/tortureFrames,state);
 							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/tortureFrames,state); // TODO: correct?
 						}
-						state.movingObjectById!(drain,(){})(targetWizard,caster,side,numSouls,state);
+						if(targetAlive) state.movingObjectById!(drain,(){})(targetWizard,caster,side,numSouls,state);
 					}
 				}else if(progress==walkTime+boltDelay+tortureEnd){
 					altarBolts=(LightningBolt[2]).init;
@@ -18671,7 +18702,9 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 								return ritual.stopRitual(state);
 							break;
 						case RitualType.desecrate:
-							if(targetDead){
+							// original: the round only finishes the ritual once the wizard is gone; while it is dying or
+							// fading out another round starts (stage 97 -> 50)
+							if(!targetWizard){
 								if(creature) state.movingObjectById!((ref obj,caster,state){ obj.gib(state,caster); },(){})(creature,caster,state);
 								state.staticObjectById!(destroyAltar,()=>false)(shrine,state);
 								return ritual.stopRitual(state,true);
@@ -28760,9 +28793,19 @@ bool updateDisappearance(B)(ref Disappearance disappearance,ObjectState!B state)
 		if(!state.isValidTarget(id,TargetType.creature)) return false;
 		updateRenderMode(id,state);
 		++frame;
-		state.setAlpha(id,(float(lifetime-frame)/lifetime),1.0f);
+		auto isWizard=state.movingObjectById!((ref object)=>object.isWizard,()=>false)(id);
+		auto progress=float(frame)/lifetime;
+		// original: a wizard's transparency x goes from 0 to 1, alpha = 1-x² (0x45a4ff)
+		state.setAlpha(id,isWizard?1.0f-progress^^2:1.0f-progress,1.0f);
 		if(frame>=lifetime){
-			state.movingObjectById!((ref object,state){ if(object.isWizard) lose(object.side,state); },(){})(id,state);
+			state.movingObjectById!((ref object,desecrator,state){
+				if(!object.isWizard) return;
+				// original: the altar is desecrated only now, when the wizard has faded out after its death animation
+				// (WizardRespawnDenied -> 0x4824a0), even if the ritual was interrupted in the meantime
+				if(destroyAltars(object.side,state)&&desecrator!=-1)
+					state.desecrate(object.side,desecrator,false); // message already shown at the end of the death animation
+				lose(object.side,state);
+			},(){})(id,desecrator,state);
 			state.removeLater(id);
 			return false;
 		}
@@ -32831,10 +32874,15 @@ final class ObjectState(B){ // (update logic)
 			sendChatMessage(move(message),this);
 		}
 	}
-	void desecrate(int side,int attackerSide){
+	void desecrate(int side,int attackerSide,bool message=true){
 		if(!(0<=side&&side<sid.sides.length))
 		   return;
 		sid.desecrate(side);
+		if(message) desecrationMessage(side,attackerSide);
+	}
+	void desecrationMessage(int side,int attackerSide){ // original: text "dese" (WizardRequestRespawn, 0x4824f0)
+		if(!(0<=side&&side<sid.sides.length))
+		   return;
 		if(systemMessagesEnabled){
 			auto sideName=getSideName(side,this);
 			auto attackerName=getSideName(attackerSide,this);
