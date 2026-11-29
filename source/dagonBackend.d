@@ -1124,7 +1124,7 @@ final class SacScene: Scene{
 				put(sformat(buffer[],"%1.2f",botDamageFactor));
 			}
 			if(shuffleAltars) line("Shuffle altars");
-			if(shuffleSides) line(label("clpr","Random altar"));
+			if(shuffleSides) line("Shuffle sides");
 			if(shuffleSlots) line("Shuffle slots");
 			if(!mapCreatures) line(label("rcon","No map creatures"));
 			if(!mapSouls) line(label("sbon","No map souls"));
@@ -1165,9 +1165,8 @@ final class SacScene: Scene{
 	void setGameSettingsSliderValue(int slider,int value){
 		with(gameSettings) switch(slider){
 			case 0: souls=value; break;
-			// (the other level bound is snapped to this one if it would be on the wrong side)
-			case 1: minLevel=value; if(maxLevel==-1) maxLevel=options.maxLevel; if(maxLevel<value) maxLevel=value; break;
-			case 2: maxLevel=value; if(minLevel==-1) minLevel=options.minLevel; if(minLevel>value) minLevel=value; break;
+			case 1: minLevel=value; if(maxLevel==-1||maxLevel<value) maxLevel=max(value,options.maxLevel); break;
+			case 2: maxLevel=value; if(minLevel==-1||minLevel>value) minLevel=min(value,options.minLevel); break;
 			case 4: xpRate=value/32.0f; break;
 			case 6: botDamageFactor=value/64.0f; break;
 			default: break;
@@ -1240,8 +1239,7 @@ final class SacScene: Scene{
 				case "rcon": element.checked=!mapCreatures; break;
 				case "sbon": element.checked=!mapSouls; break;
 				case "sbvr": element.checked=revealBlueSouls; break;
-				case "clpr": element.checked=shuffleSides; break;
-				case "+sbo","csbo","tsuc": element.enabled=false; break;
+				case "clpr","+sbo","csbo","tsuc": element.enabled=false; break; // (random altar: shuffling in the lobby comes later)
 				default: break;
 			}
 		});
@@ -1307,7 +1305,6 @@ final class SacScene: Scene{
 						setElementText(other,sformat(buffer[],"%d",gameModeParam));
 					}
 					break;
-				case "clpr": shuffleSides=element.checked; break;
 				case "siva": alliedVision=element.checked; break;
 				case "rpsa": collectAlliedSouls=element.checked; break;
 				case "riff": friendlyFire=element.checked; break;
@@ -3737,6 +3734,7 @@ class SacApplication: SceneApplication{
 		scene.update(dt);
 	}
 	override void onRender(){
+		DagonBackend.renderFrame++;
 		frameprof.beginRenderFrame();
 		scope(exit) frameprof.markRender("scene");
 		scene.render();
@@ -3881,6 +3879,7 @@ static:
 	alias ParticleInstanceBuffer=.ParticleInstanceBuffer;
 	alias ParticleTable=.ParticleTable;
 	alias ParticleInstanceFlags=.ParticleInstanceFlags;
+	alias WidgetInstanceBuffer=.WidgetInstanceBuffer;
 	alias BoneMesh=SacrificeBoneMesh;
 	alias TerrainMesh=.TerrainMesh;
 	alias MinimapMesh=.Mesh2D;
@@ -4038,6 +4037,30 @@ static:
 	void computeParticleBounces(ParticleInstanceBuffer buffer,int count,int now,float gravity,ParticleTable map,
 	                            int mapColumns,int mapRows,int mapN,int mapM,ParticleTable slots,ParticleTable runs,ParticleTable terrain){
 		scene.particleBounceProgram.run(buffer,count,now,updateFPS,gravity,map,mapColumns,mapRows,mapN,mapM,slots,runs,terrain);
+	}
+	// instanced widgets (renderer.d, WidgetRenderer)
+	ulong renderFrame=0; // counts rendered frames (SacScene.onRender)
+	WidgetInstanceBuffer makeWidgetInstanceBuffer(float[] instances){ return New!WidgetInstanceBuffer(scene.assetManager,instances); }
+	// positions of the widgets on the current terrain (after the terrain displacement of the frame is rendered)
+	void placeWidgets(WidgetInstanceBuffer buffer,ParticleTable map,int mapColumns,int mapRows,int mapN,int mapM,ParticleTable chunks,int numChunks){
+		scene.widgetPlacementProgram.run(buffer,map,mapColumns,mapRows,mapN,mapM,scene.terrainMaterialBackend.displacementTexture,chunks,numChunks);
+	}
+	// draw the widgets of buffer with a mesh and its material (in the shadow pass: its shadow material)
+	void drawWidgets(Material material,WidgetInstanceBuffer buffer,Mesh mesh,RenderContext rc){
+		if(!rc.shadowMode&&material.backend !is scene.defaultMaterialBackend) return; // (widgets only have opaque parts)
+		GenericMaterialBackend backend;
+		if(rc.shadowMode) backend=scene.widgetShadowBackend;
+		else{
+			backend=scene.widgetMaterialBackend;
+			foreach(mod;activeMods) if(auto modBackend=mod.widgetBackend()){ backend=modBackend; break; }
+		}
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=backend;
+		material.bind(rc);
+		if(!rc.shadowMode) (cast(GeometryPassBackend)backend).setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
+		buffer.draw(mesh);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
 	}
 	// draw count instances with the material of their particle type (blending, texture, color, energy)
 	void drawParticleInstances(Material material,ParticleInstanceBuffer buffer,int count,int now,int renderSide,float gravity,

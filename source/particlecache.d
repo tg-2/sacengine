@@ -15,6 +15,37 @@ import dlib.math;
 import util;
 import state, sacobject, sacmap;
 
+// Map heights and the current edges on the GPU (ParticleBounceProgram, WidgetPlacementProgram):
+// entry j*columns+i: height, edge (1 or 0) of vertex (i,j). Uploaded when the map or its edges change.
+struct TerrainMapTable(B){
+	B.ParticleTable table;
+	SacMap!B map;
+	int columns,rows;
+	Array!float values;
+	void update(SacMap!B newMap){
+		if(!table) table=B.makeParticleTable();
+		auto heights=newMap.heights, edges=newMap.edges;
+		bool changed=newMap !is map||rows!=heights.length||columns!=(heights.length?heights[0].length:0);
+		if(!changed){
+			outer: foreach(j;0..rows) foreach(i;0..columns){
+				auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
+				if(values[4*(j*columns+i)+1]!=(edge?1.0f:0.0f)){ changed=true; break outer; }
+			}
+		}
+		if(!changed) return;
+		map=newMap;
+		rows=cast(int)heights.length;
+		columns=rows?cast(int)heights[0].length:0;
+		values.length=0;
+		foreach(j;0..rows) foreach(i;0..columns){
+			auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
+			values~=heights[j][i]; values~=edge?1.0f:0.0f; values~=0.0f; values~=0.0f;
+		}
+		if(!values.length) foreach(k;0..4) values~=0.0f;
+		table.set(values.data);
+	}
+}
+
 struct ParticleCache(B){
 	// a run of the state (EmissionRun) with the births that are generated
 	static struct Run{
@@ -75,10 +106,9 @@ struct ParticleCache(B){
 	Array!float terrainValues; // entry: displacement, edge, 0, 0
 	size_t terrainDirtyLo=size_t.max,terrainDirtyHi=0;
 	size_t terrainDead=0; // entries of terrainValues that are not used any more
-	B.ParticleTable terrainTable,slotsTable,runsTable,mapTable;
-	Array!float slotValues,runValues,mapValues;
-	SacMap!B map; // of mapTable
-	int mapColumns,mapRows;
+	B.ParticleTable terrainTable,slotsTable,runsTable;
+	Array!float slotValues,runValues;
+	TerrainMapTable!B mapTable;
 	bool bounces=false; // some particles bump off the ground
 
 	// scratch
@@ -124,7 +154,7 @@ struct ParticleCache(B){
 		auto group=&groups[g];
 		auto count=cast(int)group.instances.length;
 		bool bounced=bounces&&bumpsOffGround(g);
-		if(bounced) B.computeParticleBounces(group.buffer,count,now,group.gravity,mapTable,mapColumns,mapRows,map.n,map.m,slotsTable,runsTable,terrainTable);
+		if(bounced) B.computeParticleBounces(group.buffer,count,now,group.gravity,mapTable.table,mapTable.columns,mapTable.rows,mapTable.map.n,mapTable.map.m,slotsTable,runsTable,terrainTable);
 		B.drawParticleInstances(material,group.buffer,count,now,renderSide,group.gravity,group.framesPerMesh,group.numMeshes,
 		                        group.quad,group.curves,group.atlas,basesTable,bounced,rc);
 	}
@@ -459,7 +489,6 @@ private:
 			terrainTable=B.makeParticleTable();
 			slotsTable=B.makeParticleTable();
 			runsTable=B.makeParticleTable();
-			mapTable=B.makeParticleTable();
 		}
 		foreach(ref slot;terrainSlots.data) assert(slot.runs.length<1024);
 		compactTerrain();
@@ -481,29 +510,7 @@ private:
 		if(!runValues.length) foreach(k;0..4) runValues~=0.0f;
 		slotsTable.set(slotValues.data);
 		runsTable.set(runValues.data);
-		updateMap(state);
-	}
-	// map heights and the current edges (as eachEmitterParticle uses them outside of recorded rectangles)
-	void updateMap(ObjectState!B state){
-		auto heights=state.map.heights, edges=state.map.edges;
-		bool changed=state.map !is map||mapRows!=heights.length||mapColumns!=(heights.length?heights[0].length:0);
-		if(!changed){
-			outer: foreach(j;0..mapRows) foreach(i;0..mapColumns){
-				auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
-				if(mapValues[4*(j*mapColumns+i)+1]!=(edge?1.0f:0.0f)){ changed=true; break outer; }
-			}
-		}
-		if(!changed) return;
-		map=state.map;
-		mapRows=cast(int)heights.length;
-		mapColumns=mapRows?cast(int)heights[0].length:0;
-		mapValues.length=0;
-		foreach(j;0..mapRows) foreach(i;0..mapColumns){
-			auto edge=j<edges.length&&i<edges[j].length&&edges[j][i];
-			mapValues~=heights[j][i]; mapValues~=edge?1.0f:0.0f; mapValues~=0.0f; mapValues~=0.0f;
-		}
-		if(!mapValues.length) foreach(k;0..4) mapValues~=0.0f;
-		mapTable.set(mapValues.data);
+		mapTable.update(state.map); // map heights and current edges, as eachEmitterParticle uses them outside of recorded rectangles
 	}
 
 	int acquireBase(int id){
