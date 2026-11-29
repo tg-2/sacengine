@@ -1662,6 +1662,8 @@ struct Renderer(B){
 					}
 				}
 			}else static if(is(T==Souls!B)){
+				// widgets, where they used to be in the iteration (after static objects, before souls)
+				if(enableWidgets) self.widgetRenderer.draw!mode(state,rc);
 				static if(mode==RenderMode.transparent){
 					if(rc.shadowMode) return;
 					void renderSouls(bool filterGreen,T)(T sacSoul){
@@ -6391,13 +6393,11 @@ struct Renderer(B){
 
 	void renderShadowCastingEntities3D(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderMap(options,state,info,rc);
-		if(options.enableWidgets) widgetRenderer.draw(state,rc);
 		renderNTTs!(RenderMode.opaque)(options,state,info,rc);
 	}
 
 	void renderOpaqueEntities3D(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderMap(options,state,info,rc);
-		if(options.enableWidgets) widgetRenderer.draw(state,rc);
 		renderNTTs!(RenderMode.opaque)(options,state,info,rc);
 		if(showHitboxes) renderHitboxes(state,info,rc);
 	}

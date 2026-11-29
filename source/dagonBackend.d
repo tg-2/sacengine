@@ -4050,17 +4050,18 @@ static:
 	}
 	// draw the widgets of buffer with a mesh and its material (in the shadow pass: its shadow material)
 	void drawWidgets(Material material,WidgetInstanceBuffer buffer,Mesh mesh,RenderContext rc){
-		if(!rc.shadowMode&&material.backend !is scene.defaultMaterialBackend) return; // (widgets only have opaque parts)
 		GenericMaterialBackend backend;
 		if(rc.shadowMode) backend=scene.widgetShadowBackend;
-		else{
+		else if(material.backend is scene.defaultMaterialBackend){
 			backend=scene.widgetMaterialBackend;
 			foreach(mod;activeMods) if(auto modBackend=mod.widgetBackend()){ backend=modBackend; break; }
-		}
+		}else if(material.backend is scene.shadelessMaterialBackend) backend=scene.widgetShadelessBackend; // transparent, additive
+		else return;
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
-		if(!rc.shadowMode) (cast(GeometryPassBackend)backend).setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
+		if(auto geometry=cast(GeometryPassBackend)backend) geometry.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
+		else if(auto shadeless=cast(ShadelessBackend)backend) shadeless.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		buffer.draw(mesh);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
