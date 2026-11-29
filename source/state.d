@@ -1139,9 +1139,8 @@ float health(B)(ref MovingObject!B object,ObjectState!B state){
 void health(B)(ref MovingObject!B object,float value){
 	object.creatureStats.health=value;
 }
-enum ghostSpeedFactor=1.75f;
 float speedOnGround(B)(ref MovingObject!B object,ObjectState!B state){
-	return (object.isGhost?ghostSpeedFactor:1.0f)*object.creatureStats.movementSpeed(false)*object.scale;
+	return object.creatureStats.movementSpeed(false)*object.scale; // (wizard ghosts: targetStats)
 }
 float speedInAir(B)(ref MovingObject!B object,ObjectState!B state){
 	return object.creatureStats.movementSpeed(true)*object.scale;
@@ -1209,7 +1208,7 @@ bool isAggressive(B)(ref MovingObject!B obj,ObjectState!B state){
 	return true;
 }
 float sightRange(B)(ref MovingObject!B obj,ObjectState!B state){
-	return obj.sacObject.sightRange;
+	return obj.currentStatValue(InterpolatedStat.sightRange); // (oil: targetStats)
 }
 float guardRange(B)(ref MovingObject!B obj,ObjectState!B state){
 	return obj.sacObject.guardRange;
@@ -2809,6 +2808,7 @@ alias particleFunctions=AliasSeq!(
 	pyromaniacRocketParticles,
 	splatParticles,
 	bombardExplosionParticles,
+	bombardFireParticles,
 	flurryImplosionParticles,
 	flurryShardParticles,
 	silverbackParticles,
@@ -5749,7 +5749,6 @@ struct Poison{
 	int accuracyDebuff=0;
 	int frame=0;
 	int particleEmitter=0;
-	enum manaBlockDelay=2*updateFPS;
 }
 
 struct ScarabProjectile(B){
@@ -5954,6 +5953,13 @@ struct BombardProjectile(B){
 	int intendedTarget;
 	Vector3f position;
 	Vector3f velocity;
+	SacSpell!B rangedAttack;
+	int frame=0;
+}
+struct BombardFire(B){ // original: fire left by the bombard shell (FireClawpultStart, callback 0x419000)
+	int attacker;
+	int side;
+	Vector3f position;
 	SacSpell!B rangedAttack;
 	int frame=0;
 }
@@ -7880,6 +7886,14 @@ struct Effects(B){
 	void removeBombardProjectile(int i){
 		if(i+1<bombardProjectiles.length) swap(bombardProjectiles[i],bombardProjectiles[$-1]);
 		bombardProjectiles.length=bombardProjectiles.length-1; // TODO: reuse memory?
+	}
+	Array!(BombardFire!B) bombardFires;
+	void addEffect(BombardFire!B bombardFire){
+		bombardFires~=bombardFire;
+	}
+	void removeBombardFire(int i){
+		if(i+1<bombardFires.length) swap(bombardFires[i],bombardFires[$-1]);
+		bombardFires.length=bombardFires.length-1; // TODO: reuse memory?
 	}
 	Array!(FlurryProjectile!B) flurryProjectiles;
 	void addEffect(FlurryProjectile!B flurryProjectile){
@@ -10282,14 +10296,13 @@ void drainMana(B)(ref MovingObject!B object,float amount,ObjectState!B state){
 }
 
 void giveMana(B)(ref MovingObject!B object,float amount,ObjectState!B state){
-	if(object.creatureStats.effects.manaBlocked) return;
-	// original: every mana gain (but not mana loss) is multiplied by stat 20
-	if(amount>0.0f) amount*=object.sacObject.manaGainFactor;
+	// original: every mana gain (but not mana loss) is multiplied by the current stat 20 (poison: target 0)
+	if(amount>0.0f) amount*=object.currentStatValue(InterpolatedStat.manaGainFactor);
 	object.creatureStats.mana=min(object.creatureStats.mana+amount,object.creatureStats.maxMana);
 }
 
 void healFromDrain(B)(ref MovingObject!B attacker,float actualDamage,ObjectState!B state){
-	if(actualDamage) attacker.heal(actualDamage*attacker.creatureStats.drain,state);
+	if(actualDamage) attacker.heal(actualDamage*attacker.creatureStats.currentDrain,state);
 }
 void healFromDrain(B)(int attacker,float actualDamage,ObjectState!B state){
 	if(state.isValidTarget(attacker,TargetType.creature))
@@ -10340,7 +10353,9 @@ enum DamageMod{
 float attackDamageFactor(B)(ref MovingObject!B attacker,bool targetIsCreature,DamageMod damageMod,ObjectState!B state){
 	float result=1.0f;
 	if(attacker.isGuardian) result*=1.5f;
-	if(damageMod&DamageMod.melee&&attacker.creatureStats.effects.lightningCharged) result*=1.5f;
+	// original: LightningChargeDoDamI (0x41f2b0) multiplies damage of type & 7 == 0: melee, and the accumulated
+	// (continuous) damage, which is always paid out with type 0
+	if(damageMod&(DamageMod.melee|DamageMod.continuous)&&attacker.creatureStats.effects.lightningCharged) result*=1.5f;
 	if(attacker.hasBerserk){
 		// original: FireTrollDoDamageInterrupt (0x41efa0) scales all damage dealt by the creature or its objects,
 		// including ranged attacks and the phoenix aura (registered by 0x41ee80 from FireTrollAbility and RedDragonAbility)
@@ -10356,32 +10371,11 @@ bool hasBerserk(B)(ref MovingObject!B object){
 	return false;
 }
 
-// original: 0x41ee80 (firefist, phoenix) adds the missing hit points to the target melee accuracy stat,
-// 0x41ef30 (taurock) adds them to the target melee evasion stat. current stats approach their targets
-// by 10 units per tick (0x45a670), so the bonus lags behind sudden changes in health.
-enum missingHealthBonusRate=10.0f*60.0f/updateFPS;
-void updateMissingHealthBonus(B)(ref MovingObject!B object){
-	with(object.creatureStats){
-		auto target=max(0.0f,maxHealth-health);
-		auto bonus=effects.missingHealthBonus;
-		if(bonus<target) bonus=min(target,bonus+missingHealthBonusRate);
-		else bonus=max(target,bonus-missingHealthBonusRate);
-		effects.missingHealthBonus=bonus;
-	}
-}
-float meleeAccuracyBonus(B)(ref MovingObject!B object){
-	return object.hasBerserk?object.creatureStats.effects.missingHealthBonus:0.0f;
-}
-float meleeEvasionBonus(B)(ref MovingObject!B object){
-	if(auto passive=object.sacObject.passiveOnDamage)
-		if(passive.tag==SpellTag.taurockPassive)
-			return object.creatureStats.effects.missingHealthBonus;
-	return 0.0f;
-}
 
 float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,Vector3f attackDirection,DamageMod damageMod,ObjectState!B state,bool checkIdle=true)if(is(T==MovingObject!B)||is(T==Building!B)){
 	auto actualDamage=dealDamage(object,damage,attacker,attackingSide,damageMod,state);
-	static if(is(T==MovingObject!B)) if(actualDamage>0.0f) object.damageAnimation(attackDirection,state,checkIdle);
+	// original: the accumulated-damage path (continuous damage) sends no hit events (FSM 6/7)
+	static if(is(T==MovingObject!B)) if(actualDamage>0.0f&&!(damageMod&DamageMod.continuous)) object.damageAnimation(attackDirection,state,checkIdle);
 	static if(is(T==MovingObject!B)) if(actualDamage>0.0f&&!(damageMod&DamageMod.continuous)) object.bleedFromDamage(actualDamage,attackDirection,state);
 	return actualDamage;
 }
@@ -10413,7 +10407,7 @@ bool canDamage(B)(ref MovingObject!B object,ObjectState!B state){
 
 float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B attacker,Vector3f attackDirection,DamageMod damageMod,ObjectState!B state,bool checkIdle=true){
 	auto actualDamage=dealDamage(object,damage,attacker,damageMod,state,checkIdle);
-	if(actualDamage>0.0f) object.damageAnimation(attackDirection,state,checkIdle);
+	if(actualDamage>0.0f&&!(damageMod&DamageMod.continuous)) object.damageAnimation(attackDirection,state,checkIdle);
 	if(actualDamage>0.0f&&!(damageMod&DamageMod.continuous)) object.bleedFromDamage(actualDamage,attackDirection,state);
 	return actualDamage;
 
@@ -10440,21 +10434,22 @@ float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B at
 }
 float dealDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
 	auto damageMultiplier=1.0f;
-	auto resistanceBonus=0.2f*object.creatureStats.effects.numSlimes+1e-3f*object.creatureStats.effects.poisonResistance;
-	if(damageMod&DamageMod.melee) damageMultiplier*=0.4f*max(0.0f,object.creatureStats.meleeResistance+resistanceBonus);
+	// original (0x459890): damage × current resistance of its class (melee: also ×0.4)
+	if(damageMod&DamageMod.melee) damageMultiplier*=0.4f*object.creatureStats.currentMeleeResistance;
 	else if(damageMod&DamageMod.ranged){
-		if(damageMod&DamageMod.splash) damageMultiplier*=max(0.0f,object.creatureStats.splashRangedResistance+resistanceBonus);
-		else damageMultiplier*=max(0.0f,object.creatureStats.directRangedResistance+resistanceBonus);
+		if(damageMod&DamageMod.splash) damageMultiplier*=object.creatureStats.currentSplashRangedResistance;
+		else damageMultiplier*=object.creatureStats.currentDirectRangedResistance;
 	}else if(damageMod&DamageMod.spell){
-		if(damageMod&DamageMod.splash) damageMultiplier*=max(0.0f,object.creatureStats.splashSpellResistance+resistanceBonus);
-		else damageMultiplier*=max(0.0f,object.creatureStats.directSpellResistance+resistanceBonus);
+		if(damageMod&DamageMod.splash) damageMultiplier*=object.creatureStats.currentSplashSpellResistance;
+		else damageMultiplier*=object.creatureStats.currentDirectSpellResistance;
 	}
 	if(!(damageMod&DamageMod.fall)){
 		if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; }
 		if(!state.friendlyFire&&state.getStance(attackingSide,object.side)==Stance.ally) return 0.0f;
-		if(!(damageMod&DamageMod.peirceShield)){
-			if(object.creatureStats.effects.lifeShield) damageMultiplier*=0.5f;
-			if(object.creatureState.mode==CreatureMode.rockForm) damageMultiplier*=0.05f;
+		// (Life Shield and Rock Form: resistances, see targetStats)
+		// original: these are "damage received" interrupts (0x447880, 0x446990, 0x41f6e0, 0x433080),
+		// which the accumulated-damage path (continuous damage) never fires
+		if(!(damageMod&(DamageMod.peirceShield|DamageMod.continuous))){
 			if(object.creatureStats.effects.petrified) damageMultiplier*=0.2f;
 			if(object.creatureStats.effects.skinOfStone) damageMultiplier*=0.25f;
 			if(object.creatureStats.effects.airShield) damageMultiplier*=0.5f;
@@ -10504,17 +10499,9 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 	if(!(damageMod&DamageMod.fall)||object.isSacDoctor){ // TODO: do sac doctors take fall damage at all?
 		if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; }
 		actualDamage=damage*state.sideDamageMultiplier(attackingSide,object.side,damageMod);
-		if(object.creatureStats.effects.isGuardian){
-			if(damageMod&DamageMod.spell) actualDamage*=0.5f;
-			else if(damageMod&DamageMod.ranged) actualDamage*=0.25f;
-		}
+		// (guardian: resistances, see targetStats)
 		if(auto passive=object.sacObject.passiveOnDamage){
 			switch(passive.tag){
-				case SpellTag.taurockPassive:
-					auto relativeHP=object.creatureStats.health/object.creatureStats.maxHealth;
-					auto damageFactor=0.25f+0.75f*relativeHP;
-					actualDamage*=damageFactor;
-					break;
 				case SpellTag.lightningCharge:
 					if(damageMod&DamageMod.lightning){
 						auto factor=state.getStance(attackingSide,object.side)==Stance.ally?4.0f:2.0f;
@@ -10558,7 +10545,7 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 
 float dealDamage(B)(ref MovingObject!B object,float amount,float radius,int attacker,int attackerSide,Vector3f attackDirection,float distance,DamageMod damageMod,ObjectState!B state){
 	auto damage=amount*(radius>0.0f?max(0.0f,1.0f-distance/radius):1.0f);
-	object.damageAnimation(attackDirection,state);
+	if(!(damageMod&DamageMod.continuous)) object.damageAnimation(attackDirection,state);
 	return object.dealDamage(damage,attacker,attackerSide,attackDirection,damageMod|DamageMod.splash,state);
 }
 
@@ -10742,8 +10729,8 @@ float dealMeleeDamage(B)(ref MovingObject!B object,ref MovingObject!B attacker,D
 	auto objectFacing=rotate(object.rotation,Vector3f(0.0f,1.0f,0.0f));
 	auto facing=1.5f+0.5f*(attackerFacing.x*objectFacing.x+attackerFacing.y*objectFacing.y+attackerFacing.z*objectFacing.z);
 	auto damage=facing*pendingDamage;
-	auto accuracy=(attacker.creatureStats.meleeAccuracy+attacker.meleeAccuracyBonus)*(attacker.creatureStats.effects.lightningCharged?1.5f:1.0f)*0.2f^^attacker.creatureStats.effects.numSlimes;
-	auto total=accuracy+(object.creatureStats.meleeEvasion+object.meleeEvasionBonus)*0.2f^^object.creatureStats.effects.numSlimes/facing;
+	auto accuracy=attacker.creatureStats.currentMeleeAccuracy;
+	auto total=accuracy+object.creatureStats.currentMeleeEvasion/facing;
 	if(!(total>0.0f)) return 0.0f;
 	auto hitProbability=accuracy/total;
 	auto roll=state.uniform(0.0f,1.0f);
@@ -10913,6 +10900,8 @@ float dealSplashRangedDamageAt(alias callback=(id)=>true,B,T...)(int directTarge
 float dealDesecrationDamage(B)(ref MovingObject!B object,float damage,int caster,int attackingSide,ObjectState!B state){
 	if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; } // TODO: does it actually unfreeze?
 	bool killed=false;
+	// original: the altar drain adds accumulated damage of type 1 (0x448217), i.e. with direct spell resistance
+	damage*=object.creatureStats.currentDirectSpellResistance;
 	auto actualDamage=dealRawDamage(object,damage,attackingSide,DamageMod.desecration|DamageMod.continuous,killed,state); // original: accumulated damage (0x448217)
 	if(killed&&caster) state.movingObjectById!((ref attacker,side,state){
 		if(state.getStance(attacker.side,side)==Stance.enemy)
@@ -12286,7 +12275,7 @@ bool speedUp(B)(ref MovingObject!B object,SacSpell!B spell,float duration,Object
 }
 bool speedUp(B)(ref MovingObject!B object,SacSpell!B spell,ObjectState!B state){
 	// original (SpeedupStart): wizard 10·duration ticks, creature 60000/maxHP·duration ticks.
-	// the speed itself ramps up and down separately (updateSpeedUpBonus).
+	// the speed itself ramps up and down separately (updateStatOffsets).
 	auto duration=object.isWizard?spell.duration*(10.0f/60.0f):spell.duration*1000.0f/object.creatureStats.maxHealth;
 	return speedUp(object,spell,duration,state);
 }
@@ -13468,9 +13457,9 @@ bool necrylShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 }
 
 bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,bool infectuous,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff,ObjectState!B state){
+	obj.creatureStats.effects.numPoisons+=1;
 	obj.creatureStats.effects.poisonDamage+=cast(int)poisonDamage;
 	obj.creatureStats.effects.poisonResistance+=resistanceDebuff;
-	obj.creatureStats.effects.poisonRegeneration*=regenerationFactor;
 	obj.creatureStats.effects.poisonAccuracy+=accuracyDebuff;
 	state.addEffect(Poison(obj.id,poisonDamage,lifetime,infectuous,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff));
 	return true;
@@ -14629,7 +14618,7 @@ bool shootOnTick(bool ability=false,B)(ref MovingObject!B object,OrderTarget tar
 		if(!ability) if(object.shootAbilityBug(state)) return true;
 		auto drainedMana=rangedAttack.manaCost/object.numShootTicks;
 		if(object.creatureStats.mana>=drainedMana){
-			auto accuracy=object.creatureStats.rangedAccuracy+object.creatureStats.effects.poisonAccuracy;
+			auto accuracy=object.creatureStats.currentRangedAccuracy;
 			switch(rangedAttack.tag){
 				case SpellTag.brainiacShoot:
 					brainiacShoot(object.id,object.side,target.id,accuracy,object.shotPosition,shotTarget,rangedAttack,state);
@@ -16412,7 +16401,6 @@ void spawnPhoenixShieldParticles(B)(ref MovingObject!B object,int numParticles,O
 
 void runPhoenixPassive(B)(ref MovingObject!B object,SacSpell!B passive,ObjectState!B state){
 	if(!object.creatureState.mode.canShield) return;
-	object.updateMissingHealthBonus(); // original: 0x41ee80 only runs while the phoenix is alive
 	if(object.creatureStats.mana<passive.manaCost) return;
 	// original (RedDragonAbility 0x413bd0 → 0x427350): 200 hit points per second to every enemy whose hitbox is closer
 	// than 2.0 to the phoenix hitbox, as continuous damage of type 0x22 (splash spell resistance), scaled by the berserk factor
@@ -16463,9 +16451,6 @@ void runPassive(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case SpellTag.ghost:
 			runGhostPassive(object,state);
-			break;
-		case SpellTag.taurockPassive,SpellTag.firefistPassive:
-			object.updateMissingHealthBonus();
 			break;
 		default:
 			break;
@@ -16960,15 +16945,40 @@ void updateGhostHealth(B)(ref MovingObject!B object){
 	}
 }
 
+// original: damage types are resistance classes type & 7 (0x459890); type 0 is not reduced by resistances
+DamageMod damageModOfType(int type){
+	if(!type) return DamageMod.none;
+	switch(type&7){
+		case 0: return DamageMod.melee;
+		case 1: return DamageMod.spell;
+		case 2: return DamageMod.spell|DamageMod.splash;
+		case 3: return DamageMod.ranged;
+		case 4: return DamageMod.ranged|DamageMod.splash;
+		default: return DamageMod.none;
+	}
+}
+
+// original (creature tick 0x45a3da): a creature or wizard on the ground takes the damage of the terrain it stands on
+// (sacmap.d, TerrainDamage): with flag 0x10, accumulated damage of the given type and rate without an attacker
+// (vfunc +0x78 with source 0), with flag 0x20 the burning visual (0x45cb90, 10 ticks). In the data: Pyro lava.
+void updateTerrainDamage(B)(ref MovingObject!B object,ObjectState!B state){
+	if(object.creatureState.movement!=CreatureMovement.onGround) return;
+	auto properties=state.map.terrainDamageAt(object.position);
+	if(!(properties.flags&0x30)||!object.canDamage(state)) return;
+	if(properties.flags&0x10&&properties.rate)
+		object.dealDamage(float(properties.rate)/updateFPS,0,-1,damageModOfType(properties.type)|DamageMod.continuous,state);
+	if(properties.flags&0x20)
+		refreshAblaze(object.id,max(1,10*updateFPS/60),false,-1,DamageMod.none,state);
+}
+
 void updateCreatureStats(B)(ref MovingObject!B object, ObjectState!B state){
 	object.updateGhostHealth();
-	object.updateSpeedUpBonus(state);
+	object.updateTerrainDamage(state);
+	object.updateStatOffsets(state);
 	if(object.isRegenerating) with(object.creatureStats){
 		auto factor=maxMana==0.0f?1.0f:mana/maxMana;
-		object.heal(factor*max(0.0f,regeneration*effects.poisonRegeneration)/updateFPS,state);
+		object.heal(factor*object.creatureStats.currentRegeneration/updateFPS,state);
 	}
-	if(object.creatureState.mode==CreatureMode.playingDead)
-		object.heal(30.0f/updateFPS,state); // TODO: ok?
 	if(object.isGuardian)
 		object.heal(1000.0f/(60*updateFPS),state);
 	if(object.creatureState.mode.canRegenerateMana&&(object.creatureStats.mana<object.creatureStats.maxMana||object.isGhost))
@@ -18022,7 +18032,7 @@ bool updateSpeedUp(B)(ref SpeedUp!B speedUp,ObjectState!B state){
 		framesLeft-=1;
 		return state.movingObjectById!((ref obj,framesLeft,fmul,state){
 			// original (SpeedupRun): while active, target running speed ×fmul and target flying speed ×(1+0.5·(fmul-1)).
-			// the actual speed approaches the target gradually (updateSpeedUpBonus), also after the effect ends.
+			// the actual speed approaches the target gradually (updateStatOffsets), also after the effect ends.
 			if(obj.health==0.0f) framesLeft=0;
 			if(!framesLeft){
 				// like removing the SPED effect name in the original: a new speed up can be applied from now on
@@ -18044,18 +18054,144 @@ bool updateSpeedUp(B)(ref SpeedUp!B speedUp,ObjectState!B state){
 		},()=>false)(creature,framesLeft,fmul,state);
 	}
 }
-// original (0x45a670): the current stat approaches the target stat by 10 units per tick (CRE8 units, 0.01 m/s each)
-enum speedUpRampPerFrame=10.0f*0.01f*60.0f/updateFPS;
-void updateSpeedUpBonus(B)(ref MovingObject!B object,ObjectState!B state){
-	static float approach(float current,float target,float step){
-		return current<target?min(current+step,target):max(current-step,target);
+// original (0x45a670): the current stats approach their targets by 10 CRE8 units per tick (see InterpolatedStat)
+float baseStat(B)(ref MovingObject!B object,InterpolatedStat stat){
+	alias S=InterpolatedStat;
+	auto stats=&object.creatureStats;
+	final switch(stat){
+		case S.meleeAccuracy: return stats.meleeAccuracy;
+		case S.meleeEvasion: return stats.meleeEvasion;
+		case S.runningSpeed: return stats.runningSpeed;
+		case S.flyingSpeed: return stats.flyingSpeed;
+		case S.regeneration: return stats.regeneration;
+		case S.drain: return stats.drain;
+		case S.rangedAccuracy: return stats.rangedAccuracy;
+		case S.meleeResistance: return stats.meleeResistance;
+		case S.directSpellResistance: return stats.directSpellResistance;
+		case S.splashSpellResistance: return stats.splashSpellResistance;
+		case S.directRangedResistance: return stats.directRangedResistance;
+		case S.splashRangedResistance: return stats.splashRangedResistance;
+		case S.sightRange: return object.sacObject.sightRange;
+		case S.manaGainFactor: return object.sacObject.manaGainFactor;
 	}
+}
+float currentStatValue(B)(ref MovingObject!B object,InterpolatedStat stat){
+	import stats: currentStat;
+	return currentStat(object.creatureStats,stat,object.baseStat(stat));
+}
+struct StatTargets{
+	float[numInterpolatedStats] values;
+	// effects that also write the current stat (the current stat jumps to the target instead of approaching it)
+	bool[numInterpolatedStats] jumpDown=false,jumpUp=false;
+}
+// The targets in the order in which the original effects write them. The creature's own passive abilities come
+// first (their process is created with the creature; the order of the effect processes was not verified).
+StatTargets targetStats(B)(ref MovingObject!B object,ObjectState!B state){
+	StatTargets r;
+	foreach(i;0..numInterpolatedStats) r.values[i]=object.baseStat(cast(InterpolatedStat)i);
+	alias S=InterpolatedStat;
 	with(object.creatureStats){
-		bool active=effects.speedUpUpdateFrame==state.frame; // set by updateSpeedUp, which runs before the creatures
-		auto runningTarget=active?runningSpeed*(effects.speedUp-1.0f):0.0f;
-		auto flyingTarget=active?flyingSpeed*(effects.speedUpFlying-1.0f):0.0f;
-		effects.speedUpBonus=approach(effects.speedUpBonus,runningTarget,speedUpRampPerFrame);
-		effects.speedUpBonusFlying=approach(effects.speedUpBonusFlying,flyingTarget,speedUpRampPerFrame);
+		auto missingHealth=max(0.0f,maxHealth-health);
+		if(auto passive=object.sacObject.passiveOnDamage){
+			switch(passive.tag){
+				case SpellTag.firefistPassive: // 0x41ee80: target melee accuracy += missing hit points
+					r.values[S.meleeAccuracy]+=missingHealth;
+					break;
+				case SpellTag.phoenixShield: // same, but RedDragonAbility only runs it while the phoenix is alive
+					if(object.creatureState.mode.canShield) r.values[S.meleeAccuracy]+=missingHealth;
+					break;
+				case SpellTag.taurockPassive: // 0x41ef30: target melee evasion += missing hit points,
+					r.values[S.meleeEvasion]+=missingHealth;
+					// target resistances ×(1-0.75·missing/max) (0x458830 with argument 0)
+					auto factor=maxHealth>0.0f?1.0f-0.75f*missingHealth/maxHealth:1.0f;
+					foreach(res;S.meleeResistance..S.splashRangedResistance+1) r.values[res]*=factor;
+					break;
+				default: break;
+			}
+		}
+		if(effects.lightningCharged){ // LightningChargeAbility 0x41f410
+			r.values[S.meleeAccuracy]*=1.5f;
+			r.values[S.runningSpeed]*=1.5f;
+			r.values[S.flyingSpeed]*=1.5f;
+		}
+		if(effects.speedUpUpdateFrame==state.frame){ // SpeedupRun 0x441600 (updateSpeedUp runs before the creatures)
+			r.values[S.runningSpeed]*=effects.speedUp;
+			r.values[S.flyingSpeed]*=effects.speedUpFlying;
+		}
+		foreach(_;0..effects.numSlimes){ // Slime (Lethargy), 0x4321f0
+			r.values[S.meleeAccuracy]*=0.2f;
+			r.values[S.meleeEvasion]*=0.2f;
+			r.values[S.runningSpeed]*=0.2f;
+			foreach(res;S.meleeResistance..S.splashRangedResistance+1) r.values[res]+=0.2f;
+		}
+		foreach(_;0..effects.numBlightMites){ // IcarusRun process 0x412d00 with abil: fspd 0.75, freg 0
+			r.values[S.runningSpeed]*=0.75f;
+			r.values[S.flyingSpeed]*=0.75f;
+			r.values[S.regeneration]*=0.0f;
+		}
+		foreach(_;0..effects.numStickyBombs){ // IcarusRun process 0x412d00 with aica: fspd 0.5
+			r.values[S.runningSpeed]*=0.5f;
+			r.values[S.flyingSpeed]*=0.5f;
+		}
+		foreach(_;0..effects.numRainFrogs){ // FrogRun 0x42d390
+			r.values[S.runningSpeed]*=0.5f;
+			r.values[S.flyingSpeed]*=0.5f;
+		}
+		if(effects.wailingWall) r.values[S.runningSpeed]*=0.75f; // WailingWallDemon 0x433760: running only
+		if(effects.wallOfSpikes) r.values[S.runningSpeed]*=0.5f; // SpikeWallHitNTT 0x4477a0: running only
+		if(effects.numPoisons){ // PoisonRun 0x4400b0 (freg is not used for the stats)
+			foreach(res;S.meleeResistance..S.splashRangedResistance+1) r.values[res]+=1e-3f*effects.poisonResistance;
+			r.values[S.regeneration]=0.0f;
+			r.values[S.manaGainFactor]=0.0f;
+			r.values[S.rangedAccuracy]+=effects.poisonAccuracy;
+		}
+		if(effects.isGuardian){ // 0x45e980, f=min(1,3/n) for n guardians of the building
+			auto n=state.buildingById!((ref bldg)=>cast(int)bldg.guardianIds.length,()=>0)(effects.guardianBuilding);
+			auto f=n>3?3.0f/n:1.0f;
+			r.values[S.drain]*=1.0f+f;
+			r.values[S.rangedAccuracy]*=1.0f-f;
+			r.values[S.directSpellResistance]*=1.0f-0.5f*f;
+			r.values[S.splashSpellResistance]*=1.0f-0.5f*f;
+			r.values[S.directRangedResistance]*=1.0f-0.75f*f;
+			r.values[S.splashRangedResistance]*=1.0f-0.75f*f;
+		}
+		if(effects.lifeShield){ // LifeShieldRun 0x415370: resistances ×0.5, at the start also the current ones
+			foreach(res;S.meleeResistance..S.splashRangedResistance+1){
+				r.values[res]*=0.5f;
+				r.jumpDown[res]=true;
+			}
+		}
+		if(object.creatureState.mode==CreatureMode.rockForm){ // RockFormRun 0x41aa00: current and target resistances = 50
+			foreach(res;S.meleeResistance..S.splashRangedResistance+1){
+				r.values[res]=0.05f;
+				r.jumpDown[res]=r.jumpUp[res]=true;
+			}
+		}
+		if(effects.oilStatus==OilStatus.oiled) r.values[S.sightRange]=0.0f; // ViscousOilAffectNTT 0x413210: target stat 16 = 0
+		if(object.isWizard&&object.isGhost) r.values[S.runningSpeed]*=2.0f; // wizard vfunc +0xb0 (0x482030) in FSM states with 0x40000
+		if(object.creatureState.mode==CreatureMode.playingDead){ // PlayDeadStart 0x41a8b0: current and target regeneration +1500 HP/min
+			r.values[S.regeneration]+=1500.0f/60.0f;
+			r.jumpUp[S.regeneration]=true;
+		}
+		if(effects.etherealForm){ // EtherealFormRun (0x42b6d0): current and target resistances ×0
+			foreach(res;S.meleeResistance..S.splashRangedResistance+1){
+				r.values[res]=0.0f;
+				r.jumpDown[res]=true;
+			}
+		}
+	}
+	return r;
+}
+enum statStepPerTick=10.0f; // CRE8 units
+void updateStatOffsets(B)(ref MovingObject!B object,ObjectState!B state){
+	auto targets=object.targetStats(state);
+	with(object.creatureStats.effects) foreach(i;0..numInterpolatedStats){
+		auto target=targets.values[i]-object.baseStat(cast(InterpolatedStat)i);
+		auto current=statOffsets[i];
+		if(targets.jumpDown[i]&&current>target) current=target;
+		if(targets.jumpUp[i]&&current<target) current=target;
+		auto step=statStepPerTick*interpolatedStatUnits[i]*60.0f/updateFPS;
+		statOffsets[i]=current<target?min(current+step,target):max(current-step,target);
 	}
 }
 
@@ -20022,7 +20158,9 @@ bool updateFireformCasting(B)(ref FireformCasting!B fireformCast,ObjectState!B s
 bool ignite(B)(ref MovingObject!B obj,float damage,int attacker,int side,ObjectState!B state,DamageMod damageMod=DamageMod.none){
 	if(!obj.canDamage(state)) return false; // e.g., wizards in ghost form do not burn
 	enum numParticles=3;
-	obj.dealFireDamage(0.0f,damage,attacker,side,DamageMod.peirceShield|damageMod,state);
+	// original: Fireform (callback 0x4272c0), Firewall (0x428030) and the Dragonfire pass (0x425c30) burn through the
+	// accumulated-damage path (vfunc +0x78)
+	obj.dealFireDamage(0.0f,damage,attacker,side,DamageMod.peirceShield|DamageMod.continuous|damageMod,state);
 	obj.spawnFireParticles(numParticles,state);
 	if(obj.creatureStats.effects.ignitionTime+updateFPS/3<state.frame)
 		playSoundAt("1ngi",obj.id,state,2.0f);
@@ -20454,7 +20592,8 @@ bool updateRingsOfFire(B)(ref RingsOfFire!B ringsOfFire,ObjectState!B state){
 			static assert(updateFPS==60);
 			if(ringsOfFire.timer%25==0||state.uniform(50)==0) obj.animateRingsOfFire(state);
 			auto damagePerFrame=spell.amount/updateFPS;
-			obj.dealFireDamage(0.0f,damagePerFrame,wizard,side,DamageMod.peirceShield,state);
+			// original: ChainsOfFireRun burns through the accumulated-damage path (0x4256b0 → vfunc +0x78)
+			obj.dealFireDamage(0.0f,damagePerFrame,wizard,side,DamageMod.peirceShield|DamageMod.continuous,state);
 			return true;
 		},()=>false)(creature,state);
 		if(!keep||--timer<=0){
@@ -25206,7 +25345,7 @@ void volcanoBurn(B)(ref Volcano!B volcano,ObjectState!B state){
 			auto falloff=1.0f-max(0.0f,distance-volcanoBurnFullDamageRadius)/(volcanoBurnRadius-volcanoBurnFullDamageRadius);
 			auto direction=distance==0.0f?Vector3f(0.0f,0.0f,1.0f):Vector3f(diff.x/distance,diff.y/distance,0.0f);
 			auto damageRate=volcano.spell.amount*falloff/updateFPS;
-			state.objectById!dealSpellDamage(entry.id,damageRate,volcano.wizard,volcano.side,direction,DamageMod.continuous,state);
+			state.objectById!dealSpellDamage(entry.id,damageRate,volcano.wizard,volcano.side,direction,DamageMod.splash|DamageMod.continuous,state); // original: type 0x22 (splash spell), callback 0x42a140
 			if(targetType==TargetType.creature){
 				state.movingObjectById!((ref obj,direction,falloff,attacker,side,state){
 					obj.push(updateFPS*(falloff/12.0f)*direction,state);
@@ -26363,15 +26502,11 @@ bool updatePoison(B)(ref Poison poison,ObjectState!B state){
 		},(){})(poison.creature,&poison,state);
 	}
 	return state.movingObjectById!((ref obj,poison,state){
-		if(poison.frame==Poison.manaBlockDelay) obj.creatureStats.effects.numManaBlocks+=1;
 		bool removePoison(){
-			if(poison.frame>=Poison.manaBlockDelay) obj.creatureStats.effects.numManaBlocks-=1;
+			obj.creatureStats.effects.numPoisons-=1;
 			obj.creatureStats.effects.poisonDamage-=cast(int)poison.poisonDamage;
 			obj.creatureStats.effects.poisonResistance-=poison.resistanceDebuff;
 			obj.creatureStats.effects.poisonAccuracy-=poison.accuracyDebuff;
-			if(poison.regenerationFactor!=0.0f) // (updateEffects rebuilds the product; TODO: this is a bit hacky)
-				obj.creatureStats.effects.poisonRegeneration/=poison.regenerationFactor;
-			if(obj.creatureStats.effects.poisonDamage==0) obj.creatureStats.effects.poisonRegeneration=1.0f;
 			return false;
 		}
 		if(!obj.creatureState.mode.canBePoisoned)
@@ -27318,8 +27453,51 @@ void bombardProjectileExplosion(B)(ref BombardProjectile!B bombardProjectile,int
 			return true;
 		}
 		dealSplashRangedDamageAt!callback(target,rangedAttack,rangedAttack.damageRange,attacker,side,position,DamageMod.ignite,state,attacker,side,state);
+		if(rangedAttack.duration>0.0f) state.addEffect(BombardFire!B(attacker,side,position,rangedAttack));
 	}
 	state.emitParticles!bombardExplosionParticles(bombardProjectile.position,bombardProjectile.rangedAttack.effectRange);
+}
+// original (FireClawpultStart 0x419050, callback 0x419000): after the explosion, for duration·60 ticks, every creature,
+// wizard and building whose position is closer than effectRange·1.25 (3D) to the impact takes 75 HP/s of accumulated
+// damage of the type of the attack (abfc: 0x24, splash ranged); creatures and wizards also get the burning visual
+enum bombardFireDamagePerSecond=75.0f;
+enum bombardFireRadiusFactor=1.25f;
+bool updateBombardFire(B)(ref BombardFire!B fire,ObjectState!B state){
+	with(fire){
+		if(frame>=cast(int)(rangedAttack.duration*updateFPS)) return false;
+		++frame;
+		auto radius=bombardFireRadiusFactor*rangedAttack.effectRange;
+		static void burn(ref ProximityEntry entry,ObjectState!B state,BombardFire!B* fire,float radius){
+			auto targetType=state.targetTypeFromId(entry.id);
+			if(!targetType.among(TargetType.creature,TargetType.building)) return;
+			auto targetPosition=state.objectById!((obj)=>obj.position)(entry.id);
+			if((targetPosition-fire.position).lengthsqr>=radius^^2) return;
+			auto damage=bombardFireDamagePerSecond/updateFPS;
+			state.objectById!dealRangedDamage(entry.id,damage,fire.attacker,fire.side,DamageMod.splash|DamageMod.continuous,state);
+			if(targetType==TargetType.creature)
+				refreshAblaze(entry.id,updateFPS,false,fire.side,DamageMod.none,state); // original: 0x45cb90, 60 ticks
+		}
+		auto offset=Vector3f(radius,radius,radius);
+		Vector3f[2] hitbox=[position-offset,position+offset];
+		collisionTargets!(burn,None,true)(hitbox,state,&fire,radius);
+		enum particlesPerSecond=240;
+		auto numParticles=particlesPerSecond*frame/updateFPS-particlesPerSecond*(frame-1)/updateFPS;
+		if(numParticles>0) state.emitParticles!bombardFireParticles(position,rangedAttack.effectRange,numParticles);
+		return true;
+	}
+}
+int bombardFireParticlesMaxLifetime(B)(Vector3f center,float range,int numParticles){ return SacParticle!B.get(ParticleType.fire).numFrames; }
+@particleType(ParticleType.fire) void bombardFireParticles(B)(Vector3f center,float range,int numParticles,ParticleContext!B state){
+	auto sacParticle=SacParticle!B.get(ParticleType.fire);
+	foreach(i;0..numParticles){
+		auto scale=state.uniform(1.0f,4.0f);
+		auto position=state.uniformDisk(center,max(0.0f,range-0.6f*scale));
+		auto distance=state.uniform(0.3f,0.6f)*range;
+		auto fullLifetime=sacParticle.numFrames/float(updateFPS);
+		auto lifetime=cast(int)(sacParticle.numFrames*state.uniform(0.0f,1.0f));
+		auto velocity=Vector3f(0.0f,0.0f,distance/fullLifetime);
+		state.addParticle(Particle!B(sacParticle,position,velocity,scale,lifetime,state.uniform(sacParticle.numFrames)));
+	}
 }
 int bombardExplosionParticlesMaxLifetime(B)(Vector3f center,float range){ return 2*SacParticle!B.get(ParticleType.fire).numFrames; }
 @particleType(ParticleType.fire) void bombardExplosionParticles(B)(Vector3f center,float range,ParticleContext!B state){
@@ -28910,17 +29088,6 @@ bool updateFallingLandChunk(B)(ref FallingLandChunk chunk,ObjectState!B state){
 	}
 }
 
-void restorePoisonRegeneration(B)(ref Effects!B effects,int removed,int creature,ObjectState!B state){
-	float regeneration=1.0f;
-	foreach(i;0..effects.poisons.length){ // TODO: make faster?
-		if(cast(int)i==removed) continue;
-		auto poison=&effects.poisons[i];
-		if(poison.creature!=creature) continue;
-		regeneration*=poison.regenerationFactor;
-	}
-	state.movingObjectById!((ref obj,regeneration,state){ obj.creatureStats.effects.poisonRegeneration=regeneration; },(){})(creature,regeneration,state);
-}
-
 void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	for(int i=0;i<effects.debris.length;){
 		if(!updateDebris(effects.debris[i],state)){
@@ -30013,7 +30180,6 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	for(int i=0;i<effects.poisons.length;){
 		auto poison=effects.poisons[i];
 		if(!updatePoison(poison,state)){ // careful: may append to poisons
-			if(poison.regenerationFactor==0.0f) restorePoisonRegeneration(effects,i,poison.creature,state);
 			effects.removePoison(i);
 			continue;
 		}else effects.poisons[i]=poison;
@@ -30169,6 +30335,13 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	for(int i=0;i<effects.bombardProjectiles.length;){
 		if(!updateBombardProjectile(effects.bombardProjectiles[i],state)){
 			effects.removeBombardProjectile(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.bombardFires.length;){
+		if(!updateBombardFire(effects.bombardFires[i],state)){
+			effects.removeBombardFire(i);
 			continue;
 		}
 		i++;
@@ -30789,7 +30962,7 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 				auto damage=attack.amount/attack.duration/updateFPS;
 				state.movingObjectById!((ref obj,side,damage,state){
 					bool killed=false;
-					dealDamage(obj,damage,side,DamageMod.spell,killed,state);
+					dealDamage(obj,damage,side,DamageMod.spell|DamageMod.continuous,killed,state); // original: MFryRun 0x43df7c, vfunc +0x78
 				},(){})(magnifryer.target,building.side,damage,state);
 				refreshAblaze(magnifryer.target,updateFPS,false,building.side,DamageMod.ignite,state);
 				auto hit=state.lineOfSightWithoutSide(muzzle,targetCenter,building.side,magnifryer.target);

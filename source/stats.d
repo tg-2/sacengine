@@ -32,8 +32,6 @@ struct Effects{
 	int numSpeedUps=0;
 	float speedUp=1.0f; // target running speed factor of the active speed ups (product of fmul)
 	float speedUpFlying=1.0f; // target flying speed factor (product of 1+0.5·(fmul-1))
-	float speedUpBonus=0.0f; // current running speed bonus (m/s), approaches runningSpeed·(speedUp-1)
-	float speedUpBonusFlying=0.0f; // current flying speed bonus (m/s), approaches flyingSpeed·(speedUpFlying-1)
 	int speedUpUpdateFrame=-1;
 	int speedUpFrame=-1;
 	float healPerFrame=0.0f;
@@ -54,12 +52,11 @@ struct Effects{
 	bool isGuardian=false;
 	int guardianBuilding=0; // building guarded by the guardian spell (original: creature +0x5c8)
 	int numCharms=0;
+	int numPoisons=0;
 	int poisonDamage=0;
 	int poisonResistance=0;
 	int poisonAccuracy=0;
-	float poisonRegeneration=1.0f;
 	int infectionCooldown=0;
-	int numManaBlocks=0;
 	bool petrified=false;
 	bool skinOfStone=false;
 	bool etherealForm=false;
@@ -87,12 +84,11 @@ struct Effects{
 	int numHighlights=0;
 	float ghostPhase=0.0f;
 	float ghostValue=0.0f;
-	float missingHealthBonus=0.0f; // taurock evasion / firefist and phoenix accuracy bonus, approaches missing hit points
+	float[numInterpolatedStats] statOffsets=0.0f; // current stat - base stat, see InterpolatedStat
 	float lightningChargeRamp=0.0f; // original keeps the ramp when the charge runs out, resets it only on discharge
 	@property bool slimed(){ return numSlimes!=0; }
 	@property bool vined(){ return numVines!=0; }
 	@property bool regenerationBlocked(){ return immobilized||ringsOfFire||slimed||vined; }
-	@property bool manaBlocked(){ return numManaBlocks!=0; }
 	@property bool shielded(){
 		return lifeShield||skinOfStone||etherealForm||fireform||protectiveSwarm||airShield;
 	}
@@ -112,6 +108,56 @@ struct Effects{
 	}
 }
 import dlib.math.portable: pi;
+
+// original (0x45a670, end of the creature tick): every tick, effects change the target value of a stat, the current
+// value approaches the target by 10 CRE8 units per tick, and the target is reset to the base value. The game uses
+// the current values. Here, the targets are computed by targetStats (state.d) and Effects.statOffsets holds
+// current - base (updateStatOffsets, state.d).
+enum InterpolatedStat{
+	meleeAccuracy,
+	meleeEvasion,
+	runningSpeed,
+	flyingSpeed,
+	regeneration,
+	drain,
+	rangedAccuracy,
+	meleeResistance,
+	directSpellResistance,
+	splashSpellResistance,
+	directRangedResistance,
+	splashRangedResistance,
+	sightRange,
+	manaGainFactor,
+}
+enum numInterpolatedStats=InterpolatedStat.max+1;
+// size of one CRE8 unit in the units of sacengine
+static immutable float[numInterpolatedStats] interpolatedStatUnits=[
+	1.0f,1.0f, // melee accuracy, melee evasion
+	1e-2f,1e-2f, // running and flying speed: m/s
+	1.0f/60.0f, // regeneration: CRE8 has hit points per minute, sacengine per second
+	1e-3f, // drain
+	1.0f, // ranged accuracy
+	1e-3f,1e-3f,1e-3f,1e-3f,1e-3f, // resistances
+	1e-1f, // sight range
+	1e-3f, // mana gain factor
+];
+float currentStat(ref CreatureStats stats,InterpolatedStat stat,float base){
+	import std.algorithm: max;
+	return max(0.0f,base+stats.effects.statOffsets[stat]);
+}
+@property float currentMeleeAccuracy(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.meleeAccuracy,stats.meleeAccuracy); }
+@property float currentMeleeEvasion(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.meleeEvasion,stats.meleeEvasion); }
+@property float currentRunningSpeed(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.runningSpeed,stats.runningSpeed); }
+@property float currentFlyingSpeed(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.flyingSpeed,stats.flyingSpeed); }
+@property float currentRegeneration(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.regeneration,stats.regeneration); }
+@property float currentDrain(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.drain,stats.drain); }
+@property float currentRangedAccuracy(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.rangedAccuracy,stats.rangedAccuracy); }
+@property float currentMeleeResistance(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.meleeResistance,stats.meleeResistance); }
+@property float currentDirectSpellResistance(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.directSpellResistance,stats.directSpellResistance); }
+@property float currentSplashSpellResistance(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.splashSpellResistance,stats.splashSpellResistance); }
+@property float currentDirectRangedResistance(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.directRangedResistance,stats.directRangedResistance); }
+@property float currentSplashRangedResistance(ref CreatureStats stats){ return stats.currentStat(InterpolatedStat.splashRangedResistance,stats.splashRangedResistance); }
+
 @property float rotationSpeed(ref CreatureStats stats,bool isFlying){ // in radians per second
 	if(isFlying) return 127.0f*pi!float/192.0f;
 	return pi!float;
@@ -130,9 +176,8 @@ import dlib.math.portable: pi;
 	return 0.75f;
 }
 @property float movementSpeed(ref CreatureStats stats,bool isFlying){ // in meters per second
-	auto speed=isFlying?stats.flyingSpeed+stats.effects.speedUpBonusFlying:stats.runningSpeed+stats.effects.speedUpBonus;
-	auto effectFactor=(isFlying?1.0f:0.2f^^stats.effects.numSlimes)*0.8f^^stats.effects.numBlightMites*0.75f^^stats.effects.numStickyBombs*0.6f^^stats.effects.numRainFrogs*(stats.effects.lightningCharged?1.5f:1.0f)*(stats.effects.wailingWall?0.75f:1.0f)*(stats.effects.wallOfSpikes?0.5f:1.0f); // TODO: probably slowdowns should be interpolated too
-	return speed*effectFactor;
+	// effects change the target speeds, the current speeds approach them (targetStats and updateStatOffsets in state.d)
+	return isFlying?stats.currentFlyingSpeed:stats.currentRunningSpeed;
 }
 @property float movementAcceleration(ref CreatureStats stats,bool isFlying){
 	if(isFlying) return 0.45f*60.0f; // TODO: ok?
