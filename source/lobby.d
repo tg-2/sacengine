@@ -113,6 +113,7 @@ struct LobbySettings{
 		static int optional(int value,int low,int high){ return value==-1?-1:clamp(value,low,high); }
 		result.minLevel=optional(settings.minLevel,1,maxLevelSetting);
 		result.maxLevel=optional(settings.maxLevel,1,maxLevelSetting);
+		result.level=result.minLevel;
 		if(result.minLevel!=-1&&result.maxLevel!=-1&&result.maxLevel<result.minLevel) result.maxLevel=result.minLevel;
 		result.level=optional(settings.level,result.minLevel==-1?1:result.minLevel,result.maxLevel==-1?maxLevelSetting:result.maxLevel);
 		result.souls=optional(settings.souls,0,maxSouls);
