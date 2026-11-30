@@ -10429,6 +10429,21 @@ void recordGib(B)(ref MovingObject!B object,int attackingSide,ObjectState!B stat
 	}
 }
 
+// original (0x453820): a creature killed by a hit is gibbed with probability 0.02·gibChance²·B·C·D, where B is the fraction of its health
+// that was missing before the hit, C the damage and D the excess damage, as fractions of its maximum health (each at most 1),
+// so it is never gibbed from full health (continuous damage never gibs, wizards are never gibbed)
+bool randomGib(B)(ref MovingObject!B object,float damage,float healthBefore,ObjectState!B state){
+	if(state.gibChance<=0.0f) return false;
+	auto maxHealth=object.creatureStats.maxHealth;
+	if(maxHealth<=0.0f) return false;
+	auto missing=max(0.0f,1.0f-healthBefore/maxHealth);
+	auto hit=min(1.0f,damage/maxHealth);
+	auto excess=min(1.0f,(damage-healthBefore)/maxHealth);
+	auto chance=0.02f*state.gibChance^^2*missing*hit*excess;
+	if(chance<=0.0f) return false;
+	return state.uniform(0.0f,1.0f)<chance;
+}
+
 float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
 	float actualDamage;
 	if(!(damageMod&DamageMod.fall)||object.isSacDoctor){ // TODO: do sac doctors take fall damage at all?
@@ -10456,6 +10471,7 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 			actualDamage*=2.0f;
 		}
 	}else actualDamage=damage;
+	auto hitDamage=actualDamage,healthBefore=object.health; // (for the gib chance)
 	actualDamage=min(object.health,actualDamage);
 	// original: damage over time goes through the accumulated-damage path (vfunc +0x78 = 0x454810, applied by
 	// +0xf0 = 0x459830), which never fires damage watchers, so Freeze's watcher (0x4216e0) does not see it
@@ -10465,7 +10481,8 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 		object.creatureStats.health=max(object.health,1.0f);
 	recordDamage(object,attackingSide,actualDamage,state);
 	if(object.health==0.0f){
-		if(!state.alwaysGib||object.isWizard){
+		bool gib=!object.isWizard&&(state.alwaysGib||!(damageMod&DamageMod.continuous)&&randomGib(object,hitDamage,healthBefore,state));
+		if(!gib){
 			recordKill(object,attackingSide,state);
 			object.kill(state);
 		}else{
@@ -31952,7 +31969,7 @@ final class ObjectState(B){ // (update logic)
 		switch(getStance(attackerSide,defenderSide)){
 			case Stance.ally:
 				if(damageMod&DamageMod.ignoreFriendly) goto default;
-				return 0.5f*r; // TODO: option
+				return friendlyDamageFactor*r;
 			default: return r;
 		}
 	}
@@ -32531,6 +32548,8 @@ final class ObjectState(B){ // (update logic)
 		bool collectAlliedSouls=false;
 		bool friendlyFire=true;
 		bool alwaysGib=false;
+		float friendlyDamageFactor=0.5f;
+		float gibChance=0.0f;
 		bool revealBlueSouls=true;
 		bool dimUnexplored=false;
 		bool randomCreatureScale=false;
@@ -32554,6 +32573,8 @@ final class ObjectState(B){ // (update logic)
 	@property bool collectAlliedSouls(){ return settings.collectAlliedSouls; }
 	@property bool friendlyFire(){ return settings.friendlyFire; }
 	@property bool alwaysGib(){ return settings.alwaysGib; }
+	@property float friendlyDamageFactor(){ return settings.friendlyDamageFactor; }
+	@property float gibChance(){ return settings.gibChance; }
 	@property bool revealBlueSouls(){ return settings.revealBlueSouls; }
 	@property bool dimUnexplored(){ return settings.dimUnexplored; }
 	@property bool randomCreatureScale(){ return settings.randomCreatureScale; }
@@ -32572,6 +32593,8 @@ final class ObjectState(B){ // (update logic)
 	void enableCollectAlliedSouls(){ settings.collectAlliedSouls=true; }
 	void disableFriendlyFire(){ settings.friendlyFire=false; }
 	void enableAlwaysGib(){ settings.alwaysGib=true; }
+	void setFriendlyDamageFactor(float factor){ settings.friendlyDamageFactor=factor; }
+	void setGibChance(float chance){ settings.gibChance=chance; }
 	void disableRevealBlueSouls(){ settings.revealBlueSouls=false; }
 	void enableDimUnexplored(){ settings.dimUnexplored=true; }
 	void enableRandomCreatureScale(){ settings.randomCreatureScale=true; }
@@ -34766,6 +34789,8 @@ struct GameInit(B){
 	float botDamageFactor=1.0f;
 	float[] damageFactors;
 	bool alwaysGib=false;
+	float friendlyDamageFactor=0.5f;
+	float gibChance=0.0f;
 	bool mapWizards=false;
 	bool mapCreatures=true;
 	bool mapSouls=true;
@@ -34852,6 +34877,8 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	if(gameInit.collectAlliedSouls) state.enableCollectAlliedSouls();
 	if(!gameInit.friendlyFire) state.disableFriendlyFire();
 	if(gameInit.alwaysGib) state.enableAlwaysGib();
+	state.setFriendlyDamageFactor(gameInit.friendlyDamageFactor);
+	state.setGibChance(gameInit.gibChance);
 	if(!gameInit.revealBlueSouls) state.disableRevealBlueSouls();
 	if(gameInit.dimUnexplored) state.enableDimUnexplored();
 	if(gameInit.randomCreatureScale) state.enableRandomCreatureScale();

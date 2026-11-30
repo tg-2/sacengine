@@ -318,6 +318,22 @@ int applySettings(string[] args,ref Options options){
 				stderr.writefln!"error: invalid damage factor '%s'"(opt["--bot-damage-factor=".length..$]);
 				return 1;
 			}
+		}else if(opt.startsWith("--friendly-damage-factor=")){
+			try{
+				options.friendlyDamageFactor=to!float(opt["--friendly-damage-factor=".length..$]);
+				enforce(options.friendlyDamageFactor>=0.0f);
+			}catch(Exception e){
+				stderr.writefln!"error: invalid damage factor '%s'"(opt["--friendly-damage-factor=".length..$]);
+				return 1;
+			}
+		}else if(opt.startsWith("--gib-chance=")){
+			try{
+				options.gibChance=to!float(opt["--gib-chance=".length..$]);
+				enforce(options.gibChance>=0.0f);
+			}catch(Exception e){
+				stderr.writefln!"error: invalid gib chance '%s'"(opt["--gib-chance=".length..$]);
+				return 1;
+			}
 		}else if(opt.startsWith("--bot-damage-factors=")){
 			try{
 				options.botDamageFactors=parseList(opt["--bot-damage-factors=".length..$]).map!(to!float).array;

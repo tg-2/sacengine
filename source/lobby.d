@@ -84,6 +84,8 @@ struct LobbySettings{
 	bool observerChat=true; // (observers may chat in the game)
 	bool customSpellbooks=true; // (players may bring their own spellbook, otherwise they get a random god)
 	float botDamageFactor=1.0f; // (computer players)
+	float friendlyDamageFactor=0.5f; // (damage dealt to allies)
+	float gibChance=0.0f; // (killed creatures may be gibbed at random)
 	// ranges of the original's game settings form (levels, souls, experience rate in steps of 1/32), the commands allow more souls and experience
 	enum maxLevelSetting=9, maxSoulsSetting=24, maxSouls=999, maxXpRateSetting=4.0f, maxXpRate=100.0f, maxGameModeParam=9999;
 	this(ref Options options,bool network){
@@ -105,6 +107,8 @@ struct LobbySettings{
 		revealBlueSouls=options.revealBlueSouls;
 		randomGods=options.randomGods;
 		botDamageFactor=options.botDamageFactor;
+		friendlyDamageFactor=options.friendlyDamageFactor;
+		gibChance=options.gibChance;
 		observerChat=options.observerChat;
 	}
 	// settings that the host may choose (others stay as they are), with values in range
@@ -134,6 +138,8 @@ struct LobbySettings{
 		result.observerChat=settings.observerChat;
 		result.customSpellbooks=settings.customSpellbooks;
 		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
+		if(!isNaN(settings.friendlyDamageFactor)) result.friendlyDamageFactor=clamp(settings.friendlyDamageFactor,0.0f,1.0f); // (as the original)
+		if(!isNaN(settings.gibChance)) result.gibChance=clamp(settings.gibChance,0.0f,4.0f); // (as the original)
 		return result;
 	}
 }
@@ -562,6 +568,8 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	gameInit.friendlyFire=lobby.settings.friendlyFire;
 	gameInit.damageFactor=options.damageFactor;
 	gameInit.botDamageFactor=lobby.settings.botDamageFactor;
+	gameInit.friendlyDamageFactor=lobby.settings.friendlyDamageFactor;
+	gameInit.gibChance=lobby.settings.gibChance;
 	gameInit.alwaysGib=lobby.settings.alwaysGib;
 	gameInit.revealBlueSouls=lobby.settings.revealBlueSouls;
 	gameInit.dimUnexplored=options.dimUnexplored;
