@@ -702,7 +702,6 @@ int run(string[] args){
 				return true;
 			},
 			joinGame: (string address){
-				if(!address.length) return false;
 				options.joinIP=address;
 				if(lobbyRandomGod) options.randomGod=true;
 				startLobby();
