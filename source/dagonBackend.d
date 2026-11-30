@@ -1680,7 +1680,7 @@ final class SacScene: Scene{
 					if(element.id=="__pi") address=element.textInput.data.idup;
 				import std.string: strip;
 				address=address.strip;
-				if(address.length) startLobbyFromMainMenu(()=>mainMenuActions.joinGame(address));
+				startLobbyFromMainMenu(()=>mainMenuActions.joinGame(address));
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
