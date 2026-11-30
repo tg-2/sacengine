@@ -1179,7 +1179,7 @@ bool isTabbable(ElementType type){
 }
 void tabActive(B)(ref SacFormState!B form){
 	foreach(i;chain(iota(form.activeIndex+1,to!int(form.elements.length)),iota(0,form.activeIndex))){
-		if(form.elements[i].type.isTabbable){
+		if(form.elements[i].type.isTabbable&&form.elements[i].enabled){
 			form.activeIndex=i;
 			break;
 		}
