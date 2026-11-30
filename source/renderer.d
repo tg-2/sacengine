@@ -15,6 +15,7 @@ import std.string: startsWith, replace;
 import particlecache: ParticleCache;
 import widgetrenderer: WidgetRenderer;
 import creaturerenderer: CreatureRenderer;
+import meshbatch;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
@@ -212,6 +213,7 @@ struct Renderer(B){
 	ParticleCache!B particleCache; // emitter particles on the GPU
 	WidgetRenderer!B widgetRenderer; // widgets of the map, instanced
 	CreatureRenderer!B creatureRenderer; // creatures, instanced
+	MeshBatch!B meshBatch; // effects, instanced
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -1751,28 +1753,24 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.opaque) if(objects.debris.length||objects.fireballCastings.length||objects.fireballs.length||objects.volcanoLavaBalls.length){
 					auto materials=self.sacDebris.materials;
+					auto batch=&self.meshBatch;
 					foreach(i;0..materials.length){
 						auto material=materials[i];
-						material.bind(rc);
-						scope(success) material.unbind(rc);
 						auto mesh=self.sacDebris.meshes[0][i];
 						foreach(j;0..objects.debris.length){
-							material.backend.setTransformationScaled(objects.debris[j].position,objects.debris[j].rotation,0.2f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.debris[j].position,objects.debris[j].rotation,0.2f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.fireballCastings.length){
 							auto scale=0.25f*min(1.0f,objects.fireballCastings[j].frame/(objects.fireballCastings[j].fireball.spell.castingTime(9)*updateFPS));
-							material.backend.setTransformationScaled(objects.fireballCastings[j].fireball.position,objects.fireballCastings[j].fireball.rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.fireballCastings[j].fireball.position,objects.fireballCastings[j].fireball.rotation,scale*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.fireballs.length){
-							material.backend.setTransformationScaled(objects.fireballs[j].position,objects.fireballs[j].rotation,0.25f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.fireballs[j].position,objects.fireballs[j].rotation,0.25f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.volcanoLavaBalls.length){
-							material.backend.setTransformationScaled(objects.volcanoLavaBalls[j].position,objects.volcanoLavaBalls[j].rotation,objects.volcanoLavaBalls[j].scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.volcanoLavaBalls[j].position,objects.volcanoLavaBalls[j].rotation,objects.volcanoLavaBalls[j].scale*Vector3f(1.0f,1.0f,1.0f)));
 						}
+						batch.flush(material,rc);
 					}
 				}
 				static if(mode==RenderMode.transparent)
@@ -1781,22 +1779,18 @@ struct Renderer(B){
 				    objects.styxExplosions.length)
 				){
 					auto material=self.explosion.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
 					foreach(j;0..objects.explosions.length){
 						auto mesh=self.explosion.getFrame(objects.explosions[j].frame);
-						material.backend.setTransformationScaled(objects.explosions[j].position,Quaternionf.identity(),objects.explosions[j].scale*Vector3f(1.1f,1.1f,0.9f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(objects.explosions[j].position,Quaternionf.identity(),objects.explosions[j].scale*Vector3f(1.1f,1.1f,0.9f)));
 					}
-					if(objects.styxExplosions.length){
-						assert(material.backend is B.shadelessMaterialBackend);
-						B.shadelessMaterialBackend.setEnergy(-1.0f);
-					}
+					batch.flush(material,rc);
+					if(objects.styxExplosions.length) assert(material.backend is B.shadelessMaterialBackend);
 					foreach(j;0..objects.styxExplosions.length){
 						auto mesh=self.explosion.getFrame(objects.styxExplosions[j].frame);
-						material.backend.setTransformationScaled(objects.styxExplosions[j].position,Quaternionf.identity(),objects.styxExplosions[j].scale*Vector3f(1.1f,1.1f,0.9f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(objects.styxExplosions[j].position,Quaternionf.identity(),objects.styxExplosions[j].scale*Vector3f(1.1f,1.1f,0.9f)),float.nan,-1.0f);
 					}
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCastings.length||objects.rituals.length)){
 					auto centerMat=self.vortex.redCenterMat;
@@ -2208,67 +2202,53 @@ struct Renderer(B){
 				                                      objects.rockForms.length
 				){
 					auto materials=self.rock.materials;
+					auto batch=&self.meshBatch;
 					foreach(i;0..materials.length){
 						auto material=materials[i];
-						material.bind(rc);
-						scope(success) material.unbind(rc);
 						auto mesh=self.rock.meshes[0][i];
 						foreach(j;0..objects.rockCastings.length){
 							auto scale=1.0f*Vector3f(1.0f,1.0f,1.0f);
-							material.backend.setTransformationScaled(objects.rockCastings[j].rock.position,objects.rockCastings[j].rock.rotation,scale,rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.rockCastings[j].rock.position,objects.rockCastings[j].rock.rotation,scale));
 						}
 						foreach(j;0..objects.rocks.length){
-							material.backend.setTransformationScaled(objects.rocks[j].position,objects.rocks[j].rotation,1.0f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.rocks[j].position,objects.rocks[j].rotation,1.0f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.soulMoleCastings.length){
-							material.backend.setTransformationScaled(objects.soulMoleCastings[j].soulMole.position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.soulMoleCastings[j].soulMole.position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.soulMoles.length){
-							material.backend.setTransformationScaled(objects.soulMoles[j].position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.soulMoles[j].position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.boreCastings.length){
-							material.backend.setTransformationScaled(objects.boreCastings[j].bore.position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.boreCastings[j].bore.position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.bores.length){
-							material.backend.setTransformationScaled(objects.bores[j].position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.bores[j].position,Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.haloOfEarthCastings.length){
 							foreach(k;objects.haloOfEarthCastings[j].haloOfEarth.numDespawned..objects.haloOfEarthCastings[j].haloOfEarth.numSpawned){
-								material.backend.setTransformationScaled(objects.haloOfEarthCastings[j].haloOfEarth.rocks[k].position,objects.haloOfEarthCastings[j].haloOfEarth.rocks[k].rotation,haloRockSize/2.0f*Vector3f(1.0f,1.0f,1.0f),rc);
-								mesh.render(rc);
+								batch.add(mesh,modelTransformationScaled(objects.haloOfEarthCastings[j].haloOfEarth.rocks[k].position,objects.haloOfEarthCastings[j].haloOfEarth.rocks[k].rotation,haloRockSize/2.0f*Vector3f(1.0f,1.0f,1.0f)));
 							}
 						}
 						foreach(j;0..objects.haloOfEarths.length){
 							foreach(k;objects.haloOfEarths[j].numDespawned..objects.haloOfEarths[j].numSpawned){
-								material.backend.setTransformationScaled(objects.haloOfEarths[j].rocks[k].position,objects.haloOfEarths[j].rocks[k].rotation,haloRockSize/2.0f*Vector3f(1.0f,1.0f,1.0f),rc);
-								mesh.render(rc);
+								batch.add(mesh,modelTransformationScaled(objects.haloOfEarths[j].rocks[k].position,objects.haloOfEarths[j].rocks[k].rotation,haloRockSize/2.0f*Vector3f(1.0f,1.0f,1.0f)));
 							}
 						}
 						foreach(j;0..objects.eruptDebris.length){
-							material.backend.setTransformationScaled(objects.eruptDebris[j].position,objects.eruptDebris[j].rotation,0.4f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.eruptDebris[j].position,objects.eruptDebris[j].rotation,0.4f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.earthflingProjectiles.length){
-							material.backend.setTransformationScaled(objects.earthflingProjectiles[j].position,objects.earthflingProjectiles[j].rotation,0.3f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.earthflingProjectiles[j].position,objects.earthflingProjectiles[j].rotation,0.3f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.flummoxProjectiles.length){
-							material.backend.setTransformationScaled(objects.flummoxProjectiles[j].position,objects.flummoxProjectiles[j].rotation,1.25f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.flummoxProjectiles[j].position,objects.flummoxProjectiles[j].rotation,1.25f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.boulderdashProjectiles.length){
-							material.backend.setTransformationScaled(objects.boulderdashProjectiles[j].position,objects.boulderdashProjectiles[j].rotation,0.3f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.boulderdashProjectiles[j].position,objects.boulderdashProjectiles[j].rotation,0.3f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.bombardmentDrops.length){
-							material.backend.setTransformationScaled(objects.bombardmentDrops[j].position,objects.bombardmentDrops[j].rotation,1.875f*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(objects.bombardmentDrops[j].position,objects.bombardmentDrops[j].rotation,1.875f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(j;0..objects.rockForms.length){
 							auto target=objects.rockForms[j].target;
@@ -2276,59 +2256,59 @@ struct Renderer(B){
 							auto position=positionRotation[0], rotation=positionRotation[1];
 							if(isNaN(position.x)) continue;
 							auto scale=objects.rockForms[j].scale*objects.rockForms[j].relativeScale;
-							material.backend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							mesh.render(rc);
+							batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)));
 						}
+						batch.flush(material,rc);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.swarmCastings.length||objects.swarms.length||objects.fallenProjectiles.length)){
 					// TODO: render bug shadows?
 					auto material=self.bug.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
 					auto mesh=self.bug.mesh;
-					void renderBug(bool fallen=false)(ref Bug!B bug){
-						material.backend.setSpriteTransformationScaled(bug.position,fallen?0.5f*bug.scale:bug.scale,rc);
-						mesh.render(rc);
+					void renderBug(bool fallen=false)(ref Bug!B bug,float alpha){
+						batch.add(mesh,modelSpriteTransformationScaled(bug.position,fallen?0.5f*bug.scale:bug.scale,rc),alpha);
 					}
 					foreach(j;0..objects.swarmCastings.length)
 						foreach(k;0..objects.swarmCastings[j].swarm.bugs.length)
-							renderBug(objects.swarmCastings[j].swarm.bugs[k]);
+							renderBug(objects.swarmCastings[j].swarm.bugs[k],float.nan); // (alpha of the material, as before)
 					foreach(j;0..objects.swarms.length){
+						float alpha;
 						if(objects.swarms[j].status==SwarmStatus.dispersing){
-							material.backend.setAlpha(Bug!B.alpha/64.0f*(swarmDispersingFrames-objects.swarms[j].frame));
-						}else material.backend.setAlpha(Bug!B.alpha);
+							alpha=Bug!B.alpha/64.0f*(swarmDispersingFrames-objects.swarms[j].frame);
+						}else alpha=Bug!B.alpha;
 						foreach(k;0..objects.swarms[j].bugs.length)
-							renderBug(objects.swarms[j].bugs[k]);
+							renderBug(objects.swarms[j].bugs[k],alpha);
 					}
 					foreach(j;0..objects.fallenProjectiles.length){
+						float alpha;
 						if(objects.fallenProjectiles[j].status==SwarmStatus.dispersing){
-							material.backend.setAlpha(Bug!B.alpha/64.0f*(fallenProjectileDispersingFrames-objects.fallenProjectiles[j].frame));
-						}else material.backend.setAlpha(Bug!B.alpha);
+							alpha=Bug!B.alpha/64.0f*(fallenProjectileDispersingFrames-objects.fallenProjectiles[j].frame);
+						}else alpha=Bug!B.alpha;
 						foreach(k;0..objects.fallenProjectiles[j].bugs.length)
-							renderBug!true(objects.fallenProjectiles[j].bugs[k]);
+							renderBug!true(objects.fallenProjectiles[j].bugs[k],alpha);
 					}
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.protectiveSwarmCastings.length||objects.protectiveSwarms.length)){
 					// TODO: render bug shadows?
 					auto material=self.protectiveBug.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
-					void renderProtectiveBug(ref ProtectiveBug!B protectiveBug,Vector3f position,Quaternionf rotation){
-						material.backend.setSpriteTransformationScaled(position+rotate(rotation,protectiveBug.position),protectiveBug.scale,rc);
+					auto batch=&self.meshBatch;
+					void renderProtectiveBug(ref ProtectiveBug!B protectiveBug,Vector3f position,Quaternionf rotation,float alpha){
 						auto mesh=self.protectiveBug.getFrame(protectiveBug.frame%self.protectiveBug.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position+rotate(rotation,protectiveBug.position),protectiveBug.scale,rc),alpha);
 					}
 					void renderProtectiveSwarm(ref ProtectiveSwarm!B protectiveSwarm){
-						material.backend.setAlpha(ProtectiveBug!B.alpha*protectiveSwarm.alpha);
+						auto alpha=ProtectiveBug!B.alpha*protectiveSwarm.alpha;
 						auto positionRotation=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.rotations[i]),()=>Tuple!(Vector3f,Quaternionf).init)(protectiveSwarm.target);
 						auto position=positionRotation[0],rotation=positionRotation[1];
 						if(isNaN(position.x)) return;
 						foreach(k;0..protectiveSwarm.bugs.length)
-							renderProtectiveBug(protectiveSwarm.bugs[k],position,rotation);
+							renderProtectiveBug(protectiveSwarm.bugs[k],position,rotation,alpha);
 					}
 					foreach(j;0..objects.protectiveSwarmCastings.length) renderProtectiveSwarm(objects.protectiveSwarmCastings[j].protectiveSwarm);
 					foreach(j;0..objects.protectiveSwarms.length) renderProtectiveSwarm(objects.protectiveSwarms[j]);
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.airShieldCastings.length||objects.airShields.length)){
 					B.disableDepthMask();
@@ -2688,8 +2668,7 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.rainFrogs.length){
 					auto material=self.rainFrog.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
 					foreach(j;0..objects.rainFrogs.length){
 						auto position=objects.rainFrogs[j].position+Vector3f(0.0f,0.0f,0.5f*self.rainFrog.size);
 						if(auto target=objects.rainFrogs[j].target){
@@ -2699,9 +2678,9 @@ struct Renderer(B){
 						}
 						auto frame=objects.rainFrogs[j].animationFrame;
 						auto mesh=self.rainFrog.getFrame(frame%self.rainFrog.numFrames);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.demonicRifts.length||objects.charmCastings.length||objects.charms.length)){
 					auto material=self.demonicRiftSpirit.material;
@@ -2815,14 +2794,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.opaque) if(objects.spikes.length||objects.wallOfSpikesCastings.length||objects.wallOfSpikess.length){
 					auto material=self.spike.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					assert(material.backend is B.defaultMaterialBackend);
 					void renderSpike(float scale,Vector3f position,Vector3f direction){
 						auto ndirection=direction/direction.z;
 						auto modelMatrix=translationMatrix(position)*scaleMatrix(Vector3f(scale,scale,scale*direction.z))*shearMatrix(Axis.z,ndirection.x,ndirection.y);
-						B.defaultMaterialBackend.setModelViewMatrix(rc.viewMatrix*modelMatrix);
-						auto mesh=self.spike.mesh;
-						mesh.render(rc);
+						batch.add(self.spike.mesh,modelMatrix);
 					}
 					foreach(ref spike;objects.spikes.data) renderSpike(spike.currentScale,spike.position,spike.direction);
 					foreach(ref wallOfSpikesCasting;objects.wallOfSpikesCastings.data){
@@ -2843,6 +2820,7 @@ struct Renderer(B){
 							);
 						}
 						}
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.firewalls.length||objects.firewallCastings.length)){
 					auto material=self.firewall.material;
@@ -3509,22 +3487,20 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.bombardProjectiles.length||objects.rainOfFireDrops.length)){
 					auto material=self.bombardProjectile.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
 					foreach(j;0..objects.bombardProjectiles.length){
 						auto position=objects.bombardProjectiles[j].position;
 						auto frame=objects.bombardProjectiles[j].frame;
 						auto mesh=self.bombardProjectile.getFrame(frame%self.bombardProjectile.numFrames);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
 					foreach(j;0..objects.rainOfFireDrops.length){
 						auto position=objects.rainOfFireDrops[j].position;
 						auto frame=objects.rainOfFireDrops[j].frame;
 						auto mesh=self.bombardProjectile.getFrame(frame%self.bombardProjectile.numFrames);
-						material.backend.setSpriteTransformationScaled(position,2.5f,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,2.5f,rc));
 					}
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.flurryProjectiles.length){
 					auto material=self.flurryProjectile.material;
