@@ -662,15 +662,23 @@ int run(string[] args){
 	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
 	string firstRecordingFilename;
 	int numGames=1;
+	Options menuOptions; // (main menu: the options before a game, restored when the game is left)
+	bool recordingSaved=false; // (main menu: the next game needs a new recording file)
 	void beginLobby(Lobby!B newLobby){
 		lobby=newLobby;
+		if(recordingSaved){ // (as after "Restart": --record numbers the files, --record-folder uses the start time)
+			recordingSaved=false;
+			if(recordingInFolder) options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
+			else if(firstRecordingFilename.length) options.recordingFilename=numberedRecordingFilename(firstRecordingFilename,++numGames);
+		}
 		import loading: LoadingTask;
 		auto loadingTask=new LoadingTask(options.yieldWhileLoading); // (loading the map can return to the main loop in between)
 		B.addLogicCallback((){
+			if(lobby!is newLobby) return false; // (left, back to the main menu)
 			bool done;
-			auto finished=loadingTask.step(()=>updateLobby(lobby,options),done)&&done;
+			auto finished=loadingTask.step(()=>updateLobby(newLobby,options),done)&&done;
 			import loading: loadingStatus;
-			if(lobby.network) lobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
+			if(newLobby.network) newLobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
 			return !finished;
 		});
 		B.setRestartGame(()=>lobby.canRestart(),(){
@@ -769,6 +777,24 @@ int run(string[] args){
 				return joinFromMainMenu(address);
 			},
 			cancelJoin: (){ abortJoining(); },
+			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
+			leaveGame: (){
+				abortJoining();
+				if(B.controller&&B.controller.recording){
+					B.controller.recording.finalize(B.state.commands);
+					writeln("saving recording to '",options.recordingFilename,"'");
+					B.controller.recording.save(options.recordingFilename,options.compressRecording);
+					recordingSaved=true;
+				}
+				if(lobby&&lobby.network) lobby.network.shutdown();
+				lobby=null;
+				B.setRestartGame(null,null);
+				auto recordingFilename=options.recordingFilename;
+				options=menuOptions; // (e.g. the map, game mode and network of the game are forgotten)
+				options.recordingFilename=recordingFilename;
+				import core.memory: GC;
+				GC.collect();
+			},
 		};
 		B.openMainMenu(actions);
 	}else if(!options.noMap||options.host||options.joinIP!=""){
@@ -800,6 +826,7 @@ int run(string[] args){
 		writeln("saving recording to '",options.recordingFilename,"'");
 		B.controller.recording.save(options.recordingFilename,options.compressRecording);
 	}
+	if(mainMenu) menuOptions=options; // (as for the first game, see leaveGame)
 	GC.collect();
 	if(options.lowmem) GC.enable();
 	B.run();
