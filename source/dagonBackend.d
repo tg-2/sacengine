@@ -1222,7 +1222,6 @@ final class SacScene: Scene{
 		import std.path: baseName, stripExtension;
 		gameSettingsMapPaths=lobbyMaps(options);
 		info.gameSettingsMaps.length=0;
-		info.gameSettingsMapSelection=-1;
 		info.gameSettingsMapScroll=0;
 		auto wanted=wantedMapPlayers(*lobbyView.data,options);
 		int first=-1;
@@ -1235,12 +1234,42 @@ final class SacScene: Scene{
 		}
 		if(first!=-1) info.gameSettingsMapScroll=first; // (limited by the renderer)
 		info.gameSettingsMapFilename=lobbyView.mapFilename;
+		info.gameSettingsMapSelection=gameSettingsMapPaths.length?0:-1;
 	}
 	void closeGameSettingsMaps(){
 		info.gameSettingsMaps.length=0;
 		info.gameSettingsMapSelection=-1;
 		info.gameSettingsMapFilename=null;
 		gameSettingsMapPaths=null;
+	}
+	void moveGameSettingsMapSelection(int delta,int numRows){
+		auto newSelection=info.gameSettingsMapSelection;
+		if(newSelection==-1&&delta<0)
+			newSelection=to!int(gameSettingsMapPaths.length);
+		newSelection+=delta;
+		newSelection=max(0,newSelection);
+		newSelection=min(to!int(gameSettingsMapPaths.length)-1,newSelection);
+		if(newSelection<0||newSelection==info.gameSettingsMapSelection) return;
+		playMenuActionSound();
+		info.gameSettingsMapSelection=newSelection;
+		info.gameSettingsMapFilename=gameSettingsMapPaths[newSelection];
+		if(newSelection<info.gameSettingsMapScroll){
+			info.gameSettingsMapScroll=newSelection;
+		}else if(newSelection>=info.gameSettingsMapScroll+numRows){
+			info.gameSettingsMapScroll=newSelection-numRows+1;
+		}
+	}
+	void gameSettingsMapsControl(Duration dt){
+		if(!gameSettingsFormOpen||forms[$-1].activeElement.id!="spam") return;
+		Vector2f position,size;
+		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) return;
+		auto numRows=Renderer!DagonBackend.lobbyConfigurationRows(size);
+		foreach(_;0..keyDown[KEY_UP]) moveGameSettingsMapSelection(-1,numRows);
+		foreach(_;0..keyDown[KEY_DOWN]) moveGameSettingsMapSelection(1,numRows);
+		foreach(_;0..keyDown[KEY_PAGEUP])
+			info.gameSettingsMapScroll=max(0,info.gameSettingsMapScroll-numRows);
+		foreach(_;0..keyDown[KEY_PAGEDOWN])
+			info.gameSettingsMapScroll=min(info.gameSettingsMapScrollMax,info.gameSettingsMapScroll+numRows);
 	}
 	// mouse button pressed on the map list: chooses a map, or scrolls with the scrollbar (as a slider)
 	void gameSettingsMapsPressed(int formIndex,int elementIndex){
@@ -1724,6 +1753,7 @@ final class SacScene: Scene{
 		enforce(forms.length);
 		updateLobbyScrollDrag();
 		updateSliderDrag();
+		gameSettingsMapsControl(dt);
 		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
