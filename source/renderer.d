@@ -214,6 +214,7 @@ struct Renderer(B){
 	WidgetRenderer!B widgetRenderer; // widgets of the map, instanced
 	CreatureRenderer!B creatureRenderer; // creatures, instanced
 	MeshBatch!B meshBatch; // effects, instanced
+	BoneBatch!B boneBatch; // effects with bone meshes, instanced
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -1850,18 +1851,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCarries.length||objects.rituals.length)){
 					auto material=self.tether.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderTether(ref SacDocTether tether,int frame){
 						if(isNaN(tether.locations[0].x)) return;
 						auto alpha=pi!float*frame/updateFPS;
 						auto energy=0.375f+14.625f*(0.5f+0.25f*cos(7.0f*alpha)+0.25f*sin(11.0f*alpha));
-						B.shadelessBoneMaterialBackend.setEnergy(energy);
 						auto mesh=self.tether.getFrame(frame%self.tether.numFrames);
 						Matrix4x4f[self.tether.numSegments+1] pose;
 						foreach(i,ref x;pose){
@@ -1869,27 +1864,22 @@ struct Renderer(B){
 							auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),curve[1].normalized);
 							x=Transformation(rotation,curve[0]).getMatrix4f;
 						}
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information,float.nan,energy);
 					}
 					foreach(j;0..objects.sacDocCarries.length) renderTether(objects.sacDocCarries[j].tether,objects.sacDocCarries[j].frame);
 					foreach(j;0..objects.rituals.length) foreach(k;0..4) renderTether(objects.rituals[j].tethers[k],objects.rituals[j].frame);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.guardians.length){
 					auto material=self.guardianTether.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderGuardianTether(ref Guardian guardian){
 						with(guardian){
 							auto diff=end-start;
 							auto len=diff.length;
 							auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),diff/len);
 							auto pulse=0.75f+0.25f*0.5f*(1.0f+sin(2.0f*pi!float*(frame%pulseFrames)/(pulseFrames-1)));
-							B.shadelessBoneMaterialBackend.setTransformationScaled(start,rotation,Vector3f(pulse,pulse,(1.0f/1.5f)*len),rc);
+							auto model=modelTransformationScaled(start,rotation,Vector3f(pulse,pulse,(1.0f/1.5f)*len));
 							auto mesh=self.guardianTether.getFrame(frame%self.guardianTether.numFrames);
 							Matrix4x4f[self.guardianTether.numSegments+1] pose;
 							pose[0]=pose[self.guardianTether.numSegments]=Matrix4f.identity();
@@ -1897,8 +1887,7 @@ struct Renderer(B){
 								auto curve=get(i/float(pose.length-1));
 								x=Transformation(Quaternionf.identity(),curve[0]).getMatrix4f;
 							}
-							B.shadelessBoneMaterialBackend.setPose(pose);
-							mesh.render(rc);
+							bones.add(mesh,model,pose[],rc.information);
 						}
 					}
 					foreach(ref guardian;objects.guardians.data) renderGuardianTether(guardian);
@@ -2024,27 +2013,21 @@ struct Renderer(B){
 					    objects.deathEffects.length)
 				){
 					auto material=self.lightning.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderBolts(int totalFrames,float scale=1.0f,bool negativeEnergy=false)(LightningBolt[] bolts,Vector3f start,Vector3f end,int frame,float α,float β){
 						auto diff=end-start;
 						auto len=diff.length;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),diff/len);
-						B.shadelessBoneMaterialBackend.setTransformationScaled(start,rotation,Vector3f(scale,scale,scale*0.1f*len),rc);
+						auto model=modelTransformationScaled(start,rotation,Vector3f(scale,scale,scale*0.1f*len));
 						auto alpha=pi!float*frame/float(totalFrames);
 						auto energy=0.375f+14.625f*(0.5f+0.25f*cos(7.0f*alpha)+0.25f*sin(11.0f*alpha));
 						static if(negativeEnergy) energy*=-2.0f/15.0f;
-						B.shadelessBoneMaterialBackend.setEnergy(energy);
 						auto mesh=self.lightning.getFrame(frame%self.lightning.numFrames);
 						foreach(ref bolt;bolts){
 							Matrix4x4f[numLightningSegments+1] pose;
 							foreach(k,ref x;pose) x=Transformation(Quaternionf.identity(),(1.0f/scale)*bolt.get(max(α,min(float(k)/numLightningSegments,β)))).getMatrix4f;
-							B.shadelessBoneMaterialBackend.setPose(pose);
-							mesh.render(rc);
+							bones.add(mesh,model,pose[],rc.information,float.nan,energy);
 						}
 					}
 					foreach(j;0..objects.lightnings.length){
@@ -2362,7 +2345,8 @@ struct Renderer(B){
 				static if(mode==RenderMode.opaque) if(objects.graspingViness.length||objects.vinewallCastings.length||objects.vinewalls.length){
 					auto material=self.vine.material; // TODO: shadowMaterial?
 					auto mesh=self.vine.mesh;
-					material.bind(rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc);
 					void renderVine(ref Vine vine,float lengthFactor){
 						if(isNaN(vine.locations[0].x)) return;
 						Matrix4x4f[self.vine.numSegments+1] pose;
@@ -2373,9 +2357,7 @@ struct Renderer(B){
 							x=Transformation(rotation,curve[0]/(vine.scale*lengthFactor)).getMatrix4f;
 						}
 						auto scale=vine.scale*lengthFactor*Vector3f(1.0f,1.0f,1.0f);
-						B.boneMaterialBackend.setTransformationScaled(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),scale,rc);
-						B.boneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformationScaled(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),scale),pose[],rc.information);
 					}
 					foreach(ref graspingVines;objects.graspingViness.data)
 						foreach(ref vine;graspingVines.vines)
@@ -2390,7 +2372,8 @@ struct Renderer(B){
 				static if(mode==RenderMode.opaque) if(objects.meanstalksCastings.length||objects.meanstalkss.length){
 					auto material=self.meanstalk.material; // TODO: shadowMaterial?
 					auto mesh=self.meanstalk.mesh;
-					material.bind(rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc);
 					void renderMeanstalk(ref Meanstalk vine){
 						Matrix4x4f[self.meanstalk.numSegments+1] pose;
 						foreach(i,ref x;pose){
@@ -2403,9 +2386,7 @@ struct Renderer(B){
 							auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),tangent.normalized);
 							x=Transformation(rotation,position).getMatrix4f;
 						}
-						B.boneMaterialBackend.setTransformationScaled(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f),rc);
-						B.boneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformationScaled(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),Vector3f(1.0f,1.0f,1.0f)),pose[],rc.information);
 					}
 					foreach(ref meanstalksCasting;objects.meanstalksCastings.data)
 						foreach(ref vine;meanstalksCasting.meanstalks.vines[0..meanstalksCasting.meanstalks.numVines])
@@ -2416,13 +2397,8 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.rainbowEffects.length){
 					auto material=self.rainbow.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					auto mesh=self.rainbow.mesh;
 					void renderRainbow(ref RainbowEffect!B rainbow){
 						Matrix4x4f[self.rainbow.numSegments+1] pose;
@@ -2454,20 +2430,14 @@ struct Renderer(B){
 							auto progress=(1.0f-relativeProgress)*startProgress+relativeProgress*endProgress;
 							x=Transformation(rotationAt(progress),positionAt(progress)).getMatrix4f;
 						}
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(j;0..objects.rainbowEffects.length) renderRainbow(objects.rainbowEffects[j]);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.animateDeadEffects.length){
 					auto material=self.animateDead.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderAnimateDead(ref AnimateDeadEffect!B animateDead){
 						Matrix4x4f[self.animateDead.numSegments+1] pose;
 						auto start=animateDead.start.position, end=animateDead.end.position;
@@ -2483,20 +2453,14 @@ struct Renderer(B){
 							x=Transformation(rotationBetween(Vector3f(0.0f,0.0f,1.0f),location[1].normalized),location[0]).getMatrix4f;
 						}
 						auto mesh=self.animateDead.getFrame(frame%self.animateDead.numFrames);
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(j;0..objects.animateDeadEffects.length) renderAnimateDead(objects.animateDeadEffects[j]);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.hellmouthProjectiles.length){
 					auto material=self.hellmouthProjectile.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					auto mesh=self.hellmouthProjectile.mesh;
 					void renderHellmouthProjectile(ref HellmouthProjectile!B hellmouthProjectile){
 						Matrix4x4f[self.hellmouthProjectile.numSegments+1] pose;
@@ -2506,8 +2470,7 @@ struct Renderer(B){
 							x=Transformation(rotation,curve[0]).getMatrix4f;
 						}
 						auto mesh=self.hellmouthProjectile.mesh;
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(j;0..objects.hellmouthProjectiles.length) renderHellmouthProjectile(objects.hellmouthProjectiles[j]);
 				}
@@ -2645,13 +2608,8 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.demonicRifts.length||objects.charmCastings.length||objects.charms.length)){
 					auto material=self.demonicRiftSpirit.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderDemonicRiftSpirit(ref DemonicRiftSpirit!B demonicRiftSpirit){
 						auto scale=demonicRiftSpirit.scale;
 						auto frame=demonicRiftSpirit.frame;
@@ -2663,8 +2621,7 @@ struct Renderer(B){
 							foreach(k;0..3) foreach(l;0..3) x.arrayof[k*4+l]*=scale;
 						}
 						auto mesh=self.demonicRiftSpirit.getFrame(frame%self.demonicRiftSpirit.numFrames);
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(ref demonicRift;objects.demonicRifts.data)
 						foreach(ref spirit;demonicRift.spirits[demonicRift.numDespawned..demonicRift.numSpawned])
@@ -2680,8 +2637,7 @@ struct Renderer(B){
 							foreach(k;0..3) foreach(l;0..3) x.arrayof[k*4+l]*=scale;
 						}
 						auto mesh=self.demonicRiftSpirit.getFrame(frame%self.demonicRiftSpirit.numFrames);
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(ref charmCasting;objects.charmCastings.data)
 						foreach(ref spirit;charmCasting.charm.spirits)
@@ -2777,12 +2733,11 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.firewalls.length||objects.firewallCastings.length)){
 					auto material=self.firewall.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc);
 					void renderFirewall(ref Firewall!B firewall){
 						auto direction=firewall.direction;
 						auto rotation=rotationBetween(Vector3f(0.0f,1.0f,0.0f),Vector3f(direction.x,direction.y,0.0f));
-						B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
 						//auto alpha=pi!float*frame/float(totalFrames);
 						//auto energy=0.375f+14.625f*(0.5f+0.25f*cos(7.0f*alpha)+0.25f*sin(11.0f*alpha));
 						//B.shadelessBoneMaterialBackend.setEnergy(energy);
@@ -2800,8 +2755,7 @@ struct Renderer(B){
 							auto fixup=max(0.0f,position.z-firewall.low(t,state));
 							x=Transformation(rotation,position-fixup).getMatrix4f*scaleMatrix(scale*Vector3f(thickness,0.0f,firewall.height(t)+fixup));
 						}
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(j;0..objects.firewallCastings.length)
 						renderFirewall(objects.firewallCastings[j].firewall);
@@ -2810,13 +2764,8 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.wailingWallSpirits.length||objects.wailingWalls.length||objects.wailingWallCastings.length)){
 					auto material=self.wailingWallSpirit.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
-					B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderWailingWallSpirit(ref WailingWallSpirit!B wailingWallSpirit){
 						auto scale=wailingWallSpirit.scale;
 						auto frame=wailingWallSpirit.frame;
@@ -2830,8 +2779,7 @@ struct Renderer(B){
 							foreach(k;0..3) foreach(l;0..3) x.arrayof[k*4+l]*=scale;
 						}
 						auto mesh=self.wailingWallSpirit.getFrame(frame%self.wailingWallSpirit.numFrames);
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(ref spirit;objects.wailingWallSpirits.data)
 						renderWailingWallSpirit(spirit);
@@ -2846,13 +2794,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.wailingWalls.length||objects.wailingWallCastings.length)){
 					auto material=self.wailingWall.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc);
 					void renderWailingWall(ref WailingWall!B wailingWall){
 						if(wailingWall.top==0.0f) return;
 						auto direction=wailingWall.direction;
 						auto rotation=rotationBetween(Vector3f(0.0f,1.0f,0.0f),Vector3f(direction.x,direction.y,0.0f));
-						B.shadelessBoneMaterialBackend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc);
 						//auto alpha=pi!float*frame/float(totalFrames);
 						//auto energy=0.375f+14.625f*(0.5f+0.25f*cos(7.0f*alpha)+0.25f*sin(11.0f*alpha));
 						//B.shadelessBoneMaterialBackend.setEnergy(energy);
@@ -2870,8 +2817,7 @@ struct Renderer(B){
 							auto fixup=max(0.0f,position.z-wailingWall.low(t,state));
 							x=Transformation(rotation,position-fixup).getMatrix4f*scaleMatrix(scale*Vector3f(thickness,0.0f,wailingWall.height(t)+fixup));
 						}
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
 					foreach(j;0..objects.wailingWallCastings.length)
 						renderWailingWall(objects.wailingWallCastings[j].wailingWall);
@@ -3216,18 +3162,14 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.tickfernoProjectiles.length||objects.phoenixProjectiles.length)){
 					auto material=self.laser.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					void renderLaser(float scale,int frame,Vector3f start,Vector3f end){
 						auto diff=end-start;
 						auto len=diff.length;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),diff/len);
 						//auto pulse=0.75f+0.25f*0.5f*(1.0f+sin(2.0f*pi!float*(frame%pulseFrames)/(pulseFrames-1)));
-						B.shadelessBoneMaterialBackend.setTransformationScaled(start,rotation,Vector3f(scale,scale,len),rc);
+						auto model=modelTransformationScaled(start,rotation,Vector3f(scale,scale,len));
 						auto mesh=self.laser.getFrame(frame%self.laser.numFrames);
 						Matrix4x4f[self.laser.numSegments+1] pose;
 						pose[0]=pose[self.laser.numSegments]=Matrix4f.identity();
@@ -3236,20 +3178,15 @@ struct Renderer(B){
 							if(i+1==pose[1..$-1].length) curve.z=(1.0f/3.0f)*max(0.0f,1.0f-2.0f/len);
 							x=Transformation(Quaternionf.identity(),curve).getMatrix4f;
 						}
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,model,pose[],rc.information);
 					}
 					foreach(ref projectile;objects.tickfernoProjectiles.data) renderLaser(2.0f/3.0f,projectile.frame,projectile.startPosition,projectile.position);
 					foreach(ref projectile;objects.phoenixProjectiles.data) renderLaser(2.0f/3.0f,projectile.frame,projectile.startPosition,projectile.position);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.magnifryers.length){
 					auto material=self.magnifryerBeam.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto bones=&self.boneBatch;
+					scope(success) bones.flush(material,rc,false);
 					foreach(ref magnifryer;objects.magnifryers.data){
 						if(magnifryer.beamFade==0.0f) continue;
 						auto start=state.buildingById!((ref building,gun,state)=>magnifryerMuzzle(gun,building,state),()=>Vector3f.init)(magnifryer.building,magnifryer.gun,state);
@@ -3268,14 +3205,13 @@ struct Renderer(B){
 							dir.x,dir.y,dir.z,0.0f,
 							0.0f,0.0f,0.0f,1.0f]));
 						auto width=3.0f*magnifryer.beamFade;
-						B.shadelessBoneMaterialBackend.setTransformationScaled(start,rotation,Vector3f(width,width,len),rc);
+						auto model=modelTransformationScaled(start,rotation,Vector3f(width,width,len));
 						auto mesh=self.magnifryerBeam.getFrame(cast(int)(magnifryer.beamPhase*self.magnifryerBeam.numFrames));
 						Matrix4x4f[self.magnifryerBeam.numSegments+1] pose;
 						pose[]=Matrix4f.identity();
 						pose[0]=scaleMatrix(Vector3f(0.25f,0.25f,1.0f));
 						pose[$-1]=pose[0];
-						B.shadelessBoneMaterialBackend.setPose(pose);
-						mesh.render(rc);
+						bones.add(mesh,model,pose[],rc.information);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.tickfernoEffects.length||objects.vortickEffects.length||objects.phoenixEffects.length)){
