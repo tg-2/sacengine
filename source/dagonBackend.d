@@ -1177,7 +1177,7 @@ final class SacScene: Scene{
 		with(gameSettings) switch(slider){
 			case 0: souls=value; break;
 			// (the other level bound is snapped to this one if it would be on the wrong side)
-			case 1: minLevel=value; if(maxLevel==-1) maxLevel=options.maxLevel; if(maxLevel<value) maxLevel=value; break;
+			case 1: level=minLevel=value; if(maxLevel==-1) maxLevel=options.maxLevel; if(maxLevel<value) maxLevel=value; break;
 			case 2: maxLevel=value; if(minLevel==-1) minLevel=options.minLevel; if(minLevel>value) minLevel=value; break;
 			case 4: xpRate=value/32.0f; break;
 			case 6: botDamageFactor=value/64.0f; break;
@@ -1233,8 +1233,8 @@ final class SacScene: Scene{
 			if(first==-1&&mapPlayers(name)==wanted) first=to!int(i);
 		}
 		if(first!=-1) info.gameSettingsMapScroll=first; // (limited by the renderer)
-		info.gameSettingsMapFilename=lobbyView.mapFilename;
-		info.gameSettingsMapSelection=gameSettingsMapPaths.length?0:-1;
+		info.gameSettingsMapSelection=first;
+		if(0<=first&&first<gameSettingsMapPaths.length) info.gameSettingsMapFilename=gameSettingsMapPaths[first];
 	}
 	void closeGameSettingsMaps(){
 		info.gameSettingsMaps.length=0;
@@ -1298,7 +1298,7 @@ final class SacScene: Scene{
 	void openGameSettingsForm(){
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
-		listGameSettingsMaps();
+		if(gameSettingsMapPaths==[]) listGameSettingsMaps();
 		forms~=sacFormInstance!DagonBackend("magc");
 		formsReplaced();
 		forEachGameSettingsElement((int i,int slider){
@@ -1341,6 +1341,7 @@ final class SacScene: Scene{
 	}
 	// shows the game type, its parameter and the values of the sliders
 	void updateGameSettingsForm(){
+		gameSettings.level=gameSettings.minLevel;
 		forEachGameSettingsElement((int i,int slider){
 			auto element=&forms[$-1].elements[i];
 			if(slider!=-1){
@@ -1381,7 +1382,7 @@ final class SacScene: Scene{
 			}
 			forms.length=formIndex;
 			formsReplaced();
-			closeGameSettingsMaps();
+			//closeGameSettingsMaps();
 			return;
 		}
 		forEachGameSettingsElement((int i,int slider){
