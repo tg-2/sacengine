@@ -1533,11 +1533,11 @@ struct Renderer(B){
 						}
 					}
 					self.replacedCreatures=replaced;
-					// instanced; the renderer draws only the creatures that are left (special cases)
-					bool[] instanced=null;
-					int numRemaining=objects.length;
-					static if(objects.renderMode==RenderMode.opaque)
-						instanced=self.creatureRenderer.draw!mode(objects,changedModel,overrides,state,info.renderSide,rc,numRemaining);
+					// instanced; the renderer draws only the creatures that are left (changed by a mod)
+					B.Texture slimeTexture=null;
+					if(self.slime.material) if(auto sdiffuse="diffuse" in self.slime.material.inputs) slimeTexture=sdiffuse.texture;
+					int numRemaining;
+					auto instanced=self.creatureRenderer.draw!mode(objects,changedModel,overrides,slimeTexture,state,info.renderSide,rc,numRemaining);
 					if(!numRemaining&&!replaced.length) return;
 				}
 				foreach(i;0..materials.length+replacementMaterials.length){
@@ -1567,7 +1567,7 @@ struct Renderer(B){
 						bool fasterStandupTimes=state.fasterStandupTimes;
 						auto mesh=replacementPart?replacementMeshes[i-materials.length]:sacObject.saxsi.meshes[i];
 						auto count=replacementPart?replaced.length:objects.length;
-						foreach(k;0..count){ // TODO: use instanced rendering instead
+						foreach(k;0..count){ // (only creatures changed by a mod, the others are drawn by creatureRenderer)
 							auto j=replacementPart?replaced[k]:cast(int)k;
 							auto id=objects.ids[j];
 							if(!replacementPart && instanced.length && instanced[j]) continue;
