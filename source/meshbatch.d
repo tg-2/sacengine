@@ -20,6 +20,9 @@ Matrix4f modelSpriteTransformation(RC)(Vector3f position,RC rc){
 Matrix4f modelSpriteTransformationScaled(RC)(Vector3f position,float scaling,RC rc){
 	return translationMatrix(position)*rc.invViewRotationMatrix*scaleMatrix(Vector3f(scaling,scaling,scaling));
 }
+Matrix4f modelSpriteTransformationScaled(RC)(Vector3f position,Vector3f scaling,RC rc){
+	return translationMatrix(position)*rc.invViewRotationMatrix*scaleMatrix(scaling);
+}
 
 struct MeshBatch(B){
 	static struct Group{
