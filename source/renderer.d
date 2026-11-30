@@ -1976,6 +1976,9 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode){
 					auto fasterStandupTimes=state.fasterStandupTimes;
+					B.Texture slimeTexture=null;
+					if(self.slime.material) if(auto sdiffuse="diffuse" in self.slime.material.inputs) slimeTexture=sdiffuse.texture;
+					scope(success) self.creatureRenderer.drawSpeedUpShadows(slimeTexture,rc); // (instanced)
 					foreach(j;0..objects.speedUpShadows.length){
 						if((objects.speedUpShadows[j].age+1)%speedUpShadowSpacing!=0) continue;
 						auto id=objects.speedUpShadows[j].creature;
@@ -1983,6 +1986,7 @@ struct Renderer(B){
 						auto sacObjectPetrifiedSlimedBulk=state.movingObjectReadById!((ref objects,i)=>tuple(objects.sacObject,objects.creatureStatss[i].effects.stoneEffect,objects.creatureStatss[i].effects.slimed,objects.creatureStatss[i].effects.bulk),()=>tuple(SacObject!B.init,false,false,1.0f))(id); // TODO: store within SpeedUpShadow?
 						auto sacObject=sacObjectPetrifiedSlimedBulk[0], petrified=sacObjectPetrifiedSlimedBulk[1], slimed=sacObjectPetrifiedSlimedBulk[2], bulk=sacObjectPetrifiedSlimedBulk[3];
 						if(!sacObject) continue;
+						if(self.creatureRenderer.addSpeedUpShadow(sacObject,objects.speedUpShadows[j],petrified,slimed&&slimeTexture,bulk,rc.information,fasterStandupTimes)) continue;
 						auto materials=sacObject.transparentMaterials;
 						foreach(i;0..materials.length){
 							auto mesh=sacObject.saxsi.meshes[i];
