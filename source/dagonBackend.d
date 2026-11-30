@@ -28,7 +28,15 @@ struct MainMenuActions{
 	// multiplayer: the lobby (without a map), returns whether it starts
 	bool delegate() startLocalGame; // local game (computer players)
 	bool delegate() hostGame; // TCP/IP: create a game
-	bool delegate(string address) joinGame; // TCP/IP: join the game at this address
+	bool delegate(string address) joinGame; // TCP/IP: join the game at this address (empty: as --join), see setMainMenuJoinStatus
+	void delegate() cancelJoin; // (while joining)
+}
+// main menu, form Gjoi: progress of joining a game (the lobby is shown once joined)
+enum MainMenuJoinStatus{
+	finding, // (the address was left empty: looking for a game on the local network)
+	joining,
+	joined,
+	failed,
 }
 
 final class SacScene: Scene{
@@ -1657,9 +1665,30 @@ final class SacScene: Scene{
 			}
 		}
 		if(tag=="ylp1") form.activeIndex=1; // (the default, campaign, is disabled: first tutorial instead)
-		if(tag=="ipct") form.focusType(.form.ElementType.entrybox); // (the address can be typed right away)
+		if(tag=="ipct"){
+			foreach(ref element;form.elements.data) // (the address that was tried last)
+				if(element.id=="__pi") setElementText(element,mainMenuJoinAddress);
+			form.focusType(.form.ElementType.entrybox); // (the address can be typed right away)
+		}
 		forms~=.move(form);
 		formsReplaced();
+	}
+	string mainMenuJoinAddress=null;
+	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){
+		info.mainMenuJoinText.length=0;
+		void line(scope const(char)[] text){
+			if(info.mainMenuJoinText.length) info.mainMenuJoinText~='\n';
+			foreach(char c;text) info.mainMenuJoinText~=c;
+		}
+		final switch(status) with(MainMenuJoinStatus){
+			case finding: line("Finding game..."); break;
+			case joining: line("Joining game..."); break;
+			case joined: line("Joined"); break;
+			case failed:
+				line(formTexts.get("onGJ","Failed to join game."));
+				if(detail.length) line(detail);
+				break;
+		}
 	}
 	void closeMainMenuDialog(){
 		if(forms.length<=1) return;
@@ -1673,14 +1702,19 @@ final class SacScene: Scene{
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
 			case "lcol": startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
 			case "8erc": startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP: create game
-			case "nioj": // TCP/IP: join (address in the entry box ip__)
+			case "nioj": // TCP/IP: join (address in the entry box ip__), progress in the form Gjoi
 				if(!mainMenuActions.joinGame) break;
 				string address=null;
 				foreach(ref element;forms[$-1].elements.data)
 					if(element.id=="__pi") address=element.textInput.data.idup;
 				import std.string: strip;
-				address=address.strip;
-				startLobbyFromMainMenu(()=>mainMenuActions.joinGame(address));
+				mainMenuJoinAddress=address;
+				openMainMenuDialog("iojG");
+				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct");
+				break;
+			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog
+				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
+				openMainMenuDialog("ipct");
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
@@ -1756,7 +1790,7 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","iojG": // main menu
 				if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
@@ -3953,6 +3987,7 @@ static:
 	void showLobbyClosed(bool booted){ scene.showLobbyClosed(booted); }
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
+	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){ scene.setMainMenuJoinStatus(status,detail); }
 	ref lobbyActions(){ return scene.lobbyActions; }
 	void focusCamera(int id,bool reset=true){
 		scene.focusCamera(id,reset);

@@ -1014,6 +1014,10 @@ struct Joiner{
 		joinSocket.close();
 		joinSocket=null;
 	}
+	void abort(){ // (stops the attempt in progress, if any)
+		if(joinSocket) abortJoin();
+		if(joinFdZerotier!=-1) abortJoinZerotier();
+	}
 	Connection tryJoin(string hostIP, ushort port,bool useZerotier){
 		if(useZerotier) return tryJoinZerotier(hostIP, port);
 		if(!joinSocket){
@@ -1672,6 +1676,10 @@ final class Network(B){
 			players[host].connection.send(Packet.join(settingsData.length),settingsData);
 		});
 		return true;
+	}
+	void abortJoin(){ // (joining from the main menu was canceled, see joinGame)
+		joiner.abort();
+		broadcaster.close();
 	}
 	bool synched(){ return me!=-1&&players[me].status>=PlayerStatus.synched; }
 	bool hostCommitHashReady(){ return players[host].status>=PlayerStatus.commitHashReady; }
