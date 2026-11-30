@@ -1906,6 +1906,10 @@ final class SacScene: Scene{
 				playMenuActionSound();
 				updateForm(formIndex,form.activeIndex);
 				if(formIndex>=forms.length) return;
+			}else{
+				if(form.sacForm.tag=="ipct"&&activeElement.id=="__pi"){
+					mainMenuElementClicked("ipct","nioj");
+				}
 			}
 		}
 		foreach(_;0..keyDown[KEY_ESCAPE]){
