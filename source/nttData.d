@@ -345,7 +345,8 @@ string randomWizardName(){ // random wizard names are in wnam.FLDR/rw00-49.TEXT
 	return "";
 }
 
-immutable string[] formTextFolders=["extracted/local/lang_english/LANG.WAD!/ENGL.LANG/menu.FLDR",
+immutable string[] formTextFolders=["extracted/menus/MENU.WAD!", // ("TCP/IP", "IP:" of the form tcpi; the localized texts that follow take precedence)
+                                    "extracted/local/lang_english/LANG.WAD!/ENGL.LANG/menu.FLDR",
                                     "extracted/local/langp3_english/LNG+.WAD!/addl.LANG"].fixPaths;
 immutable(string)[char[4]] formTexts;
 immutable(string)[char[4]] makeFormTextByTag(bool readFromWads){

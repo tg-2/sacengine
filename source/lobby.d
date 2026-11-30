@@ -1530,7 +1530,8 @@ class Lobby(B){
 		nameComputers();
 		if(network) network.acceptingNewConnections=data.hasOpenSlot; // (the host may have closed all slots)
 		publish();
-		bool canStart=(!network||allPlayersWaiting())&&playersReady();
+		// (the lobby can be opened without a map, e.g. from the main menu: the game only starts once a map is chosen)
+		bool canStart=options.map.length&&(!network||allPlayersWaiting())&&playersReady();
 		bool start=canStart&&(startRequested||!lobbyShown(options)||options.autoStart&&enoughPlayers(options));
 		startRequested=false;
 		if(!start&&lobbyShown(options)) B.showLobby(LobbyView(&data,me,true,canStart,options.map));

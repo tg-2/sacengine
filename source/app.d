@@ -615,6 +615,7 @@ int run(string[] args){
 	configure(options);
 	if(options.slot==int.min) options.slot=options.observer?-1:0;
 	auto mainMenu=!skipMainMenu(options);
+	auto lobbyRandomGod=options.god==God.none; // (a lobby opened from the main menu: god chosen when the game starts, as with --host)
 	if(auto r=finalizeSettings(options,mainMenu)) return r;
 	writeln("SacEngine build ",__DATE__," ",__TIME__,commit.length?text(", commit ",commit):"");
 	import audio;
@@ -680,6 +681,30 @@ int run(string[] args){
 				import nttData:WizardTag;
 				options.wizard=WizardTag.shakti;
 				if(options.host) options.autoStart=true;
+				startLobby();
+				return true;
+			},
+			// multiplayer (forms mply and tcpi): the lobby opens without a map
+			startLocalGame: (){
+				options.lobby=true; // (a local game stops in the lobby, computer players can be added)
+				options.numSlots=max(options.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
+				if(lobbyRandomGod) options.randomGod=true;
+				startLobby();
+				return true;
+			},
+			hostGame: (){
+				if(!options.host){
+					options.host=true;
+					options.numSlots=2; // (as --host)
+				}
+				if(lobbyRandomGod) options.randomGod=true;
+				startLobby();
+				return true;
+			},
+			joinGame: (string address){
+				if(!address.length) return false;
+				options.joinIP=address;
+				if(lobbyRandomGod) options.randomGod=true;
 				startLobby();
 				return true;
 			},
