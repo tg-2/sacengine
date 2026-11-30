@@ -25,6 +25,10 @@ import menutunnel : MenuTunnelRenderer;
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
+	// multiplayer: the lobby (without a map), returns whether it starts
+	bool delegate() startLocalGame; // local game (computer players)
+	bool delegate() hostGame; // TCP/IP: create a game
+	bool delegate(string address) joinGame; // TCP/IP: join the game at this address
 }
 
 final class SacScene: Scene{
@@ -805,6 +809,7 @@ final class SacScene: Scene{
 	bool lobbyFormOpen=false;
 	int lobbyFormSlots=-1;
 	void showLobby(LobbyView view){
+		if(mainMenuOpen) closeMainMenu(false); // (opened from the main menu, its music continues)
 		lobbyView=view;
 		if(!lobbyVisible&&audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus)
 		lobbyVisible=true;
@@ -1605,7 +1610,6 @@ final class SacScene: Scene{
 		auto form=sacFormInstance!DagonBackend("ltit");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "pm_g": element.enabled=false; break; // multiplayer: TODO (forms mply and tcpi, then the lobby)
 				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
 				case "stpo": element.enabled=false; break; // options: TODO
 				case "srev": // version: the original shows "v0678.05.21", here the commit (about as wide)
@@ -1619,16 +1623,26 @@ final class SacScene: Scene{
 		enableMenu();
 		if(audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus, as in the lobby)
 	}
-	void closeMainMenu(){
+	void closeMainMenu(bool stopMusic=true){
 		if(!mainMenuOpen) return;
 		mainMenuOpen=false;
+		mainMenuLobbyPending=false;
 		forms.length=0;
 		formsReplaced();
 		disableMenu();
-		if(audio){
+		if(stopMusic&&audio){
 			audio.stopTheme();
 			audio.switchTheme(Theme.none);
 		}
+	}
+	// multiplayer: the menu stays until the lobby is shown (joining: until connected), meanwhile no other game can be started
+	bool mainMenuLobbyPending=false;
+	void startLobbyFromMainMenu(scope bool delegate() start){
+		if(mainMenuLobbyPending||!start) return;
+		mainMenuLobbyPending=true;
+		foreach(ref form;forms.data) foreach(ref element;form.elements.data)
+			if(element.id.among("lcol","8erc","nioj","p1_g")) element.enabled=false;
+		if(!start()) openMainMenu(mainMenuActions);
 	}
 	// dialogs over titl (1ply, qgam): only the dialog reacts to the mouse and keyboard until it is closed
 	void openMainMenuDialog(char[4] tag){
@@ -1638,10 +1652,12 @@ final class SacScene: Scene{
 			switch(element.id){
 				case "pmcs","ctsc": element.enabled=false; break; // campaign, custom campaign: TODO
 				case "necs": element.enabled=false; break; // scenario: TODO (scenario selection)
+				case "!NAL","teni": element.enabled=false; break; // LAN game (IPX), internet (GameSpy): not supported
 				default: break;
 			}
 		}
 		if(tag=="ylp1") form.activeIndex=1; // (the default, campaign, is disabled: first tutorial instead)
+		if(tag=="ipct") form.focusType(.form.ElementType.entrybox); // (the address can be typed right away)
 		forms~=.move(form);
 		formsReplaced();
 	}
@@ -1653,6 +1669,19 @@ final class SacScene: Scene{
 	void mainMenuElementClicked(char[4] form,char[4] id){
 		switch(id){
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
+			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
+			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
+			case "lcol": startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
+			case "8erc": startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP: create game
+			case "nioj": // TCP/IP: join (address in the entry box ip__)
+				if(!mainMenuActions.joinGame) break;
+				string address=null;
+				foreach(ref element;forms[$-1].elements.data)
+					if(element.id=="__pi") address=element.textInput.data.idup;
+				import std.string: strip;
+				address=address.strip;
+				if(address.length) startLobbyFromMainMenu(()=>mainMenuActions.joinGame(address));
+				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
 				if(!mainMenuActions.startTutorial) break;
@@ -1660,7 +1689,10 @@ final class SacScene: Scene{
 				closeMainMenu();
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions); // (ids are reversed: "10ut" is tu01)
 				break;
-			case "unem","lcnc": closeMainMenuDialog(); break; // cancel
+			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog)
+				if(form=="ipct") openMainMenuDialog("ylpm");
+				else closeMainMenuDialog();
+				break;
 			case "__ko": if(form=="magq") DagonBackend.app.exit(); break;
 			default: break;
 		}
@@ -1724,7 +1756,7 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct": // main menu
 				if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
