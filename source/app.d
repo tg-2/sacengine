@@ -646,9 +646,8 @@ int run(string[] args){
 	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
 	string firstRecordingFilename;
 	int numGames=1;
-	void startLobby(){ // (from the command line or from the main menu)
-		// loadGame!B(options);
-		lobby=makeLobby!B(options); // connects (incl. zerotier and --delay-start) and loads from the main loop
+	void beginLobby(Lobby!B newLobby){
+		lobby=newLobby;
 		import loading: LoadingTask;
 		auto loadingTask=new LoadingTask(options.yieldWhileLoading); // (loading the map can return to the main loop in between)
 		B.addLogicCallback((){
@@ -664,6 +663,46 @@ int run(string[] args){
 			else if(firstRecordingFilename.length) next=numberedRecordingFilename(firstRecordingFilename,++numGames);
 			lobby.restart(options,next);
 		});
+	}
+	void startLobby(){ // (from the command line or from the main menu)
+		// loadGame!B(options);
+		beginLobby(makeLobby!B(options)); // connects (incl. zerotier and --delay-start) and loads from the main loop
+	}
+	// main menu, TCP/IP: Join first only connects (form Gjoi, can be aborted), the lobby is set up once connected
+	Lobby!B joiningLobby=null;
+	void abortJoining(){
+		if(!joiningLobby) return;
+		if(joiningLobby.network){
+			joiningLobby.network.abortJoin();
+			joiningLobby.network.shutdown();
+		}
+		joiningLobby=null;
+		options.joinIP="";
+	}
+	bool joinFromMainMenu(string address){
+		import dagonBackend: MainMenuJoinStatus;
+		if(joiningLobby||lobby) return false;
+		enum broadcast="255.255.255.255"; // (empty address: as --join, the game is found on the local network)
+		options.joinIP=address.length?address:broadcast;
+		auto joining=joiningLobby=makeLobby!B(options);
+		B.setMainMenuJoinStatus(options.joinIP==broadcast?MainMenuJoinStatus.finding:MainMenuJoinStatus.joining);
+		B.addLogicCallback((){
+			if(joiningLobby!is joining) return false; // (aborted)
+			bool connected;
+			try connected=connectLobby(joining,options);
+			catch(Exception e){ // (e.g. an address that cannot be used)
+				stderr.writeln("failed to join: ",e.msg);
+				abortJoining();
+				B.setMainMenuJoinStatus(MainMenuJoinStatus.failed,e.msg);
+				return false;
+			}
+			if(!connected) return true;
+			joiningLobby=null;
+			B.setMainMenuJoinStatus(MainMenuJoinStatus.joined);
+			beginLobby(joining);
+			return false;
+		});
+		return true;
 	}
 	if(mainMenu){
 		import dagonBackend: MainMenuActions;
@@ -702,11 +741,10 @@ int run(string[] args){
 				return true;
 			},
 			joinGame: (string address){
-				options.joinIP=address;
 				if(lobbyRandomGod) options.randomGod=true;
-				startLobby();
-				return true;
+				return joinFromMainMenu(address);
 			},
+			cancelJoin: (){ abortJoining(); },
 		};
 		B.openMainMenu(actions);
 	}else if(!options.noMap||options.host||options.joinIP!=""){
@@ -722,6 +760,7 @@ int run(string[] args){
 		}
 	}+/
 	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
+	scope(exit) abortJoining(); // (quit while joining from the main menu)
 	if(options.recordingFolder.length){
 		if(!options.recordingFilename.length){
 			options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);

@@ -185,6 +185,7 @@ struct RenderInfo(B){
 	int lobbyConfigurationScroll=0, lobbyConfigurationScrollMax=0; // rows that the game configuration in the lobby is scrolled down
 	// game settings form (cgam): maps that the host can choose (element spam, one per line), scrolled down by rows, the chosen one highlighted
 	Array!char gameSettingsMaps;
+	Array!char mainMenuJoinText; // (main menu, form Gjoi: the progress of joining, textbox prog)
 	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
 	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
@@ -6014,6 +6015,37 @@ struct Renderer(B){
 			if(sacElement.id=="tahc") renderLobbyChatLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,info,rc);
 		renderLobbyConfiguration(sacForm,info,rc);
 	}
+	// texts of menu textboxes that are set by the program: lines centered below the title of the textbox
+	void renderMenuTexts(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
+		auto sacForm=form.sacForm;
+		if(sacForm.tag=="iojG") renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining
+	}
+	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc){
+		if(!text.length) return;
+		foreach(ref sacElement;sacForm.sacElements){
+			if(sacElement.id!=elementId) continue;
+			auto position=sacElement.offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
+			auto size=sacElement.size-Vector2f(2.0f*lobbyTextBorder,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
+			auto font=formSacFont!B(FormFont.standard);
+			auto maxRows=lobbyConfigurationRows(size);
+			auto scaling=defaultFormScaling(sacForm,info);
+			auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*position;
+			FormatSettings settings={flowType:FlowType.left,scale:scaling};
+			bindFont(font,rc);
+			setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+			lobbyConfigurationLines(text,size,0,(int index,int first,int rows,const(char)[] line){
+				int row=first;
+				wrapLines(font,line,size.x,(const(char)[] part){
+					scope(exit) row++;
+					if(row<0||row>=maxRows) return;
+					auto width=font.getSize(part,FormatSettings()).x;
+					import std.math: round;
+					drawText(font,part,round(offset.x+scaling*0.5f*(size.x-width)),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels)
+				});
+			});
+			unbindFont(font,rc);
+		}
+	}
 	enum lobbyTextBorder=8.0f, lobbyTextScrollbarWidth=16.0f, lobbyConfigurationTitleHeight=8.0f;
 	// the highlight of a line is centered on its letters
 	static float lobbyHighlightShift(SacFont!B font){ return 0.5f*(font.textTop+font.textBottom-font.lineHeight); }
@@ -6255,6 +6287,7 @@ struct Renderer(B){
 			B.colorHUDMaterialBackend.unbind(null,rc);
 			renderLobbyChat(form,info,rc); // (below the forms that follow, e.g. a dialog)
 			renderGameSettingsMaps(form,info,rc);
+			renderMenuTexts(form,info,rc);
 			renderLobbySlotNumbers(form,info,rc);
 		}
 	}
