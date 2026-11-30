@@ -739,6 +739,14 @@ int run(string[] args){
 				startLobby();
 				return true;
 			},
+			// scenario screen (form g_1p): a map of maps/Scenario, started right away as the tutorials
+			startScenario: (string map){
+				options.map=map;
+				options.gameMode=GameMode.scenario;
+				if(options.host) options.autoStart=true;
+				startLobby();
+				return true;
+			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
 				options.lobby=true; // (a local game stops in the lobby, computer players can be added)
