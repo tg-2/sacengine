@@ -31,6 +31,7 @@ struct MainMenuActions{
 	bool delegate() hostGame; // TCP/IP: create a game
 	bool delegate(string address) joinGame; // TCP/IP: join the game at this address (empty: as --join), see setMainMenuJoinStatus
 	void delegate() cancelJoin; // (while joining)
+	void delegate() leaveGame; // back to the main menu: the application discards the game or lobby (saving its recording)
 }
 // main menu, form Gjoi: progress of joining a game (the lobby is shown once joined)
 enum MainMenuJoinStatus{
@@ -820,7 +821,7 @@ final class SacScene: Scene{
 	void showLobby(LobbyView view){
 		if(mainMenuOpen) closeMainMenu(false); // (opened from the main menu, its music continues)
 		lobbyView=view;
-		if(!lobbyVisible&&audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus)
+		if(!lobbyVisible&&audio&&options.lobbyMusic) audio.finishTheme(Theme.menu); // (music of the original's menus; menu and lobby: no change)
 		lobbyVisible=true;
 	}
 	// lines of the lobby chat (from their parts), kept in info.lobbyChat until the lobby is hidden
@@ -1654,7 +1655,7 @@ final class SacScene: Scene{
 		forms~=.move(form);
 		mainMenuOpen=true;
 		enableMenu();
-		if(audio&&options.lobbyMusic) audio.switchTheme(Theme.menu); // (music of the original's menus, as in the lobby)
+		if(audio&&options.lobbyMusic) audio.finishTheme(Theme.menu); // (music of the original's menus, as in the lobby; after a game: once its theme has ended)
 	}
 	void closeMainMenu(bool stopMusic=true){
 		if(!mainMenuOpen) return;
@@ -1724,8 +1725,8 @@ final class SacScene: Scene{
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
 			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
-			case "lcol": startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
-			case "8erc": startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP: create game
+			case "lcol": mainMenuReturnTo="ylpm"; startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
+			case "8erc": mainMenuReturnTo="ipct"; startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP: create game
 			case "nioj": // TCP/IP: join (address in the entry box ip__), progress in the form Gjoi
 				if(!mainMenuActions.joinGame) break;
 				string address=null;
@@ -1733,6 +1734,7 @@ final class SacScene: Scene{
 					if(element.id=="__pi") address=element.textInput.data.idup;
 				import std.string: strip;
 				mainMenuJoinAddress=address;
+				mainMenuReturnTo="ipct";
 				openMainMenuDialog("iojG");
 				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct");
 				break;
@@ -1744,6 +1746,7 @@ final class SacScene: Scene{
 			case "necs": openScenarioForm(); break; // scenario screen
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
 				if(!mainMenuActions.startTutorial) break;
+				mainMenuReturnTo="ylp1";
 				auto actions=mainMenuActions;
 				closeMainMenu();
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions); // (ids are reversed: "10ut" is tu01)
@@ -1756,6 +1759,121 @@ final class SacScene: Scene{
 			case "__ko":
 				if(form=="magq") DagonBackend.app.exit();
 				else if(form=="p1_g") startChosenScenario(); // start
+				break;
+			default: break;
+		}
+	}
+
+	// back to the screen of the main menu that started the game: Cancel in the lobby, the host left or booted this player,
+	// end of the game (victory/defeat form), Exit in the game menu; a game from the command line quits instead, as before
+	char[4] mainMenuReturnTo="ltit";
+	bool leaveGamePending=false;
+	void leaveGame(){ leaveGamePending=true; } // (at the start of the next update, when the game is no longer in use)
+	void leaveGameNow(){
+		if(!mainMenuActions.leaveGame){
+			DagonBackend.app.exit();
+			return;
+		}
+		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
+		resetGame();
+		auto target=mainMenuReturnTo;
+		openMainMenu(mainMenuActions);
+		if(target=="p1_g") openScenarioForm();
+		else if(target!="ltit") openMainMenuDialog(target);
+	}
+	// the scene without a game, as at the start (the music continues, see openMainMenu)
+	void resetGame(){
+		forms.length=0;
+		formsReplaced();
+		disableMenu();
+		endFormOpen=false;
+		endFormAction=0;
+		gameEnded=false;
+		screenFade=info.screenFade=0.0f;
+		setListenerGain(1.0f);
+		hostQuitFormOpen=false;
+		lobbyFormOpen=false;
+		lobbyFormSlots=-1;
+		lobbyBootSlot=lobbyBootPlayer=-1;
+		lobbyView=LobbyView.init;
+		info.lobbyChat.length=0;
+		lobbyVisible=false;
+		lobbyActions.length=0;
+		lobbyNetwork=null;
+		lobbyNumSlots=-1;
+		closeGameSettingsMaps();
+		if(audio) audio.stopGameSounds();
+		loadingScreenDone=loadingSampleStarted=false;
+		loadingStatus=typeof(loadingStatus).init;
+		info.loadingScreenVisible=false;
+		info.startCountdownProgress=float.nan;
+		info.synchronizationRows.length=0;
+		info.triggerCinematicsAmount=0.0f;
+		triggerHistoryVisible=false;
+		triggerHistorySelection=-1;
+		triggerDismissedTipSide=triggerDismissedTipStartTick=-1;
+		triggerDismissedTipText=0;
+		triggerModalMouseSaved=triggerMouseReleaseCaptured=false;
+		triggerAskFormRunId=-1;
+		triggerAskFormOpen=false;
+		triggerCameraStartCursor=0;
+		triggerCameraLocalActive=triggerCameraRevisionValid=triggerCameraPoseValid=triggerCameraSavedValid=false;
+		triggerCameraZoomRevisionValid=triggerCameraSavedTargetZoomValid=false;
+		triggerShakeLocalCursor=0;
+		triggerProjectionValid=false;
+		advisorCooldowns=AdvisorCooldowns.init;
+		lastSelectedId=lastSelectedFrame=0;
+		controller=null;
+		setState(null);
+		mapThemePending=false;
+		renderSlot=renderSide=-1;
+		DagonBackend.releaseMouse();
+	}
+	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
+	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
+	// leaves the game (see leaveGame); objectives, history, saving, loading and options are not supported yet
+	bool openGameMenu(){
+		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
+		bool surrender=controller.network&&canSurrender();
+		auto form=sacFormInstance!DagonBackend("unmg");
+		foreach(ref element;form.elements.data){
+			switch(element.id){
+				case "jbov","tsih","mags","magl","stpo": element.enabled=false; break; // TODO
+				case "rrus": element.visible=element.enabled=surrender; break;
+				case "tixe": element.visible=element.enabled=!surrender; break;
+				default: break;
+			}
+		}
+		forms~=.move(form);
+		formsReplaced();
+		enableMenu();
+		return true;
+	}
+	bool canSurrender(){ return state&&controller&&renderSide!=-1&&!observing&&!state.current.isDefeated(renderSide); }
+	void closeGameMenu(){
+		forms.length=0;
+		formsReplaced();
+		disableMenu();
+	}
+	void gameMenuElementClicked(char[4] form,char[4] id){
+		switch(id){
+			case "lcnc": closeGameMenu(); break; // back to the game
+			case "tixe": closeGameMenu(); leaveGame(); break; // exit
+			case "rrus": // surrender (asks first)
+				if(!canSurrender()) break;
+				forms.length=0;
+				forms~=sacFormInstance!DagonBackend("rrus");
+				formsReplaced();
+				break;
+			case "kous": // surrender
+				closeGameMenu();
+				if(canSurrender()) controller.addCommand(Command!DagonBackend(renderSide));
+				break;
+			case "onus": // do not surrender: back to the game menu
+				forms.length=0;
+				formsReplaced();
+				disableMenu();
+				openGameMenu();
 				break;
 			default: break;
 		}
@@ -1802,6 +1920,7 @@ final class SacScene: Scene{
 		auto map=info.gameSettingsMapSelection;
 		if(!mainMenuActions.startScenario||map<0||map>=gameSettingsMapPaths.length) return;
 		auto path=gameSettingsMapPaths[map];
+		mainMenuReturnTo="p1_g";
 		auto actions=mainMenuActions;
 		closeGameSettingsMaps();
 		info.scenarioMapInfo.length=0;
@@ -1871,7 +1990,8 @@ final class SacScene: Scene{
 		}else if(mouse.menuMode){
 			menuControl(dt);
 		}else if(!triggerCameraInputCaptured()){
-			gameControl(dt);
+			if(keyDown[KEY_ESCAPE]&&openGameMenu()) keyDown[KEY_ESCAPE]=0;
+			else gameControl(dt);
 		}
 		keyDown[]=0;
 		keyUp[]=0;
@@ -1899,7 +2019,7 @@ final class SacScene: Scene{
 					if(formIndex+1<forms.length) break; // (another form is open, e.g. the game settings)
 					if(id=="trts") lobbyAction(LobbyAction(LobbyActionType.start));
 					else if(id=="tesg") openGameSettingsForm();
-					else if(id=="lcnc") DagonBackend.app.exit(); // (cancel: quit)
+					else if(id=="lcnc") leaveGame(); // (cancel: back to the main menu, or quit)
 					else lobbyElementClicked(elementIndex);
 				}
 				break;
@@ -1922,7 +2042,11 @@ final class SacScene: Scene{
 				break;
 			case "tuqh","toob": // host has quit, booted by the host
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
-					DagonBackend.app.exit();
+					leaveGame(); // (back to the main menu, or quit)
+				break;
+			case "unmg","rrus": // game menu, surrender?
+				if(elementIndex<forms[formIndex].elements.length)
+					gameMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
 			case "cniw","rniw","esol","nsol": // victory/defeat
 				if(elementIndex<forms[formIndex].elements.length)
@@ -3649,7 +3773,7 @@ final class SacScene: Scene{
 		auto action=endFormAction;
 		endFormAction=0;
 		if(action=="ttsr") restartGame();
-		else DagonBackend.app.exit(); // (the original returns to its menu)
+		else leaveGame(); // (as the original: back to the main menu; a game from the command line quits)
 	}
 	bool delegate() canRestartGame=null;
 	void delegate() restartGameCallback=null; // new game (state and controller) from the same game initialization, see Lobby.restart
@@ -3665,6 +3789,10 @@ final class SacScene: Scene{
 	override void onUpdate(Duration dt){
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
+		if(leaveGamePending){
+			leaveGamePending=false;
+			leaveGameNow();
+		}
 		//writeln(DagonBackend.getTotalGPUMemory()," ",DagonBackend.getAvailableGPUMemory());
 		//writeln(eventManager.fps);
 		bool captured=triggerInputCaptured();

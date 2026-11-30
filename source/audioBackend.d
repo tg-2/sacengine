@@ -121,8 +121,19 @@ final class AudioBackend(B){
 		themeAfter=Theme.none;
 		themeGain=1.0f;
 	}
+	// the current theme plays to its end, then next (at once if no theme is playing; nothing changes if next is playing)
+	void finishTheme(Theme next){
+		if(currentTheme==Theme.none){
+			themeAfter=Theme.none;
+			switchTheme(next);
+		}else if(currentTheme==next){
+			nextTheme=next;
+			themeAfter=Theme.none;
+		}else themeAfter=next;
+	}
 	enum fadeOutTime=0.5f;
 	void stopTheme(){
+		themeAfter=Theme.none; // (also no theme that was to follow)
 		if(currentTheme==Theme.none) return;
 		themeGain=0.0f;
 		themes[currentTheme].stop();
@@ -377,6 +388,25 @@ final class AudioBackend(B){
 	void loopingSoundSetup(StaticObject!B object){
 		auto sound=object.sacObject.loopingSound;
 		if(sound!="\0\0\0\0") loopSoundAt(sound,object.id,0.75f);
+	}
+	// leaving a game: its sounds stop (the music continues)
+	void stopGameSounds(){
+		foreach(i;0..sounds0.length) sounds0[i].source.release();
+		sounds0.length=0;
+		foreach(i;0..sounds1.length) sounds1[i].source.release();
+		sounds1.length=0;
+		foreach(i;0..sounds2.length) sounds2[i].source.release();
+		sounds2.length=0;
+		foreach(i;0..sounds3.length) sounds3[i].source.release();
+		sounds3.length=0;
+		foreach(i;0..oldSounds3.length) oldSounds3[i].source.release();
+		oldSounds3.length=0;
+		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
+		triggerSounds.length=0;
+		while(!dialogQueue.empty) dialogQueue.popBack();
+		dialogSource.stop();
+		currentDialogSound=DialogSound.init;
+		stopLoadingSample();
 	}
 	void deleteLoopingSounds(){
 		foreach(i;0..sounds3.length)
