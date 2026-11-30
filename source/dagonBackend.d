@@ -1150,6 +1150,20 @@ final class SacScene: Scene{
 				put(": ");
 				put(sformat(buffer[],"%1.2f",botDamageFactor));
 			}
+			if(friendlyDamageFactor!=0.5f){
+				import std.format: sformat;
+				char[24] buffer;
+				line(label("madf","Friendly damage"));
+				put(": ");
+				put(sformat(buffer[],"%1.2f",friendlyDamageFactor));
+			}
+			if(gibChance!=0.0f){
+				import std.format: sformat;
+				char[24] buffer;
+				line(label("cbig","Gib chance"));
+				put(": ");
+				put(sformat(buffer[],"%1.2f",gibChance));
+			}
 			if(shuffleAltars) line("Shuffle altars");
 			if(shuffleSides) line(label("clpr","Random altar"));
 			if(shuffleSlots) line("Shuffle slots");
@@ -1172,19 +1186,20 @@ final class SacScene: Scene{
 		return true;
 	}
 	// game settings form of the original (cgam), opened by the host with the lobby's "Game settings" button: shows the settings of the lobby,
-	// OK sets them (setSettings); the sliders and checkboxes of settings that sacengine does not have are disabled
+	// OK sets them (setSettings)
 	LobbySettings gameSettings; // (as changed in the form)
 	static struct GameSettingsSlider{ int low,high,divisor; } // (value shown: integer if divisor is 0, otherwise divided by it)
 	// sliders in the order of the form: starting souls, min. level, max. level, gib chance, experience rate, friendly damage, damage of computer players
-	static immutable GameSettingsSlider[7] gameSettingsSliders=[{0,LobbySettings.maxSoulsSetting,0},{1,LobbySettings.maxLevelSetting,0},{1,LobbySettings.maxLevelSetting,0},{0,128,32},{0,128,32},{0,128,64},{32,128,64}];
-	enum gameSettingsGibChance=3, gameSettingsFriendlyDamage=5; // (disabled)
+	static immutable GameSettingsSlider[7] gameSettingsSliders=[{0,LobbySettings.maxSoulsSetting,0},{1,LobbySettings.maxLevelSetting,0},{1,LobbySettings.maxLevelSetting,0},{0,128,32},{0,128,32},{0,128,128},{32,128,64}]; // (friendly damage: the factor, the original shows twice it)
 	bool gameSettingsFormOpen(){ return forms.length>1&&forms[$-1].sacForm.tag=="magc"; }
 	int gameSettingsSliderValue(int slider){
 		with(gameSettings) switch(slider){
 			case 0: return souls!=-1?souls:options.souls;
 			case 1: return minLevel!=-1?minLevel:options.minLevel;
 			case 2: return maxLevel!=-1?maxLevel:options.maxLevel;
+			case 3: import std.math: round; return cast(int)round(32.0f*gibChance);
 			case 4: import std.math: round; return cast(int)round(32.0f*(xpRate>=0.0f?xpRate:options.xpRate));
+			case 5: import std.math: round; return cast(int)round(128.0f*friendlyDamageFactor);
 			case 6: import std.math: round; return cast(int)round(64.0f*botDamageFactor);
 			default: return gameSettingsSliders[slider].divisor; // (1.00)
 		}
@@ -1195,7 +1210,9 @@ final class SacScene: Scene{
 			// (the other level bound is snapped to this one if it would be on the wrong side)
 			case 1: level=minLevel=value; if(maxLevel==-1) maxLevel=options.maxLevel; if(maxLevel<value) maxLevel=value; break;
 			case 2: maxLevel=value; if(minLevel==-1) minLevel=options.minLevel; if(minLevel>value) minLevel=value; break;
+			case 3: gibChance=value/32.0f; break;
 			case 4: xpRate=value/32.0f; break;
+			case 5: friendlyDamageFactor=value/128.0f; break;
 			case 6: botDamageFactor=value/64.0f; break;
 			default: break;
 		}
@@ -1320,7 +1337,6 @@ final class SacScene: Scene{
 		forEachGameSettingsElement((int i,int slider){
 			auto element=&forms[$-1].elements[i];
 			if(slider!=-1){
-				bool disabled=slider==gameSettingsGibChance||slider==gameSettingsFriendlyDamage;
 				static immutable char[4][7] labels=["rpsn","niml","xaml","cbig","trpx","madf","mdia"];
 				switch(element.id){
 					case "eman": setElementText(*element,formTexts.get(labels[slider],"")); break;
@@ -1328,7 +1344,6 @@ final class SacScene: Scene{
 						auto range=gameSettingsSliders[slider];
 						element.knobSteps=range.high-range.low;
 						(*element).setKnobPosition(float(gameSettingsSliderValue(slider)-range.low)/(range.high-range.low));
-						element.enabled=!disabled;
 						break;
 					default: break;
 				}

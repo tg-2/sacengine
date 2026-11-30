@@ -112,6 +112,8 @@ struct Options{
 	bool collectAlliedSouls=false;
 	bool friendlyFire=true;
 	bool alwaysGib=false;
+	float friendlyDamageFactor=0.5f; // (damage dealt to allies)
+	float gibChance=0.0f; // (killed creatures may be gibbed at random, as in the original: 0.02·gibChance² at most)
 	bool mapWizards=false;
 	bool mapCreatures=true;
 	bool mapSouls=true;
