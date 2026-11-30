@@ -4238,7 +4238,14 @@ static:
 	BoneInstanceBuffer makeBoneInstanceBuffer(){ return New!BoneInstanceBuffer(scene.assetManager); }
 	void setBoneInstances(BoneInstanceBuffer buffer,BoneInstance[] instances){ buffer.set(instances); }
 	// draw the instances of buffer with a mesh and a material of the model (or its shadow material)
-	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc){
+	void setPoseTableValues(PoseTable poses,float[] matrices){ poses.table.set(matrices); }
+	// alpha and energy of a material as the shadeless backends bind them
+	float materialAlpha(Material material){
+		if(auto itransparency="transparency" in material.inputs) return itransparency.asFloat;
+		return 1.0f;
+	}
+	float materialEnergy(Material material){ return ("energy" in material.inputs).asFloat; }
+	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc,bool culling=true){
 		GenericMaterialBackend backend;
 		if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
 		else if(material.backend is scene.shadelessBoneMaterialBackend) backend=scene.instancedShadelessBoneMaterialBackend;
@@ -4247,6 +4254,7 @@ static:
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
+		if(!culling) disableCulling();
 		if(auto b=cast(InstancedBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedShadelessBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);

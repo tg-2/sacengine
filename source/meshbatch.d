@@ -63,3 +63,72 @@ struct MeshBatch(B){
 		numGroups=0;
 	}
 }
+
+// Effects with bone meshes whose pose is computed per object (lightning, vines, tethers, spirits, walls, ...): each
+// object adds its pose, multiplied by the model matrix it used to set for a single draw, to a pose table; the batch
+// draws each mesh once with all its objects, with the instanced creature backends.
+struct BoneBatch(B){
+	static struct Group{
+		B.BoneMesh mesh;
+		Array!(B.BoneInstance) instances;
+		B.BoneInstanceBuffer buffer;
+	}
+	Array!Group groups;
+	size_t numGroups=0;
+	Array!float poseValues; // 4 columns per matrix
+	int numMatrices=0;
+	B.PoseTable poses;
+
+	// model*pose[b] for each bone; alpha, energy: NaN to keep those of the material (if one of them is given, the
+	// other one is the one of the material, as the backend binds it)
+	void add(B.BoneMesh mesh,Matrix4f model,Matrix4f[] pose,Vector4f information,float alpha=float.nan,float energy=float.nan){
+		B.BoneInstance instance;
+		instance.position=Vector3f(0.0f,0.0f,0.0f);
+		instance.scale=1.0f;
+		instance.rotation=Quaternionf.identity();
+		instance.information=information;
+		instance.poseIndex=numMatrices;
+		if(alpha==alpha||energy==energy){
+			instance.alpha=alpha;
+			instance.energy=energy;
+			instance.hasAlphaEnergy=1.0f;
+		}
+		foreach(ref matrix;pose){
+			auto m=model*matrix;
+			foreach(x;m.arrayof) poseValues~=x;
+			numMatrices++;
+		}
+		foreach(ref group;groups.data[0..numGroups]){
+			if(group.mesh is mesh){
+				group.instances~=instance;
+				return;
+			}
+		}
+		if(numGroups==groups.length) groups~=Group.init;
+		auto group=&groups[numGroups++];
+		group.mesh=mesh;
+		group.instances.length=0;
+		group.instances~=instance;
+	}
+
+	// draw what was added with the material, one draw call per mesh (culling: false to draw without face culling)
+	void flush(B.Material material,B.RenderContext rc,bool culling=true){
+		if(!numGroups) return;
+		if(!poses) poses=B.makePoseTable(poseValues.data,1);
+		else B.setPoseTableValues(poses,poseValues.data);
+		auto materialAlpha=B.materialAlpha(material), materialEnergy=B.materialEnergy(material);
+		foreach(ref group;groups.data[0..numGroups]){
+			foreach(ref instance;group.instances.data){
+				if(instance.alpha!=instance.alpha) instance.alpha=materialAlpha;
+				if(instance.energy!=instance.energy) instance.energy=materialEnergy;
+			}
+			if(!group.buffer) group.buffer=B.makeBoneInstanceBuffer();
+			B.setBoneInstances(group.buffer,group.instances.data);
+			B.drawCreatures(material,poses,group.buffer,group.mesh,null,rc,culling);
+			group.instances.length=0;
+		}
+		numGroups=0;
+		poseValues.length=0;
+		numMatrices=0;
+	}
+}
