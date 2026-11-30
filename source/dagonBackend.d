@@ -1110,7 +1110,7 @@ final class SacScene: Scene{
 					putNumber(size);
 				}
 			}
-			if(level!=-1&&level!=minLevel) setting("Level",level);
+			if(level!=-1&&level!=minLevel) setting(label("#lvl","Level"),level);
 			if(minLevel!=-1) setting(label("niml","Min. level"),minLevel);
 			if(maxLevel!=-1) setting(label("xaml","Max. level"),maxLevel);
 			if(souls!=-1) setting(label("rpsn","Starting souls"),souls);
