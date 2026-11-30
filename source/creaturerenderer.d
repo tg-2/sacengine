@@ -26,8 +26,10 @@ struct CreatureRenderer(B){
 		B.PoseTable poses;
 		Array!int animationOffsets; // first pose of each animation in the pose table
 		Instances[2] sets; // by RenderMode of the MovingObjects
+		Instances speedUpShadows;
 	}
 	Array!(Model*) models;
+	Array!(Model*) speedUpShadowModels; // models with speed-up shadows added since the last drawSpeedUpShadows
 
 	private Model* model(SacObject!B sacObject){
 		foreach(m;models.data) if(m.sacObject is sacObject) return m;
@@ -55,6 +57,7 @@ struct CreatureRenderer(B){
 			if(!values.length) foreach(k;0..16) values~=Matrix4f.identity.arrayof[k];
 			m.poses=B.makePoseTable(values.data,numBones);
 			foreach(ref set;m.sets) set.buffer=B.makeBoneInstanceBuffer();
+			m.speedUpShadows.buffer=B.makeBoneInstanceBuffer();
 		}
 		models~=m;
 		return m;
@@ -115,6 +118,40 @@ struct CreatureRenderer(B){
 			}
 		}
 		B.setBoneInstances(set.buffer,set.instances.data);
+	}
+
+	// speed-up shadows: as before, the transparent materials of the creature with alpha 0.3 and energy 10, its bulk,
+	// petrified and slimed look; returns false if the model cannot be drawn instanced (the renderer draws it)
+	bool addSpeedUpShadow(SacObject!B sacObject,ref SpeedUpShadow!B shadow,bool petrified,bool slimed,float bulk,Vector4f information,bool fasterStandupTimes){
+		auto m=model(sacObject);
+		if(!m.supported) return false;
+		if(!m.speedUpShadows.instances.length) speedUpShadowModels~=m;
+		B.BoneInstance instance;
+		instance.position=shadow.position;
+		instance.scale=shadow.scale;
+		instance.rotation=shadow.rotation;
+		instance.information=information;
+		auto animation=sacObject.renderAnimationState(shadow.animationState,fasterStandupTimes);
+		instance.poseIndex=(m.animationOffsets[animation]+shadow.frame/updateAnimFactor)*m.poses.numBones;
+		instance.bulk=bulk;
+		instance.petrified=petrified?1.0f:0.0f;
+		instance.alpha=0.3f;
+		instance.energy=10.0f;
+		instance.hasAlphaEnergy=1.0f;
+		instance.slimed=slimed?1.0f:0.0f;
+		m.speedUpShadows.instances~=instance;
+		return true;
+	}
+	void drawSpeedUpShadows(B.Texture slimeTexture,B.RenderContext rc){
+		foreach(m;speedUpShadowModels.data){
+			auto set=&m.speedUpShadows;
+			B.setBoneInstances(set.buffer,set.instances.data);
+			auto sacObject=m.sacObject;
+			foreach(i,material;sacObject.transparentMaterials) // (all parts, as before)
+				if(material) B.drawCreatures(material,m.poses,set.buffer,sacObject.saxsi.meshes[i],slimeTexture,rc);
+			set.instances.length=0;
+		}
+		speedUpShadowModels.length=0;
 	}
 
 	// draws the creatures of objects that can be drawn instanced; returns for each index whether it was handled

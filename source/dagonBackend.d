@@ -4219,7 +4219,7 @@ static:
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
 		if(auto b=cast(InstancedBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
-		else if(auto b=cast(InstancedShadelessBoneBackend)backend) b.setPoseTable(poses);
+		else if(auto b=cast(InstancedShadelessBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);
 		auto sacMesh=cast(SacrificeBoneMesh)mesh;
 		if(sacMesh&&SacrificeBoneMesh.hideSxmdSeams&&sacMesh.seamFaceCount) buffer.draw(mesh,sacMesh.seamFaceStart,sacMesh.seamFaceCount);
