@@ -1,9 +1,11 @@
 // Creatures drawn with instancing: the poses of all animation frames of a model are uploaded once into a pose table
 // (dagon PoseTable); once per rendered frame the creatures of each model are collected into an instance buffer
-// (transformation, frame index, information, bulk, petrified); one draw call per model and part in each pass.
-// Creatures with rare special cases (slimed, vined, changed by a mod) are drawn by the renderer as before.
+// (transformation, frame index, information, bulk, petrified, slimed, alpha and energy of transparent creatures);
+// one draw call per model and part in each pass. Vined creatures get a second instance where they were before the
+// teleport. Only creatures changed by a mod (CreatureOverride) are left to the renderer.
 module creaturerenderer;
 
+import std.math: isNaN;
 import dlib.math;
 import std.algorithm: max;
 import util;
@@ -11,16 +13,19 @@ import state, sacobject;
 import renderer: CreatureOverride;
 
 struct CreatureRenderer(B){
-	static struct Model{
-		SacObject!B sacObject;
-		bool supported; // all materials have backends with an instanced version
-		B.PoseTable poses;
-		Array!int animationOffsets; // first pose of each animation in the pose table
+	static struct Instances{ // creatures of a model in opaque or transparent mode
 		B.BoneInstanceBuffer buffer;
 		ulong preparedFrame=ulong.max;
 		Array!(B.BoneInstance) instances;
 		Array!bool instanced; // per index in the MovingObjects: drawn instanced (or hidden)
 		int numRemaining; // creatures left to the renderer
+	}
+	static struct Model{
+		SacObject!B sacObject;
+		bool supported; // all materials have backends with an instanced version
+		B.PoseTable poses;
+		Array!int animationOffsets; // first pose of each animation in the pose table
+		Instances[2] sets; // by RenderMode of the MovingObjects
 	}
 	Array!(Model*) models;
 
@@ -49,28 +54,28 @@ struct CreatureRenderer(B){
 			}
 			if(!values.length) foreach(k;0..16) values~=Matrix4f.identity.arrayof[k];
 			m.poses=B.makePoseTable(values.data,numBones);
-			m.buffer=B.makeBoneInstanceBuffer();
+			foreach(ref set;m.sets) set.buffer=B.makeBoneInstanceBuffer();
 		}
 		models~=m;
 		return m;
 	}
 
 	// instances of the creatures of objects for the current frame (the same in all passes of the frame)
-	private void prepare(ref MovingObjects!(B,RenderMode.opaque) objects,Model* m,bool changedModel,CreatureOverride!B[] overrides,ObjectState!B state,int renderSide){
-		if(m.preparedFrame==B.renderFrame) return;
-		m.preparedFrame=B.renderFrame;
-		m.instances.length=0;
-		m.instanced.length=objects.length;
-		m.numRemaining=0;
+	private void prepare(RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,Model* m,ref Instances set,bool changedModel,CreatureOverride!B[] overrides,bool slimeTexture,ObjectState!B state,int renderSide){
+		if(set.preparedFrame==B.renderFrame) return;
+		set.preparedFrame=B.renderFrame;
+		set.instances.length=0;
+		set.instanced.length=objects.length;
+		set.numRemaining=0;
 		bool fasterStandupTimes=state.fasterStandupTimes;
 		auto sacObject=objects.sacObject;
 		foreach(j;0..objects.length){
 			auto id=objects.ids[j];
+			bool changed=false;
+			if(changedModel) foreach(ref change;overrides) if(change.id==id) changed=true;
+			if(changed){ set.instanced[j]=false; set.numRemaining++; continue; }
+			set.instanced[j]=true;
 			auto effects=&objects.creatureStatss[j].effects;
-			bool special=effects.slimed||effects.vined;
-			if(changedModel) foreach(ref change;overrides) if(change.id==id) special=true;
-			if(special){ m.instanced[j]=false; m.numRemaining++; continue; }
-			m.instanced[j]=true;
 			auto side=objects.sides[j];
 			auto mode=objects.creatureStates[j].mode;
 			if(renderSide!=side&&mode.isGhost) continue;
@@ -86,31 +91,53 @@ struct CreatureRenderer(B){
 			auto frame=objects.frames[j]/updateAnimFactor;
 			instance.poseIndex=(m.animationOffsets[animation]+frame)*m.poses.numBones;
 			instance.bulk=effects.bulk;
-			instance.petrified=effects.stoneEffect?1.0f:0.0f;
 			instance.castsShadow=effects.stealth?0.0f:1.0f;
-			m.instances~=instance;
+			static if(objectMode==RenderMode.opaque){
+				instance.petrified=effects.stoneEffect?1.0f:0.0f;
+				instance.slimed=effects.slimed&&slimeTexture?1.0f:0.0f;
+			}else{ // (as before: no petrified or slimed look)
+				instance.alpha=objects.alphas[j];
+				instance.energy=objects.energies[j];
+				instance.hasAlphaEnergy=1.0f;
+			}
+			set.instances~=instance;
+			if(effects.vined){ // drawn a second time where it was before the teleport (as before)
+				foreach(ref vines;state.obj.opaqueObjects.effects.graspingViness.data){
+					if(vines.creature!=id) continue;
+					if(isNaN(vines.preTeleportPosition.x)) break;
+					auto preTeleportPosition=vines.preTeleportPosition;
+					auto position=objects.positions[j];
+					auto z=state.getHeight(preTeleportPosition)+position.z-state.getHeight(position);
+					instance.position=preTeleportPosition+Vector3f(0.0f,0.0f,z);
+					set.instances~=instance;
+					break;
+				}
+			}
 		}
-		B.setBoneInstances(m.buffer,m.instances.data);
+		B.setBoneInstances(set.buffer,set.instances.data);
 	}
 
 	// draws the creatures of objects that can be drawn instanced; returns for each index whether it was handled
 	// (null: none), and how many creatures are left to the renderer
-	bool[] draw(RenderMode mode)(ref MovingObjects!(B,RenderMode.opaque) objects,bool changedModel,CreatureOverride!B[] overrides,ObjectState!B state,int renderSide,B.RenderContext rc,out int numRemaining){
+	bool[] draw(RenderMode mode,RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,bool changedModel,CreatureOverride!B[] overrides,B.Texture slimeTexture,ObjectState!B state,int renderSide,B.RenderContext rc,out int numRemaining){
 		auto m=model(objects.sacObject);
 		if(!m.supported){ numRemaining=objects.length; return null; }
-		prepare(objects,m,changedModel,overrides,state,renderSide);
-		numRemaining=m.numRemaining;
-		if(m.instances.length){
+		auto set=&m.sets[objectMode];
+		prepare(objects,m,*set,changedModel,overrides,!!slimeTexture,state,renderSide);
+		numRemaining=set.numRemaining;
+		if(set.instances.length){
 			auto sacObject=objects.sacObject;
-			auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.materials;
-			foreach(i,material;materials){ // (as the renderer selects the parts)
+			// (as the renderer selects the parts)
+			static if(objectMode==RenderMode.opaque) auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.materials;
+			else auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.transparentMaterials;
+			foreach(i,material;materials){
 				if(!material) continue;
 				auto blending=B.blending(material);
 				if((mode==RenderMode.transparent)!=(blending==B.Blending.Additive||blending==B.Blending.Transparent)) continue;
 				if(rc.shadowMode&&blending==B.Blending.Additive) continue;
-				B.drawCreatures(material,m.poses,m.buffer,sacObject.saxsi.meshes[i],rc);
+				B.drawCreatures(material,m.poses,set.buffer,sacObject.saxsi.meshes[i],slimeTexture,rc);
 			}
 		}
-		return m.instanced.data;
+		return set.instanced.data;
 	}
 }

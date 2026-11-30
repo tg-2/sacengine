@@ -4195,6 +4195,10 @@ static:
 			if(!mat) continue;
 			if(mat.backend !is scene.boneMaterialBackend && mat.backend !is scene.shadelessBoneMaterialBackend) return false;
 		}
+		foreach(mat;sobj.transparentMaterials){
+			if(!mat) continue;
+			if(mat.backend !is scene.boneMaterialBackend && mat.backend !is scene.shadelessBoneMaterialBackend) return false;
+		}
 		foreach(mat;sobj.shadowMaterials){
 			if(!mat) continue;
 			if(mat.backend !is scene.shadowMap.bsb) return false;
@@ -4205,7 +4209,7 @@ static:
 	BoneInstanceBuffer makeBoneInstanceBuffer(){ return New!BoneInstanceBuffer(scene.assetManager); }
 	void setBoneInstances(BoneInstanceBuffer buffer,BoneInstance[] instances){ buffer.set(instances); }
 	// draw the instances of buffer with a mesh and a material of the model (or its shadow material)
-	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,RenderContext rc){
+	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc){
 		GenericMaterialBackend backend;
 		if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
 		else if(material.backend is scene.shadelessBoneMaterialBackend) backend=scene.instancedShadelessBoneMaterialBackend;
@@ -4214,7 +4218,7 @@ static:
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
-		if(auto b=cast(InstancedBoneBackend)backend) b.setPoseTable(poses);
+		if(auto b=cast(InstancedBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedShadelessBoneBackend)backend) b.setPoseTable(poses);
 		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);
 		auto sacMesh=cast(SacrificeBoneMesh)mesh;
