@@ -1793,26 +1793,23 @@ struct Renderer(B){
 					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCastings.length||objects.rituals.length)){
+					auto batch=&self.meshBatch;
 					auto centerMat=self.vortex.redCenterMat;
 					void renderRedCenter(ref RedVortex vortex){
-						centerMat.backend.setSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc);
 						auto mesh=self.vortex.getCenterFrame(vortex.frame%self.vortex.numRimFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc));
 					}
 					auto rimMat=self.vortex.redRimMat;
 					void renderRedRim(ref RedVortex vortex){
-						rimMat.backend.setSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc);
 						auto mesh=self.vortex.getRimFrame(vortex.frame%self.vortex.numRimFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc));
 					}
-					centerMat.bind(rc);
 					foreach(j;0..objects.sacDocCastings.length) renderRedCenter(objects.sacDocCastings[j].vortex);
 					foreach(j;0..objects.rituals.length) if(!isNaN(objects.rituals[j].vortex.position.x)) renderRedCenter(objects.rituals[j].vortex);
-					centerMat.unbind(rc);
-					rimMat.bind(rc);
+					batch.flush(centerMat,rc);
 					foreach(j;0..objects.sacDocCastings.length) renderRedRim(objects.sacDocCastings[j].vortex);
 					foreach(j;0..objects.rituals.length) if(!isNaN(objects.rituals[j].vortex.position.x)) renderRedRim(objects.rituals[j].vortex);
-					rimMat.unbind(rc);
+					batch.flush(rimMat,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.sacDocCarries.length){
 					auto getPositionAndScaleForId(int id,float scale){
@@ -1821,12 +1818,12 @@ struct Renderer(B){
 						auto size=boxSize(hitbox);
 						return tuple(boxCenter(hitbox),scale*0.65f*Vector3f(1.1f*size.length,0.9f*size.length,0.0f)); // TODO
 					}
+					auto batch=&self.meshBatch;
 					auto centerMat=self.vortex.blueCenterMat;
 					void renderBlueCenter(Vector3f position,Vector3f scale,int frame){
 						if(isNaN(position.x)) return;
-						centerMat.backend.setSpriteTransformationScaled(position,scale,rc);
 						auto mesh=self.vortex.getCenterFrame(frame%self.vortex.numRimFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 					void renderBlueCenterForId(int id,float scale,int frame){
 						if(!id) return;
@@ -1835,24 +1832,21 @@ struct Renderer(B){
 					auto rimMat=self.vortex.blueRimMat;
 					void renderBlueRim(Vector3f position,Vector3f scale,int frame){
 						if(isNaN(position.x)) return;
-						rimMat.backend.setSpriteTransformationScaled(position,scale,rc);
 						auto mesh=self.vortex.getRimFrame(frame%self.vortex.numRimFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 					void renderBlueRimForId(int id,float scale,int frame){
 						if(!id) return;
 						return renderBlueRim(getPositionAndScaleForId(id,scale).expand,frame);
 					}
-					centerMat.bind(rc);
 					foreach(j;0..objects.sacDocCarries.length)
 						if(objects.sacDocCarries[j].status.among(SacDocCarryStatus.move,SacDocCarryStatus.shrinking))
 							renderBlueCenterForId(objects.sacDocCarries[j].creature,objects.sacDocCarries[j].vortexScale,objects.sacDocCarries[j].frame);
-					centerMat.unbind(rc);
-					rimMat.bind(rc);
+					batch.flush(centerMat,rc);
 					foreach(j;0..objects.sacDocCarries.length)
 						if(objects.sacDocCarries[j].status.among(SacDocCarryStatus.move,SacDocCarryStatus.shrinking))
 							renderBlueRimForId(objects.sacDocCarries[j].creature,objects.sacDocCarries[j].vortexScale,objects.sacDocCarries[j].frame);
-					rimMat.unbind(rc);
+					batch.flush(rimMat,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCarries.length||objects.rituals.length)){
 					auto material=self.tether.material;
@@ -1911,61 +1905,41 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.blueRings.length||objects.teleportRings.length)){
 					auto material=self.blueRing.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					foreach(j;0..objects.blueRings.length){
 						auto position=objects.blueRings[j].position;
 						auto scale=objects.blueRings[j].scale;
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setEnergy(20.0f*scale^^4);
 						auto mesh=self.blueRing.getFrame(objects.blueRings[j].frame%self.blueRing.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),scale*Vector3f(1.0f,1.0f,1.0f)),float.nan,20.0f*scale^^4);
 					}
 					foreach(j;0..objects.teleportRings.length){
 						auto position=objects.teleportRings[j].position;
 						auto scale=objects.teleportRings[j].scale*sqrt(1.0f-float(objects.teleportRings[j].frame)/teleportRingLifetime);
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setEnergy(20.0f*scale^^2);
 						auto mesh=self.blueRing.getFrame(objects.teleportRings[j].frame%self.blueRing.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f)),float.nan,20.0f*scale^^2);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.levelUpRings.length){
 					auto material=self.levelUpRing.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					foreach(j;0..objects.levelUpRings.length){
 						auto position=objects.levelUpRings[j].position;
 						auto scale=objects.levelUpRings[j].scale*sqrt(1.0f-float(max(0,objects.levelUpRings[j].frame))/levelUpRingLifetime);
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setEnergy(20.0f*scale);
 						auto mesh=self.levelUpRing.getFrame(objects.levelUpRings[j].spriteFrame%self.levelUpRing.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f)),float.nan,20.0f*scale);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.levelDownRings.length){
 					auto material=self.levelDownRing.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					foreach(j;0..objects.levelDownRings.length){
 						auto position=objects.levelDownRings[j].position;
 						auto scale=objects.levelDownRings[j].scale*sqrt(1.0f-float(objects.levelDownRings[j].frame)/levelDownRingLifetime);
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setEnergy(20.0f*scale^^2);
 						auto mesh=self.levelDownRing.getFrame(objects.levelDownRings[j].spriteFrame%self.levelUpRing.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),0.08f*scale*Vector3f(1.0f,1.0f,1.0f)),float.nan,20.0f*scale^^2);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode){
@@ -2166,17 +2140,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.wraths.length||objects.altarDestructions.length)){
 					auto material=self.wrath.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderWrath(int frame,Vector3f position,float scale_=1.0f){
 						auto mesh=self.wrath.getFrame(frame);
 						auto scale=scale_*self.wrath.maxScale/self.wrath.numFrames*frame;
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),Vector3f(scale,scale,1.0f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),Vector3f(scale,scale,1.0f)));
 					}
 					foreach(j;0..objects.wraths.length){
 						if(objects.wraths[j].status!=WrathStatus.exploding) continue;
@@ -2335,16 +2304,14 @@ struct Renderer(B){
 							mesh1.morph(mesh2,rc);
 						}
 						B.shadelessMorphMaterialBackend.unbind(material,rc);
-						effectMaterial.bind(rc);
 						foreach(ref particle;airShield.particles.data){
 							auto location=Vector3f(particle.radius*cos(particle.θ),particle.radius*sin(particle.θ),particle.height)*airShield.scale;
 							auto pposition=rawPosition+rotate(rotation,location);
 							auto frame=particle.frame;
-							B.shadelessMaterialBackend.setSpriteTransformationScaled(pposition,scale,rc);
 							auto pmesh=self.airShieldEffect.getFrame(frame%self.airShieldEffect.numFrames);
-							pmesh.render(rc);
+							self.meshBatch.add(pmesh,modelSpriteTransformationScaled(pposition,scale,rc));
 						}
-						effectMaterial.unbind(rc);
+						self.meshBatch.flush(effectMaterial,rc);
 					}
 					foreach(ref airShieldCasting;objects.airShieldCastings.data) renderAirShield(airShieldCasting.airShield);
 					foreach(ref airShield;objects.airShields.data) renderAirShield(airShield);
@@ -2352,12 +2319,8 @@ struct Renderer(B){
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.freezes.length){
 					auto material=self.freeze.material;
 					auto mesh=self.freeze.mesh;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderFreeze(ref Freeze!B freeze){
 						auto scale=freeze.scale;
 						auto creature=freeze.creature;
@@ -2369,16 +2332,15 @@ struct Renderer(B){
 						}, ()=>(Vector3f[2]).init)(creature);
 						auto center=boxCenter(hitbox), size=boxSize(hitbox);
 						if(isNaN(center.x)) return;
-						material.backend.setTransformationScaled(center,Quaternionf.identity(),scale*size,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(center,Quaternionf.identity(),scale*size));
 					}
 					foreach(ref freeze;objects.freezes.data) renderFreeze(freeze);
 				}
 				static if(mode==RenderMode.opaque) if(objects.slimeCastings.length){
 					auto material=self.slime.material;
 					auto mesh=self.slime.mesh;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					void renderSlime(ref SlimeCasting!B slime){
 						auto scale=min(1.0f,slime.progress/slime.progressThreshold);
 						auto position=1.0f-1.0f/(1.0f-slime.progressThreshold)*max(0.0f,slime.progress-slime.progressThreshold);
@@ -2393,8 +2355,7 @@ struct Renderer(B){
 						},()=>tuple(float.nan,Vector3f.init))(creature);
 						auto size=sizeCenter[0],center=sizeCenter[1];
 						if(isNaN(size)) return;
-						material.backend.setTransformationScaled(center+offset,Quaternionf.identity(),scale*size*Vector3f(1.0f,1.0f,1.0f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(center+offset,Quaternionf.identity(),scale*size*Vector3f(1.0f,1.0f,1.0f)));
 					}
 					foreach(ref slime;objects.slimeCastings.data) renderSlime(slime);
 				}
@@ -2731,37 +2692,29 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.demonicRifts.length||objects.demonicRiftCastings.length)){
 					auto material=self.demonicRiftBorder.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderDemonicRiftBorder(ref DemonicRift!B rift){
 						auto position=rift.position;
 						auto heightScale=rift.heightScale;
 						auto radius=rift.radius;
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),radius*Vector3f(1.0f,1.0f,heightScale),rc);
-						B.shadelessMaterialBackend.setAlpha(heightScale^^2);
 						auto mesh=self.demonicRiftBorder.getFrame(rift.frame%self.demonicRiftBorder.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),radius*Vector3f(1.0f,1.0f,heightScale)),heightScale^^2);
 					}
 					foreach(j;0..objects.demonicRiftCastings.length) renderDemonicRiftBorder(objects.demonicRiftCastings[j].demonicRift);
 					foreach(j;0..objects.demonicRifts.length) renderDemonicRiftBorder(objects.demonicRifts[j]);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.demonicRiftEffects.length){
 					auto material=self.demonicRiftEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.demonicRiftEffects.length){
 						auto position=objects.demonicRiftEffects[j].position;
 						//auto radius=objects.demonicRiftEffects[j].radius;
 						auto radius=DemonicRift!B.radius;
 						auto scale=objects.demonicRiftEffects[j].scale;
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scale*radius*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setEnergy(20.0f*scale^^4);
 						auto mesh=self.demonicRiftEffect.getFrame(objects.demonicRiftEffects[j].frame%self.demonicRiftEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),scale*radius*Vector3f(1.0f,1.0f,1.0f)),float.nan,20.0f*scale^^4);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.healingAuras.length){
@@ -2928,29 +2881,39 @@ struct Renderer(B){
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.fences.length){
 					static foreach(phase;0..2){{
 						auto material=self.fence.materials[phase];
-						material.bind(rc);
-						scope(success) material.unbind(rc);
-						foreach(ref fence;objects.fences.data){
-							foreach(ref post;fence.posts[fence.numDespawned..fence.numSpawned]){
-								auto scale=post.scale*self.fence.size;
-								material.backend.setSpriteTransformationScaled(post.position,scale,rc);
-								static if(phase==0) self.quad.render(rc);
-								else self.fence.getFrame(post.frame%self.fence.numFrames).render(rc);
+						static if(phase==0){ // (quad shape, not a mesh: as before)
+							material.bind(rc);
+							scope(success) material.unbind(rc);
+							foreach(ref fence;objects.fences.data){
+								foreach(ref post;fence.posts[fence.numDespawned..fence.numSpawned]){
+									auto scale=post.scale*self.fence.size;
+									material.backend.setSpriteTransformationScaled(post.position,scale,rc);
+									self.quad.render(rc);
+								}
 							}
+						}else{
+							auto batch=&self.meshBatch;
+							foreach(ref fence;objects.fences.data){
+								foreach(ref post;fence.posts[fence.numDespawned..fence.numSpawned]){
+									auto scale=post.scale*self.fence.size;
+									auto mesh=self.fence.getFrame(post.frame%self.fence.numFrames);
+									batch.add(mesh,modelSpriteTransformationScaled(post.position,scale,rc));
+								}
+							}
+							batch.flush(material,rc);
 						}
 					}}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.intestinalVaporizations.length||objects.intestinalVaporizationCastings.length)){
 					auto material=self.intestinalVaporization.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					void renderIntestinalVaporization(ref IntestinalVaporization!B intestinalVaporization){
 						if(intestinalVaporization.status!=IntestinalVaporizationStatus.flying) return;
 						auto position=intestinalVaporization.position;
 						auto frame=intestinalVaporization.frame;
 						auto mesh=self.intestinalVaporization.getFrame(frame%self.intestinalVaporization.numFrames);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
 					foreach(j;0..objects.intestinalVaporizationCastings.length)
 						renderIntestinalVaporization(objects.intestinalVaporizationCastings[j].intestinalVaporization);
@@ -2959,15 +2922,14 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.intestinalVaporizationEffects.length){
 					auto material=self.intestinalVaporizationEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					void renderIntestinalVaporizationEffect(ref IntestinalVaporizationEffect!B intestinalVaporizationEffect){
 						auto scale=max(0.75f,min(intestinalVaporizationEffect.scale,3.0f));
 						auto position=intestinalVaporizationEffect.position;
 						auto frame=intestinalVaporizationEffect.frame;
 						auto mesh=self.intestinalVaporizationEffect.getFrame(frame%self.intestinalVaporization.numFrames);
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 					foreach(j;0..objects.intestinalVaporizationEffects.length)
 						renderIntestinalVaporizationEffect(objects.intestinalVaporizationEffects[j]);
@@ -2998,17 +2960,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.blindRages.length){
 					auto material=self.blindRageExplosion.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderBlindRageExplosion(int frame,Vector3f position,float scale_=1.0f){
 						auto mesh=self.blindRageExplosion.getFrame(frame);
 						auto scale=scale_*self.blindRageExplosion.maxScale/self.blindRageExplosion.numFrames*frame;
-						B.shadelessMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),Vector3f(scale,scale,1.0f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,Quaternionf.identity(),Vector3f(scale,scale,1.0f)));
 					}
 					foreach(j;0..objects.blindRages.length){
 						if(objects.blindRages[j].status!=BlindRageStatus.exploding) continue;
@@ -3027,8 +2984,8 @@ struct Renderer(B){
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.blindRageEffects.length){
 					auto sacParticle=SacParticle!B.get(ParticleType.castPyro2);
 					auto mat=sacParticle.material;
-					mat.bind(rc);
-					scope(success) mat.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(mat,rc);
 					void renderBlindRageEffect(ref BlindRageEffect!B blindRageEffect){
 						auto target=blindRageEffect.target;
 						auto positionRotation=state.movingObjectReadById!((ref objects,i)=>tuple(objects.positions[i],objects.rotations[i]), function Tuple!(Vector3f,Quaternionf)(){ return typeof(return).init; })(target);
@@ -3039,9 +2996,8 @@ struct Renderer(B){
 							auto pposition=position+rotate(rotation,location);
 							auto frame=particle.frame;
 							auto scale=0.5f;
-							B.shadelessMaterialBackend.setSpriteTransformationScaled(pposition,scale,rc);
 							auto pmesh=sacParticle.getMesh(frame);
-							pmesh.render(rc);
+							batch.add(pmesh,modelSpriteTransformationScaled(pposition,scale,rc));
 						}
 					}
 					foreach(j;0..objects.blindRageEffects.length)
@@ -3064,8 +3020,8 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.charmHearts.length){
 					auto material=self.charmHeart.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.charmHearts.length){
 						auto position=state.movingObjectReadById!((ref objects,i,scale){
 							auto hitbox=objects.hitbox(i);
@@ -3076,8 +3032,7 @@ struct Renderer(B){
 						auto mesh=self.charmHeart.getFrame(frame%self.charmHeart.numFrames);
 						auto scale=1.5f*objects.charmHearts[j].scale*objects.charmHearts[j].creatureScale;
 						position.z+=0.4f*scale;
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 				}
 				if(objects.deathCastings.length&&(mode==RenderMode.opaque||!rc.shadowMode)){
@@ -3600,55 +3555,47 @@ struct Renderer(B){
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.silverbackEffects.length){
 					auto cold=SacParticle!B.get(ParticleType.cold);
 					auto material=cold.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.silverbackEffects.length){
 						auto position=objects.silverbackEffects[j].position;
 						auto frame=objects.silverbackEffects[j].frame;
 						auto scale=objects.silverbackEffects[j].scale;
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
 						auto mesh=cold.getMesh(objects.silverbackEffects[j].frame%cold.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.lifeShields.length){
 					auto material=self.lifeShield.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					foreach(j;0..objects.lifeShields.length){
 						auto target=objects.lifeShields[j].target;
 						auto positionRotationBoxSize=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.rotations[i],boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor))), function Tuple!(Vector3f,Quaternionf,Vector3f)(){ return typeof(return).init; })(target);
 						auto position=positionRotationBoxSize[0], rotation=positionRotationBoxSize[1], boxSize=positionRotationBoxSize[2];
 						if(isNaN(position.x)) continue;
 						auto scale=objects.lifeShields[j].scale;
-						material.backend.setTransformationScaled(position,rotation,scale*1.4f*boxSize,rc);
 						auto mesh=self.lifeShield.getFrame(objects.lifeShields[j].frame%self.lifeShield.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*1.4f*boxSize));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.divineSights.length){
 					auto material=self.divineSight.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.divineSights.length){
 						auto position=objects.divineSights[j].position;
 						auto frame=objects.divineSights[j].frame;
 						auto mesh=self.divineSight.getFrame(frame%self.divineSight.numFrames);
 						auto scale=objects.divineSights[j].scale;
 						auto alpha=scale^^2;
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
-						material.backend.setAlpha(alpha);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc),alpha);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.blightMites.length){
 					auto material=self.blightMite.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.blightMites.length){
 						auto position=objects.blightMites[j].position;
 						if(auto target=objects.blightMites[j].target){
@@ -3659,21 +3606,18 @@ struct Renderer(B){
 						auto frame=objects.blightMites[j].frame;
 						auto mesh=self.blightMite.getFrame(frame%self.blightMite.numFrames);
 						auto alpha=objects.blightMites[j].alpha;
-						material.backend.setSpriteTransformation(position,rc);
-						material.backend.setAlpha(alpha);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc),alpha);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(objects.webPulls.length){
 					auto material=self.cord.material;
-					material.bind(rc);
+					auto batch=&self.meshBatch;
 					auto mesh=self.cord.mesh;
 					void renderCord(Vector3f start,Vector3f end,float scale=1.0f){
 						auto direction=end-start;
 						auto len=direction.length;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction/len);
-						B.shadelessMaterialBackend.setTransformationScaled(start,rotation,Vector3f(scale,scale,len),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(start,rotation,Vector3f(scale,scale,len)));
 					}
 					foreach(ref webPull;objects.webPulls.data){
 						if(!webPull.target) continue;
@@ -3683,46 +3627,43 @@ struct Renderer(B){
 						auto α=min(1.0f,float(webPull.frame)/webPull.numShootFrames);
 						renderCord(start,(1-α)*start+α*end);
 					}
-					material.unbind(rc);
+					batch.flush(material,rc);
 					material=self.web.material;
-					material.bind(rc);
 					mesh=self.web.mesh;
 					void renderWeb(int target,float scale){
 						if(!target) return;
 						auto positionRotationBoxSize=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.rotations[i],boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor))), function Tuple!(Vector3f,Quaternionf,Vector3f)(){ return typeof(return).init; })(target);
 						auto position=positionRotationBoxSize[0], rotation=positionRotationBoxSize[1], boxSize=positionRotationBoxSize[2];
 						if(isNaN(position.x)) return;
-						material.backend.setTransformationScaled(position,rotation,scale*1.4f*boxSize,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*1.4f*boxSize));
 					}
 					foreach(ref webPull;objects.webPulls.data){
 						auto scale=max(0.0f,min(1.0f,float(webPull.frame-webPull.numShootFrames)/webPull.numGrowFrames));
 						renderWeb(webPull.target,scale);
 					}
-					material.unbind(rc);
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(objects.cagePulls.length){
 					auto material=self.cage.material;
-					material.bind(rc);
+					auto batch=&self.meshBatch;
 					void renderCage(int target,int frame,float scale){
 						if(!target) return;
 						auto positionRotationBoxSize=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.rotations[i],boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor))), function Tuple!(Vector3f,Quaternionf,Vector3f)(){ return typeof(return).init; })(target);
 						auto position=positionRotationBoxSize[0], rotation=positionRotationBoxSize[1], boxSize=positionRotationBoxSize[2];
 						if(isNaN(position.x)) return;
-						material.backend.setTransformationScaled(position,rotation,scale*1.4f*boxSize,rc);
 						auto mesh=self.cage.getFrame(frame%self.cage.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*1.4f*boxSize));
 					}
 					foreach(ref cagePull;objects.cagePulls.data){
 						auto scale=max(0.0f,min(1.0f,float(cagePull.frame-cagePull.numShootFrames)/cagePull.numGrowFrames));
 						renderCage(cagePull.target,cagePull.frame,scale);
 					}
-					material.unbind(rc);
+					batch.flush(material,rc);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.stickyBombs.length){
 					auto material=self.stickyBomb.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.stickyBombs.length){
 						auto position=objects.stickyBombs[j].position;
 						if(auto target=objects.stickyBombs[j].target){
@@ -3733,22 +3674,20 @@ struct Renderer(B){
 						auto frame=objects.stickyBombs[j].frame;
 						auto mesh=self.stickyBomb.getFrame(frame%self.stickyBomb.numFrames);
 						auto scale=objects.stickyBombs[j].scale;
-						material.backend.setSpriteTransformationScaled(position,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale*Vector3f(1.0f,1.0f,1.0f),rc));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.oilProjectiles.length||objects.oils.length)){
 					auto material=self.oil.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.oilProjectiles.length){
 						auto position=objects.oilProjectiles[j].position;
 						auto frame=objects.oilProjectiles[j].frame;
 						auto mesh=self.oil.getFrame(frame%self.oil.numFrames);
 						//auto scale=objects.oilProjectiles[j].scale;
 						//material.backend.setSpriteTransformationScaled(position,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
 					foreach(j;0..objects.oils.length){
 						import std.random:MinstdRand0,uniform;
@@ -3764,9 +3703,7 @@ struct Renderer(B){
 							Vector3f position;
 							foreach(i,ref x;position) x=uniform(hitbox[0][i],hitbox[1][i],rng);
 							auto mesh=self.oil.getFrame((frame+uniform(0,self.oil.numFrames-1,rng))%self.oil.numFrames);
-							material.backend.setSpriteTransformationScaled(position,0.5f*scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							material.backend.setAlpha(alpha);
-							mesh.render(rc);
+							batch.add(mesh,modelSpriteTransformationScaled(position,0.5f*scale*Vector3f(1.0f,1.0f,1.0f),rc),alpha);
 						}
 					}
 				}
