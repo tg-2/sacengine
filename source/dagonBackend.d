@@ -1140,6 +1140,9 @@ final class SacScene: Scene{
 			if(alliedVision) line(label("siva","Allied vision"));
 			if(revealBlueSouls) line(label("sbvr","Reveal blue souls"));
 			if(randomGods) line("Random gods");
+			if(observers) line(label("+sbo","Observers")); // (as the original)
+			if(observerChat) line(label("csbo","Observer chat"));
+			if(customSpellbooks) line(label("+tsc","Custom spellbooks"));
 			if(botDamageFactor!=1.0f){ // (as the original)
 				import std.format: sformat;
 				char[24] buffer;
@@ -1346,7 +1349,9 @@ final class SacScene: Scene{
 				case "sbon": element.checked=!mapSouls; break;
 				case "sbvr": element.checked=revealBlueSouls; break;
 				case "clpr": element.checked=shuffleSides; break;
-				case "+sbo","csbo","tsuc": element.enabled=false; break;
+				case "+sbo": element.checked=observers; break;
+				case "csbo": element.checked=observerChat; break;
+				case "tsuc": element.checked=customSpellbooks; break;
 				default: break;
 			}
 		});
@@ -1420,6 +1425,9 @@ final class SacScene: Scene{
 					}
 					break;
 				case "clpr": shuffleSides=element.checked; break;
+				case "+sbo": observers=element.checked; break;
+				case "csbo": observerChat=element.checked; break;
+				case "tsuc": customSpellbooks=element.checked; break;
 				case "spam": // (scrollbar)
 					import std.math: round;
 					info.gameSettingsMapScroll=cast(int)round(element.knobPosition*info.gameSettingsMapScrollMax);
@@ -2397,7 +2405,8 @@ final class SacScene: Scene{
 						this.sendChatMessage(parameter);
 					}else if(mouse.status==MouseStatus.standard&&!mouse.dragging&&!mouse.menuMode){
 						if(observing){
-							if(!options.observerChat) break;
+							auto network=controller?controller.network:null; // (the host may have changed it in the lobby)
+							if(network?!network.players[network.me].settings.observerChat:!options.observerChat) break;
 							forms~=sacFormInstance!DagonBackend("thco");
 						}else{
 							auto form=sacFormInstance!DagonBackend("thci");

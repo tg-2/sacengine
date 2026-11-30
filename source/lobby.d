@@ -80,6 +80,9 @@ struct LobbySettings{
 	bool alliedVision=true;
 	bool revealBlueSouls=true;
 	bool randomGods=false;
+	bool observers=true; // (players may observe the game)
+	bool observerChat=true; // (observers may chat in the game)
+	bool customSpellbooks=true; // (players may bring their own spellbook, otherwise they get a random god)
 	float botDamageFactor=1.0f; // (computer players)
 	// ranges of the original's game settings form (levels, souls, experience rate in steps of 1/32), the commands allow more souls and experience
 	enum maxLevelSetting=9, maxSoulsSetting=24, maxSouls=999, maxXpRateSetting=4.0f, maxXpRate=100.0f, maxGameModeParam=9999;
@@ -102,6 +105,7 @@ struct LobbySettings{
 		revealBlueSouls=options.revealBlueSouls;
 		randomGods=options.randomGods;
 		botDamageFactor=options.botDamageFactor;
+		observerChat=options.observerChat;
 	}
 	// settings that the host may choose (others stay as they are), with values in range
 	LobbySettings changedTo(ref const LobbySettings settings)const{
@@ -126,6 +130,9 @@ struct LobbySettings{
 		result.revealBlueSouls=settings.revealBlueSouls;
 		result.randomGods=settings.randomGods;
 		result.shuffleSides=settings.shuffleSides; // (random altar: the sides are shuffled when the game starts)
+		result.observers=settings.observers;
+		result.observerChat=settings.observerChat;
+		result.customSpellbooks=settings.customSpellbooks;
 		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
 		return result;
 	}
@@ -150,11 +157,25 @@ struct LobbyData{
 	bool godFixed(size_t slot)const{ return slot<gods.length&&gods[slot]!=God.none; }
 	bool teamFixed(size_t slot)const{ return slot<teams.length; }
 	// what always holds: gods and teams fixed by the host, and after the slots of the game come the occupied slots
-	// for observers, followed by one open slot (unless there are maxSlots slots already), which the host can close
+	// for observers, followed by one open slot (unless there are maxSlots slots already, or the host does not allow observers),
+	// which the host can close; without observers the players in the slots of the game play, without custom spellbooks
+	// players who bring their own get a random god
 	void applyRules(){
+		if(!settings.observers){ // (observers take open slots of the game while there are some)
+			foreach(i;gameSlots..slots.length){
+				if(slots[i].type!=LobbySlotType.human) continue;
+				foreach(j;0..min(gameSlots,slots.length)){
+					if(slots[j].type!=LobbySlotType.open||locked(j)) continue;
+					swap(slots[i],slots[j]);
+					break;
+				}
+			}
+		}
 		foreach(i,ref slot;slots.data){
 			if(slot.type==LobbySlotType.computer&&locked(i)) slot=LobbySlot.init;
 			if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
+			if(!settings.observers&&i<gameSlots) slot.observer=false;
+			if(!settings.customSpellbooks&&slot.god==God.none) slot.god=randomGod;
 			if(godFixed(i)) slot.god=gods[i];
 			if(teamFixed(i)) slot.team=teams[i];
 		}
@@ -166,7 +187,7 @@ struct LobbyData{
 			if(i!=numSlots) swap(slots[numSlots],slots[i]);
 			numSlots++;
 		}
-		if(numSlots<maxSlots){
+		if(numSlots<(settings.observers?maxSlots:gameSlots)){
 			numSlots++;
 			if(slots.length<numSlots) slots.length=numSlots;
 			slots[numSlots-1]=LobbySlot(closed?LobbySlotType.closed:LobbySlotType.open);
@@ -250,7 +271,10 @@ struct LobbyData{
 				if(human&&slot.observer){
 					slot.observer=false;
 					slot.god=randomGod;
-				}else if(human&&(godFixed(action.slot)||slot.god==God.max)) slot.observer=true;
+				}else if(human&&(godFixed(action.slot)||slot.god==God.max)){
+					if(settings.observers) slot.observer=true;
+					else slot.god=randomGod; // (after the last god, a fixed god stays)
+				}
 				else slot.god=slot.god==God.max?randomGod:slot.god==randomGod||slot.god==God.none?God.persephone:cast(God)(slot.god+1);
 				break;
 			case nextTeam: // teams in order, then none
@@ -1220,7 +1244,7 @@ class Lobby(B){
 				return;
 			}
 			if(slot==-1){
-				slot=data.addPlayer(player,settings.slot,settings.observer);
+				slot=data.addPlayer(player,settings.slot,settings.observer&&data.settings.observers);
 				if(slot==-1) return; // (no open slot)
 				data.slots[slot].god=lobbyGod(settings);
 				data.slots[slot].team=settings.team;
@@ -1463,6 +1487,11 @@ class Lobby(B){
 				if(network) network.kickPlayer(bootedPlayer,null);
 				break;
 			case LobbyActionType.start: startRequested=true; break;
+			case LobbyActionType.setSettings:
+				data.apply(player,host,action);
+				options.observerChat=data.settings.observerChat; // (the host's setting, which it synchronizes to the other players)
+				if(network) network.updateSetting!"observerChat"(data.settings.observerChat);
+				break;
 			case LobbyActionType.setMap:
 				string error;
 				auto map=findMap(action.text.data,options,error);
