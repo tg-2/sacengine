@@ -4192,13 +4192,14 @@ static:
 	}
 	// effects drawn with instancing (renderer.d, MeshBatch): instances of a mesh with a material; materials whose
 	// backend has no instanced version are drawn once per instance, as before
-	void drawMeshInstances(Material material,Mesh mesh,MeshInstance[] instances,RenderContext rc){
+	void drawMeshInstances(Material material,Mesh mesh,MeshInstance[] instances,RenderContext rc,bool culling=true){
 		if(!instances.length) return;
 		GenericMaterialBackend backend=null;
 		if(material.backend is scene.defaultMaterialBackend) backend=scene.instancedGeometryBackend;
 		else if(material.backend is scene.shadelessMaterialBackend) backend=scene.instancedShadelessBackend;
 		if(!backend){
 			material.bind(rc);
+			if(!culling) disableCulling();
 			foreach(ref instance;instances){
 				Matrix4f model=Matrix4f.identity;
 				foreach(r;0..3) foreach(c;0..4) model.arrayof[4*c+r]=instance.rows[r].arrayof[c];
@@ -4211,6 +4212,7 @@ static:
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
+		if(!culling) disableCulling();
 		scene.meshInstanceBuffer.draw(mesh,instances);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;

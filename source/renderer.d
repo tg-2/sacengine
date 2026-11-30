@@ -3165,62 +3165,56 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.brainiacEffects.length){
 					auto material=self.brainiacEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.brainiacEffects.length){
 						auto position=objects.brainiacEffects[j].position;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),objects.brainiacEffects[j].direction); // TODO: precompute this?
 						auto frame=objects.brainiacEffects[j].frame;
 						auto relativeProgress=float(frame)/self.brainiacEffect.numFrames;
 						auto scale=1.0f+0.6f*relativeProgress^^2.5f;
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setAlpha(0.95f*(1.0f-relativeProgress)^^1.5f);
 						auto mesh=self.brainiacEffect.getFrame(objects.brainiacEffects[j].frame%self.brainiacEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^1.5f);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.shrikeEffects.length){
 					auto material=self.shrikeEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.shrikeEffects.length){
 						auto position=objects.shrikeEffects[j].position;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),objects.shrikeEffects[j].direction); // TODO: precompute this?
 						auto frame=objects.shrikeEffects[j].frame;
 						auto relativeProgress=float(frame)/self.shrikeEffect.numFrames;
 						auto scale=(1.0f+0.6f*relativeProgress^^2.5f)*objects.shrikeEffects[j].scale;
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setAlpha(0.95f*(1.0f-relativeProgress)^^2.0f);
 						auto mesh=self.shrikeEffect.getFrame(objects.shrikeEffects[j].frame%self.shrikeEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^2.0f);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.spitfireEffects.length){
 					auto fire=SacParticle!B.get(ParticleType.fire);
 					auto material=fire.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.spitfireEffects.length){
 						auto position=objects.spitfireEffects[j].position;
 						auto frame=objects.spitfireEffects[j].frame;
 						auto scale=objects.spitfireEffects[j].scale;
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
 						auto mesh=fire.getMesh(objects.spitfireEffects[j].frame%fire.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.gargoyleEffects.length){
 					auto rock=SacParticle!B.get(ParticleType.rock);
 					auto material=rock.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.gargoyleEffects.length){
 						auto position=objects.gargoyleEffects[j].position;
 						auto frame=objects.gargoyleEffects[j].frame;
 						auto scale=objects.gargoyleEffects[j].scale;
-						material.backend.setSpriteTransformationScaled(position,scale,rc);
 						auto mesh=rock.getMesh(objects.gargoyleEffects[j].frame%rock.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
 					}
 				}
 				static foreach(arrow;["sylph","ranger"])
@@ -3246,25 +3240,23 @@ struct Renderer(B){
 						auto velocity=mixin(`objects.`~arrow~`Projectiles`)[j].velocity;
 						auto direction=velocity.normalized;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction);
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,Vector3f(1.0f,1.0f,1.6f),rc);
 						auto mesh=self.arrow.getFrame(mixin(`objects.`~arrow~`Projectiles`)[j].frame%(16*updateAnimFactor));
-						mesh.render(rc);
+						self.meshBatch.add(mesh,modelTransformationScaled(position,rotation,Vector3f(1.0f,1.0f,1.6f)));
 					}
+					self.meshBatch.flush(material,rc,false);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.basiliskEffects.length){
 					auto material=self.basiliskEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.basiliskEffects.length){
 						auto position=objects.basiliskEffects[j].position;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),objects.basiliskEffects[j].direction); // TODO: precompute this?
 						auto frame=objects.basiliskEffects[j].frame;
 						auto relativeProgress=float(frame)/self.basiliskEffect.numFrames;
 						auto scale=1.0f+0.6f*relativeProgress^^2.5f;
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setAlpha(0.95f*(1.0f-relativeProgress)^^1.5f);
 						auto mesh=self.basiliskEffect.getFrame(objects.basiliskEffects[j].frame%self.basiliskEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^1.5f);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.tickfernoProjectiles.length||objects.phoenixProjectiles.length)){
@@ -3333,16 +3325,14 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.tickfernoEffects.length||objects.vortickEffects.length||objects.phoenixEffects.length)){
 					auto material=self.tube.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					void renderTube(Vector3f position,Vector3f direction,int frame,float scale_,float ltfactor=1.0f){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
 						auto relativeProgress=float(frame)/(ltfactor*self.tube.numFrames);
 						auto scale=scale_*(1.0f+0.6f*relativeProgress^^2.5f);
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setAlpha(0.95f*(1.0f-relativeProgress)^^1.5f);
 						auto mesh=self.tube.getFrame(frame%self.tube.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^1.5f);
 					}
 					foreach(ref effect;objects.tickfernoEffects.data) renderTube(effect.position,effect.direction,effect.frame,1.2f,2.0f);
 					foreach(ref effect;objects.vortickEffects.data) renderTube(effect.position,effect.direction,effect.frame,0.6f,2.0f);
@@ -3350,139 +3340,109 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.vortexEffects.length){
 					auto material=self.vortexEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(ref effect;objects.vortexEffects.data){
 						foreach(ref particle;effect.particles.data){
 							auto position=particle.position;
 							auto frame=particle.frame;
 							auto scale=(0.6f+0.4f*frame/(effect.duration*updateFPS)*particle.scale);
-							B.shadelessMaterialBackend.setSpriteTransformationScaled(effect.position+position,scale,rc);
 							auto alpha=(1.0f-1.0f*effect.frame/(effect.duration*updateFPS))^^2;
-							B.shadelessMaterialBackend.setAlpha(alpha);
 							auto mesh=self.vortexEffect.getFrame(frame%self.vortexEffect.numFrames);
-							mesh.render(rc);
+							batch.add(mesh,modelSpriteTransformationScaled(effect.position+position,scale,rc),alpha);
 						}
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.squallEffects.length){
 					auto material=self.squallEffect.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					void renderSquallEffect(Vector3f position,Vector3f direction,int frame,float scale_,float ltfactor=1.0f){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
 						auto relativeProgress=float(frame)/(ltfactor*self.squallEffect.numFrames);
 						auto scale=scale_*(1.0f+1.0f*relativeProgress^^2.5f);
-						B.shadelessMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-						B.shadelessMaterialBackend.setAlpha(0.95f*(1.0f-relativeProgress)^^1.5f);
 						auto mesh=self.squallEffect.getFrame(frame%self.squallEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^1.5f);
 					}
 					foreach(ref effect;objects.squallEffects.data) renderSquallEffect(effect.position,effect.direction,effect.frame,0.6f,2.0f);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.pyromaniacRockets.length){
 					auto material=self.pyromaniacRocket.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderPyromaniacRocket(Vector3f position,Vector3f direction,int frame){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
-						B.shadelessMaterialBackend.setTransformation(position,rotation,rc);
 						auto mesh=self.pyromaniacRocket.getFrame(frame%self.pyromaniacRocket.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformation(position,rotation));
 					}
 					foreach(ref effect;objects.pyromaniacRockets.data) renderPyromaniacRocket(effect.position,effect.direction,effect.frame);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.gnomeEffects.length){
 					auto material=self.gnomeEffect.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderGnomeEffect(Vector3f position,Vector3f direction,int frame){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
-						B.shadelessMaterialBackend.setTransformation(position,rotation,rc);
 						auto mesh=self.gnomeEffect.getFrame(frame%self.gnomeEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformation(position,rotation));
 					}
 					foreach(ref effect;objects.gnomeEffects.data) renderGnomeEffect(effect.position,effect.direction,effect.frame);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.warmongerGuns.length){
 					auto material=self.warmongerEffect.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderWarmongerEffect(Vector3f position,Vector3f direction,int frame){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
-						B.shadelessMaterialBackend.setTransformation(position,rotation,rc);
 						auto mesh=self.warmongerEffect.getFrame(frame%self.warmongerEffect.numFrames);
-						mesh.render(rc);
+						batch.add(mesh,modelTransformation(position,rotation));
 					}
 					foreach(ref effect;objects.warmongerGuns.data) renderWarmongerEffect(effect.position,effect.direction,effect.frame);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.poisonDarts.length){
 					auto material=self.poisonDart.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc,false);
 					void renderPoisonDart(Vector3f position,Vector3f direction){
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction); // TODO: precompute this?
-						B.shadelessMaterialBackend.setTransformation(position,rotation,rc);
-						auto mesh=self.poisonDart.mesh;
-						mesh.render(rc);
+						batch.add(self.poisonDart.mesh,modelTransformation(position,rotation));
 					}
 					foreach(ref effect;objects.poisonDarts.data) renderPoisonDart(effect.position,effect.direction);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.mutantProjectiles.length){
 					auto material=self.mutantProjectile.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.mutantProjectiles.length){
 						auto position=objects.mutantProjectiles[j].position;
 						auto frame=objects.mutantProjectiles[j].frame;
 						auto mesh=self.mutantProjectile.getFrame(frame%self.mutantProjectile.numFrames);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.abominationProjectiles.length){
 					auto material=self.abominationProjectile.material;
-					material.bind(rc);
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.abominationProjectiles.length){
 						auto position=objects.abominationProjectiles[j].position;
 						auto frame=objects.abominationProjectiles[j].frame;
 						auto mesh=self.abominationProjectile.getFrame(frame%self.abominationProjectile.numFrames);
-						material.backend.setSpriteTransformation(position,rc);
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformation(position,rc));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.abominationDroplets.length){
 					// drawn like the other blood drops (decaying particles)
 					auto sacParticle=SacParticle!B.get(ParticleType.bloodDrop);
 					auto material=sacParticle.material;
-					material.bind(rc);
-					material.backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-					scope(success) material.unbind(rc);
+					auto batch=&self.meshBatch;
+					scope(success) batch.flush(material,rc);
 					foreach(j;0..objects.abominationDroplets.length){
 						auto droplet=&objects.abominationDroplets[j];
 						auto totalLifetime=max(1,droplet.totalLifetime);
 						auto age=max(0,totalLifetime-droplet.drop.lifetime);
 						auto mesh=sacParticle.meshes[min(age*cast(int)sacParticle.meshes.length/totalLifetime,cast(int)sacParticle.meshes.length-1)];
-						material.backend.setSpriteTransformationScaled(droplet.drop.position,droplet.drop.scale,rc);
-						material.backend.setAlpha(max(0.0f,float(droplet.drop.lifetime)/totalLifetime));
-						mesh.render(rc);
+						batch.add(mesh,modelSpriteTransformationScaled(droplet.drop.position,droplet.drop.scale,rc),max(0.0f,float(droplet.drop.lifetime)/totalLifetime),float.nan,Vector4f(0.0f,0.0f,0.0f,0.0f));
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.bombardProjectiles.length||objects.rainOfFireDrops.length)){
@@ -3504,35 +3464,23 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.flurryProjectiles.length){
 					auto material=self.flurryProjectile.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
 					foreach(j;0..objects.flurryProjectiles.length){
 						auto position=objects.flurryProjectiles[j].position;
 						auto rotation=objects.flurryProjectiles[j].rotation;
-						auto mesh=self.flurryProjectile.mesh;
-						material.backend.setTransformation(position,rotation,rc);
-						mesh.render(rc);
+						batch.add(self.flurryProjectile.mesh,modelTransformation(position,rotation));
 					}
+					batch.flush(material,rc,false);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.flurryImplosions.length){
 					auto material=self.flurryImplosion.material;
-					material.bind(rc);
-					B.disableCulling();
-					scope(success){
-						B.enableCulling();
-						material.unbind(rc);
-					}
+					auto batch=&self.meshBatch;
 					foreach(j;0..objects.flurryImplosions.length){
 						auto position=objects.flurryImplosions[j].position;
 						auto scale=objects.flurryImplosions[j].scale*Vector3f(1.1f,1.1f,0.9f);
-						auto mesh=self.flurryImplosion.mesh;
-						material.backend.setTransformationScaled(position,Quaternionf.identity(),scale,rc);
-						mesh.render(rc);
+						batch.add(self.flurryImplosion.mesh,modelTransformationScaled(position,Quaternionf.identity(),scale));
 					}
+					batch.flush(material,rc,false);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(
 					                                           objects.frozenGroundCastings.length||
