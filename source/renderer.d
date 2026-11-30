@@ -184,8 +184,9 @@ struct RenderInfo(B){
 	int lobbyChatScrollMax=0; // (set by the renderer)
 	int lobbyConfigurationScroll=0, lobbyConfigurationScrollMax=0; // rows that the game configuration in the lobby is scrolled down
 	// game settings form (cgam): maps that the host can choose (element spam, one per line), scrolled down by rows, the chosen one highlighted
-	Array!char gameSettingsMaps;
+	Array!char gameSettingsMaps; // (also the scenarios of the main menu's scenario screen, form p1_g)
 	Array!char mainMenuJoinText; // (main menu, form Gjoi: the progress of joining, textbox prog)
+	Array!char scenarioMapInfo; // (scenario screen: lines about the chosen map, textbox ipam)
 	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
 	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
@@ -6019,6 +6020,7 @@ struct Renderer(B){
 	void renderMenuTexts(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
 		if(sacForm.tag=="iojG") renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining
+		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
 	}
 	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc){
 		if(!text.length) return;
@@ -6146,7 +6148,7 @@ struct Renderer(B){
 	void renderGameSettingsMaps(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
 		Vector2f position,size;
-		if(sacForm.tag!="magc"||!gameSettingsMapBox(sacForm,position,size)) return;
+		if(!sacForm.tag.among("magc","p1_g")||!gameSettingsMapBox(sacForm,position,size)) return;
 		auto font=formSacFont!B(FormFont.standard);
 		auto numRows=lobbyConfigurationLines(info.gameSettingsMaps.data,size,0,null);
 		auto maxRows=lobbyConfigurationRows(size);

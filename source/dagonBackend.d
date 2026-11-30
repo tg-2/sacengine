@@ -25,6 +25,7 @@ import menutunnel : MenuTunnelRenderer;
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
+	bool delegate(string map) startScenario; // a map of the scenario screen (maps/Scenario), returns whether it starts
 	// multiplayer: the lobby (without a map), returns whether it starts
 	bool delegate() startLocalGame; // local game (computer players)
 	bool delegate() hostGame; // TCP/IP: create a game
@@ -1293,7 +1294,7 @@ final class SacScene: Scene{
 		}
 	}
 	void gameSettingsMapsControl(Duration dt){
-		if(!gameSettingsFormOpen||forms[$-1].activeElement.id!="spam") return;
+		if(!mapListFormOpen||forms[$-1].activeElement.id!="spam") return;
 		Vector2f position,size;
 		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) return;
 		auto numRows=Renderer!DagonBackend.lobbyConfigurationRows(size);
@@ -1318,9 +1319,10 @@ final class SacScene: Scene{
 		if(map==-1||map>=gameSettingsMapPaths.length) return;
 		info.gameSettingsMapSelection=map;
 		info.gameSettingsMapFilename=gameSettingsMapPaths[map];
+		if(scenarioFormOpen) scenarioMapClicked(map);
 	}
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
-		if(!gameSettingsFormOpen) return;
+		if(!mapListFormOpen) return;
 		foreach(ref element;forms[$-1].elements.data){
 			if(element.id!="spam") continue;
 			auto scrollMax=info.gameSettingsMapScrollMax;
@@ -1682,7 +1684,6 @@ final class SacScene: Scene{
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "pmcs","ctsc": element.enabled=false; break; // campaign, custom campaign: TODO
-				case "necs": element.enabled=false; break; // scenario: TODO (scenario selection)
 				case "!NAL","teni": element.enabled=false; break; // LAN game (IPX), internet (GameSpy): not supported
 				default: break;
 			}
@@ -1740,18 +1741,117 @@ final class SacScene: Scene{
 				openMainMenuDialog("ipct");
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
+			case "necs": openScenarioForm(); break; // scenario screen
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
 				if(!mainMenuActions.startTutorial) break;
 				auto actions=mainMenuActions;
 				closeMainMenu();
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions); // (ids are reversed: "10ut" is tu01)
 				break;
-			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog)
+			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog, scenario screen: back to the single player dialog)
 				if(form=="ipct") openMainMenuDialog("ylpm");
+				else if(form=="p1_g") closeScenarioForm();
 				else closeMainMenuDialog();
 				break;
-			case "__ko": if(form=="magq") DagonBackend.app.exit(); break;
+			case "__ko":
+				if(form=="magq") DagonBackend.app.exit();
+				else if(form=="p1_g") startChosenScenario(); // start
+				break;
 			default: break;
+		}
+	}
+
+	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
+	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
+	// (the list uses the map list of the game settings form, which is not open at the same time)
+	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
+	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen; }
+	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
+	int scenarioLastClickedMap=-1;
+	MonoTime scenarioLastClickTime;
+	void openScenarioForm(){
+		import std.path: baseName, stripExtension;
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("p1_g");
+		gameSettingsMapPaths=scenarioMaps();
+		info.gameSettingsMaps.length=0;
+		foreach(i,path;gameSettingsMapPaths){
+			if(i) info.gameSettingsMaps~='\n';
+			foreach(char c;path.baseName.stripExtension) info.gameSettingsMaps~=c;
+		}
+		info.gameSettingsMapScroll=0;
+		info.gameSettingsMapSelection=gameSettingsMapPaths.length?0:-1;
+		info.gameSettingsMapFilename=gameSettingsMapPaths.length?gameSettingsMapPaths[0]:null;
+		foreach(i,ref element;form.elements.data){
+			if(element.id=="spam") form.activeIndex=to!int(i); // (the arrow keys choose a scenario right away, return starts it)
+			if(element.id=="__ko") element.enabled=gameSettingsMapPaths.length!=0;
+		}
+		forms~=.move(form);
+		formsReplaced();
+		scenarioMapInfoFilename="\0";
+		scenarioLastClickedMap=-1;
+		if(!gameSettingsMapPaths.length) stderr.writeln("warning: no scenarios found (maps/Scenario/*.scp)");
+	}
+	void closeScenarioForm(){
+		closeGameSettingsMaps();
+		info.scenarioMapInfo.length=0;
+		openMainMenu(mainMenuActions);
+		openMainMenuDialog("ylp1");
+	}
+	void startChosenScenario(){
+		auto map=info.gameSettingsMapSelection;
+		if(!mainMenuActions.startScenario||map<0||map>=gameSettingsMapPaths.length) return;
+		auto path=gameSettingsMapPaths[map];
+		auto actions=mainMenuActions;
+		closeGameSettingsMaps();
+		info.scenarioMapInfo.length=0;
+		closeMainMenu();
+		if(!actions.startScenario(path)){
+			openMainMenu(actions);
+			openScenarioForm();
+		}
+	}
+	// (each frame while the scenario screen is open) returns whether the chosen scenario was started (return key on the list)
+	bool updateScenarioForm(){
+		if(!scenarioFormOpen) return false;
+		if(keyDown[KEY_RETURN]&&forms[0].activeElement.id=="spam"){
+			keyDown[KEY_RETURN]=0;
+			playMenuActionSound();
+			startChosenScenario();
+			if(!scenarioFormOpen) return true;
+		}
+		updateGameSettingsMapScrollbar();
+		auto map=info.gameSettingsMapFilename;
+		if(map==scenarioMapInfoFilename) return false;
+		scenarioMapInfoFilename=map;
+		info.scenarioMapInfo.length=0;
+		if(!map.length) return false;
+		import std.path: baseName, stripExtension;
+		void line(scope const(char)[] text){
+			if(info.scenarioMapInfo.length) info.scenarioMapInfo~='\n';
+			foreach(char c;text) info.scenarioMapInfo~=c;
+		}
+		line(map.baseName.stripExtension);
+		auto mapInfo=readMapInfo(map);
+		if(!mapInfo.valid){
+			line(formTexts.get("xpam","Invalid map"));
+			return false;
+		}
+		auto players=formTexts.get("ppam","Max players: %u").findSplit("%u");
+		line(text(players[0],players[1].length?text(mapInfo.maxPlayers):"",players[2]));
+		line(text("Tileset: ",mapInfo.tileset[]));
+		return false;
+	}
+	// mouse button pressed on a scenario of the list (after it was chosen): a double click starts it
+	void scenarioMapClicked(int map){
+		import core.time: msecs;
+		auto now=MonoTime.currTime;
+		bool doubleClick=map==scenarioLastClickedMap&&now-scenarioLastClickTime<500.msecs;
+		scenarioLastClickedMap=map;
+		scenarioLastClickTime=now;
+		if(doubleClick){
+			scenarioLastClickedMap=-1;
+			startChosenScenario();
 		}
 	}
 
@@ -1813,8 +1913,11 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","iojG": // main menu
-				if(elementIndex<forms[formIndex].elements.length)
+			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g": // main menu
+				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="spam"){ // (scenario list: scrollbar)
+					import std.math: round;
+					info.gameSettingsMapScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.gameSettingsMapScrollMax);
+				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
 			case "tuqh","toob": // host has quit, booted by the host
@@ -1844,6 +1947,7 @@ final class SacScene: Scene{
 		updateLobbyScrollDrag();
 		updateSliderDrag();
 		gameSettingsMapsControl(dt);
+		if(updateScenarioForm()) return; // (scenario started, the menu is closed)
 		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
@@ -1862,13 +1966,13 @@ final class SacScene: Scene{
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
 				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
 					pressSlider(formIndex,elementIndex);
-				if(gameSettingsFormOpen&&formIndex+1==forms.length&&element.id=="spam"&&mouseButtonDown[MB_LEFT])
+				if(mapListFormOpen&&formIndex+1==forms.length&&element.id=="spam"&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
 				if(formIndex>=forms.length) return;
 			}
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
-			if(gameSettingsFormOpen&&formIndex+1==forms.length&&element.id=="spam")
+			if(mapListFormOpen&&formIndex+1==forms.length&&element.id=="spam")
 				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(mbUp!=0&&!scrollbarPressed){
 				if(elementIndex==form.activeIndex){

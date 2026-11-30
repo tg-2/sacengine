@@ -387,6 +387,60 @@ void findAltars(B)(ref Array!bool altars,int numSlots,ref Options options){
 }
 
 // maps that the host can choose in the lobby: those of --map-list, else those directly in the folder maps (as the original), by name
+// scenarios of the original (Maps/Scenario/*.scp, the folder found in maps/ ignoring case), for the scenario screen of the main menu
+string[] scenarioMaps(){
+	import std.file: dirEntries, SpanMode, exists, isDir;
+	import std.path: baseName;
+	import std.uni: toLower;
+	string[] maps;
+	try{
+		if(exists("maps")&&isDir("maps")){
+			foreach(folder;dirEntries("maps",SpanMode.shallow)){
+				if(!folder.isDir||folder.name.baseName.toLower!="scenario") continue;
+				foreach(entry;dirEntries(folder.name,SpanMode.shallow))
+					if(entry.isFile&&isScpFilename(entry.name)) maps~=entry.name;
+			}
+		}
+	}catch(Exception e){}
+	maps.sort!((a,b)=>a.baseName.toLower<b.baseName.toLower);
+	return maps;
+}
+// what the scenario screen shows about a map (Sacrifice.exe 0x4a5300): the number of players and the tileset (valid: the map could be read)
+struct MapInfo{
+	bool valid=false;
+	int maxPlayers=0; // (sides with a multiplayer assignment)
+	char[4] tileset="\0\0\0\0"; // (as the original prints it, e.g. "ethr")
+}
+MapInfo readMapInfo(string map){
+	MapInfo result;
+	if(!isScpFilename(map)) return result;
+	try{
+		import wadmanager: WadManager;
+		import levl: parseLevl;
+		ubyte[] sidsData, levlData;
+		static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* levlData){
+			if(name.endsWith(".SIDS")&&!*sidsData) *sidsData=data;
+			if(name.endsWith(".LEVL")&&!*levlData) *levlData=data;
+		}
+		{ // (any file can be in the folder: the index is only read from a file that looks like a WAD)
+			import std.file: getSize;
+			auto header=File(map,"rb").rawRead(new ubyte[](12));
+			enforce(header.length==12&&header[0..4]==cast(const(ubyte)[])"WAD>","not a WAD file");
+			enforce(parseLE(header[4..8])<getSize(map),"bad index offset");
+		}
+		auto wads=new WadManager; // (only used to read the index, the map's files are not registered)
+		wads.indexWAD!(handle,0,false)(map,"`_mapinfo",&sidsData,&levlData);
+		enforce(sidsData.length&&levlData.length,"no sides or level data");
+		foreach(ref side;parseSids(sidsData))
+			result.maxPlayers=max(result.maxPlayers,cast(int)(side.assignment&PlayerAssignment.multiplayerMask));
+		auto levl=parseLevl(levlData);
+		foreach(i;0..4) result.tileset[i]=levl.retroTileset[3-i]; // (stored reversed)
+		result.valid=true;
+	}catch(Exception e){
+		stderr.writeln("warning: failed to read the map ",map," (",e.msg,")");
+	}
+	return result;
+}
 string[] lobbyMaps(ref Options options){
 	if(options.mapList.length) return options.mapList;
 	import std.file: dirEntries, SpanMode, exists, isDir;
