@@ -1272,10 +1272,10 @@ final class SacScene: Scene{
 		if(0<=first&&first<gameSettingsMapPaths.length) info.gameSettingsMapFilename=gameSettingsMapPaths[first];
 	}
 	void closeGameSettingsMaps(){
-		info.gameSettingsMaps.length=0;
+		/+info.gameSettingsMaps.length=0;
 		info.gameSettingsMapSelection=-1;
 		info.gameSettingsMapFilename=null;
-		gameSettingsMapPaths=null;
+		gameSettingsMapPaths=null;+/
 	}
 	void moveGameSettingsMapSelection(int delta,int numRows){
 		auto newSelection=info.gameSettingsMapSelection;
@@ -1418,7 +1418,7 @@ final class SacScene: Scene{
 			}
 			forms.length=formIndex;
 			formsReplaced();
-			//closeGameSettingsMaps();
+			closeGameSettingsMaps();
 			return;
 		}
 		forEachGameSettingsElement((int i,int slider){
