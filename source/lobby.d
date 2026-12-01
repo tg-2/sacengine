@@ -142,6 +142,29 @@ struct LobbySettings{
 		if(!isNaN(settings.gibChance)) result.gibChance=clamp(settings.gibChance,0.0f,4.0f); // (as the original)
 		return result;
 	}
+	void persist(ref Options options){
+		options.gameMode=gameMode;
+		options.gameModeParam=gameModeParam;
+		if(options.synchronizeLevel) options.level=level;
+		if(options.synchronizeLevelBounds) options.minLevel=minLevel, maxLevel=options.maxLevel;
+		if(options.synchronizeSouls) options.souls=souls;
+		if(options.synchronizeXpRate) options.xpRate=xpRate;
+		options.friendlyFire=friendlyFire;
+		options.collectAlliedSouls=collectAlliedSouls;
+		options.alwaysGib=alwaysGib;
+		options.shuffleAltars=shuffleAltars;
+		options.shuffleSides=shuffleSides;
+		options.shuffleSlots=shuffleSlots;
+		options.mapCreatures=mapCreatures;
+		options.mapSouls=mapSouls;
+		options.alliedVision=alliedVision;
+		options.revealBlueSouls=revealBlueSouls;
+		options.randomGods=randomGods;
+		options.botDamageFactor=botDamageFactor;
+		options.friendlyDamageFactor=friendlyDamageFactor;
+		options.gibChance=gibChance;
+		options.observerChat=observerChat;
+	}
 }
 struct LobbyData{
 	Array!LobbySlot slots;
@@ -1393,7 +1416,7 @@ class Lobby(B){
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
 	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off), "/shuffle" (the slots),
-	// "/map name" 
+	// "/map name"
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	bool chatCommand(ref LobbyAction action){
 		import std.uni: icmp;
