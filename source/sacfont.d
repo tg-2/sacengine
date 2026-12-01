@@ -1,4 +1,5 @@
 import std.stdio, std.conv, std.encoding, std.algorithm, std.exception, std.string, std.utf;
+import std.range: iota;
 import dlib.image,dlib.image.color,dlib.math;
 import txtr,util;
 
@@ -23,6 +24,7 @@ class SacFont(B){
 	float widthSlack=1.0f;
 	int lineHeight=16;
 	int textTop=int.max, textBottom=0; // rows of the letter cells covered by letters and digits (from capitals to descenders)
+	Vector3f[] rowColors; // fn08: the color of the letters in each pixel row of a cell (the letters are fnwt with a vertical gradient)
 	this(FontType type){
 		this.type=type;
 		auto image=loadTXTR(text("extracted/main/MAIN.WAD!/font.FLDR/",type,".TXTR"));
@@ -52,6 +54,19 @@ class SacFont(B){
 			letter.width=rightMost+1;
 			letter.height=letterHeight;
 			letter.mesh=B.makeSubQuad(float(u-widthSlack)/width,float(v)/height,float(u+letter.width+widthSlack)/width,float(v+letterHeight)/height);
+		}
+		if(type==FontType.fn08){
+			rowColors=new Vector3f[](letterHeight);
+			foreach(y;0..letterHeight){
+				rowColors[y]=y?rowColors[y-1]:Vector3f(1.0f,1.0f,1.0f);
+				outer: foreach(j;iota(y,height,letterHeight)) foreach(i;0..width){
+					auto p=channels*(i+width*j);
+					if(data[p+3]!=0){
+						rowColors[y]=Vector3f(data[p],data[p+1],data[p+2])/255.0f;
+						break outer;
+					}
+				}
+			}
 		}
 		if(type==FontType.fndb){
 			widthSlack=0.5f;

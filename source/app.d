@@ -161,6 +161,13 @@ int applySettings(string[] args,ref Options options){
 			options.replicateCreatures=to!int(opt["--replicate-creatures=".length..$]);
 		}else if(opt.startsWith("--protect-manafounts=")){
 			options.protectManafounts=to!int(opt["--protect-manafounts=".length..$]);
+		}else if(opt.startsWith("--form-filter=")){
+			switch(opt["--form-filter=".length..$]){
+				case "sharp": options.formFilter=FormFilterMode.sharpBilinear; break;
+				case "nearest": options.formFilter=FormFilterMode.nearest; break;
+				case "linear": options.formFilter=FormFilterMode.linear; break;
+				default: stderr.writeln("unknown form filter (sharp, nearest, linear): ",opt["--form-filter=".length..$]); break;
+			}
 		}else if(opt.startsWith("--cursor-size=")){
 			options.cursorSize=to!int(opt["--cursor-size=".length..$]);
 		}else if(opt.startsWith("--max-scar-textures=")){

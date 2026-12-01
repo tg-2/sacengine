@@ -15,6 +15,13 @@ enum GameMode{
 
 enum God randomGod=cast(God)-1; // god option value: pick a random god
 
+// how forms drawn pixel-perfectly at their native size are scaled to the screen (--form-filter=sharp|nearest|linear)
+enum FormFilterMode{
+	sharpBilinear, // nearest inside the pixels, linear at their edges (crisp and even at any scale)
+	nearest,
+	linear,
+}
+
 struct Options{
 	// graphics options
 	int width=1280, height=720;
@@ -43,6 +50,8 @@ struct Options{
 	bool enableAntialiasing=true;
 	int cursorSize=-1;
 	bool freetypeFonts=true;
+	bool pixelPerfectForms=true; // forms drawn at their native size into a texture, then scaled (--no-pixel-perfect-forms)
+	FormFilterMode formFilter=FormFilterMode.sharpBilinear;
 	bool printFps=false;
 	// Client-only cosmetic; never included in network or simulation settings.
 	bool localChristmas=false;
