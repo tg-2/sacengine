@@ -33773,6 +33773,7 @@ struct TriggerSpeech{
 	char[4] speakerName=0;
 	TriggerSpeechKind kind=TriggerSpeechKind.creature;
 	int actor=0; // TrigGod or TrigNarrator, depending on kind
+	char[4] creature=0; // kind creature: type of the speaking creature (speech history: its name after it has died)
 	int emotion=0;
 	int startTick=0;
 	int duration=-1; // negative for persistent/input-driven speech
@@ -33796,11 +33797,16 @@ struct TriggerAsk{
 	char[4] optionB=0;
 }
 
+// speech history (form hist): every speech that has started (the original adds them when they end, Sacrifice.exe 0x4734f5),
+// and the entries added by trigger actions (speaker: "Introduction", SPHt)
 struct TriggerHistoryEntry{
 	int side=-1;
 	char[4] text=0;
 	char[4] sample=0;
 	bool intro=false;
+	bool spoken=false; // (a speech, see speech)
+	TriggerSpeech speech;
+	int tick=0; // (trigger tick when it was added)
 }
 
 struct TriggerTip{

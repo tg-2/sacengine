@@ -317,6 +317,32 @@ final class AudioBackend(B){
 		hasLoadingSample=false;
 	}
 
+	// speech history (game menu, form hist): sample of the entry that is shown (stopped when another one is shown or the form is closed)
+	Source historySampleSource;
+	bool hasHistorySample=false;
+	void playHistorySample(char[4] sample,string mapFolder){
+		stopHistorySample();
+		if(!device) return;
+		auto filename=genericSpeechSample(sample,mapFolder);
+		if(!filename.length) return;
+		historySampleSource=makeSource();
+		historySampleSource.gain=soundGain;
+		historySampleSource.buffer=getBuffer(filename);
+		historySampleSource.play();
+		hasHistorySample=true;
+	}
+	void stopHistorySample(){
+		if(!hasHistorySample) return;
+		historySampleSource.stop();
+		historySampleSource.release();
+		hasHistorySample=false;
+	}
+	// speech in the game (trigger speech and audio events, dialog sounds such as those of the advisor)
+	bool speechPlaying(){
+		foreach(ref sound;triggerSounds.data) if(sound.source.isPlaying) return true;
+		return dialogSource.isPlaying;
+	}
+
 	Source dialogSource;
 	struct DialogSound{
 		char[4] sound;
@@ -417,6 +443,7 @@ final class AudioBackend(B){
 		dialogSource.stop();
 		currentDialogSound=DialogSound.init;
 		stopLoadingSample();
+		stopHistorySample();
 	}
 	void deleteLoopingSounds(){
 		foreach(i;0..sounds3.length)
@@ -559,6 +586,7 @@ final class AudioBackend(B){
 
 		dialogSource.release();
 		stopLoadingSample();
+		stopHistorySample();
 	}
 	~this(){ release(); }
 }

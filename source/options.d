@@ -63,6 +63,7 @@ struct Options{
 	float soundVolume=1.0f;
 	string voiceFolder="local"; // folder in data/ with the localized voices, e.g. "Lokal" (Polish)
 	bool advisorHelpSpeech=true;
+	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
 	// input options
 	string hotkeyFilename="";
 	Hotkeys hotkeys;

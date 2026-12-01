@@ -1760,6 +1760,7 @@ final class Network(B){
 		if(!actor.among(host,player)) return false;
 		auto oldStatus=players[player].status;
 		if(isPausedStatus(oldStatus)&&newStatus==PlayerStatus.readyToResynch||isPausedStatus(newStatus)) return actor==host;
+		if(oldStatus==PlayerStatus.paused&&newStatus==PlayerStatus.playing) return actor==host; // (the game menu closed, see Controller.updateMenuPause)
 		return oldStatus<newStatus||
 			oldStatus==PlayerStatus.playingBadSynch&&newStatus==PlayerStatus.playing||
 			oldStatus==PlayerStatus.resynched&&newStatus==PlayerStatus.loading||

@@ -66,6 +66,14 @@ void clearTriggerSpeeches(B)(ref TriggerState!B triggerState){
 
 void startTriggerSpeech(B)(ref TriggerState!B triggerState,ref TriggerSpeech speech){
 	speech.startTick=triggerState.tick;
+	TriggerHistoryEntry entry;
+	entry.side=speech.side;
+	entry.text=speech.text;
+	entry.sample=speech.sample;
+	entry.spoken=true;
+	entry.speech=speech;
+	entry.tick=triggerState.tick;
+	triggerState.speechHistory~=entry;
 	if(speech.runId==0||speech.pauseForInput||speech.duration<0) return;
 	auto run=findTriggerRun(triggerState,speech.runId);
 	if(run!is null&&run.waitId==speech.id) setTimer(*run,triggerState,speech.duration);
@@ -1259,6 +1267,7 @@ void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bo
 	speech.text=text;
 	speech.sample=sample;
 	speech.kind=kind;
+	speech.creature=state.movingObjectById!((ref obj)=>obj.sacObject.tag,()=>(char[4]).init)(target);
 	speech.emotion=emotion;
 	speech.duration=automaticSpeechDuration(text,sample,state);
 	// Retail clears passive talk state when creature speech starts (Sacrifice.exe 0x479ee2).
@@ -1515,6 +1524,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 			// Retail falls back to independent speech when the creature cannot be resolved.
 			if(speech.target!=0){
 				speech.runId=run.id;
+				speech.creature=state.movingObjectById!((ref obj)=>obj.sacObject.tag,()=>(char[4]).init)(speech.target);
 				state.movingObjectById!((ref target){ target.clearPassiveNotify(); },(){})(speech.target);
 			}
 		}else if(auto actor=cast(TrigActorNameText)speechAction.actor){
@@ -1863,6 +1873,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		entry.side=run.side;
 		entry.text=history.text;
 		entry.sample=triggerSampleSpecTag(history.sampleSpec);
+		entry.tick=triggerState.tick;
 		triggerState.speechHistory~=entry;
 		return false;
 	}
@@ -1871,6 +1882,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		entry.side=run.side;
 		entry.sample=history.sample;
 		entry.intro=true;
+		entry.tick=triggerState.tick;
 		triggerState.speechHistory~=entry;
 		return false;
 	}

@@ -135,6 +135,7 @@ final class SacScene: Scene{
 			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
 			case "cniw","rniw","esol","nsol": return id=="vsbo"?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
+			case "jbom","tsih": return FormSound.click; // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
 			default: break;
 		}
 		switch(id){
@@ -284,8 +285,7 @@ final class SacScene: Scene{
 		updateSynchronizationRows();
 		info.startCountdownProgress=controller&&controller.network?controller.network.startCountdownProgress():float.nan;
 		typeof(renderer).R2DOpt r2dopt={cursorSize: options.cursorSize,
-			triggerHistoryVisible: triggerHistoryVisible,
-			triggerHistorySelection: triggerHistorySelection,
+			objectivesOverlay: options.objectivesOverlay,
 			dismissedTipSide: triggerDismissedTipSide,
 			dismissedTipStartTick: triggerDismissedTipStartTick,
 			dismissedTipText: triggerDismissedTipText};
@@ -621,8 +621,6 @@ final class SacScene: Scene{
 		}
 	}
 
-	bool triggerHistoryVisible=false;
-	int triggerHistorySelection=-1;
 	int triggerDismissedTipSide=-1;
 	int triggerDismissedTipStartTick=-1;
 	char[4] triggerDismissedTipText=0;
@@ -655,7 +653,7 @@ final class SacScene: Scene{
 		return state&&(state.current.trig.cinematics||state.current.trig.camera.active);
 	}
 	bool triggerInputCaptured(){
-		return triggerHistoryVisible||currentTriggerAsk()!is null||triggerCameraInputCaptured();
+		return currentTriggerAsk()!is null||triggerCameraInputCaptured();
 	}
 	void updateTriggerModalMouse(bool modal){
 		if(modal){
@@ -701,35 +699,6 @@ final class SacScene: Scene{
 			triggerAskFormOpen=false;
 		}
 	}
-	void openTriggerHistory(){
-		triggerHistoryVisible=true;
-		triggerHistorySelection=-1;
-		validateTriggerHistorySelection();
-	}
-	void validateTriggerHistorySelection(){
-		if(state&&0<=triggerHistorySelection&&triggerHistorySelection<state.current.trig.speechHistory.length)
-			return;
-		triggerHistorySelection=-1;
-		if(!state) return;
-		foreach(i,ref entry;state.current.trig.speechHistory)
-			triggerHistorySelection=cast(int)i;
-	}
-	void moveTriggerHistorySelection(int direction){
-		if(!state||!state.current.trig.speechHistory.length) return;
-		int count=cast(int)state.current.trig.speechHistory.length;
-		if(triggerHistorySelection<0||triggerHistorySelection>=count){
-			triggerHistorySelection=direction>0?0:count-1;
-			return;
-		}
-		triggerHistorySelection+=direction>0?1:-1;
-		if(triggerHistorySelection<0) triggerHistorySelection=count-1;
-		if(triggerHistorySelection>=count) triggerHistorySelection=0;
-	}
-	void replayTriggerHistory(){
-		if(!audio||!state||triggerHistorySelection<0||triggerHistorySelection>=state.current.trig.speechHistory.length) return;
-		auto entry=state.current.trig.speechHistory[triggerHistorySelection];
-		if(entry.sample!="\0\0\0\0") audio.playTriggerSample(entry.sample,state.current.map.mapFolder);
-	}
 	TriggerTip* currentTriggerTip(){
 		if(!state||renderSide<0||renderSide>=32) return null;
 		auto tip=&state.current.trig.tips[renderSide];
@@ -744,7 +713,6 @@ final class SacScene: Scene{
 			if(!eventManager.mouseButtonPressed[MB_LEFT]) triggerMouseReleaseCaptured=false;
 			return true;
 		}
-		if(triggerHistoryVisible) validateTriggerHistorySelection();
 		auto ask=currentTriggerAsk();
 		if(ask is null){
 			closeTriggerAskForm();
@@ -752,7 +720,7 @@ final class SacScene: Scene{
 		}
 		auto speech=currentTriggerInputSpeech();
 		auto activeSpeech=currentTriggerSpeech();
-		updateTriggerModalMouse(ask!is null||triggerHistoryVisible);
+		updateTriggerModalMouse(ask!is null);
 		if(ask!is null){
 			// standard choice form (retail: sohc.FORM); clicks are handled by menuControl
 			if(triggerAskFormRunId!=ask.runId){
@@ -769,15 +737,6 @@ final class SacScene: Scene{
 		if(speech!is null&&mouseButtonDown[MB_LEFT]!=0&&renderer.isOnTriggerSpeechContinue(speech.id,state.current,Vector2f(mouse.x,mouse.y),info)){
 			triggerMouseReleaseCaptured=true;
 			submitTriggerResponse(renderSide,speech.runId!=0?speech.runId:-speech.id,0); // (as skipping with Esc)
-			return true;
-		}
-		if(triggerHistoryVisible){
-			if(keyDown[KEY_ESCAPE]) triggerHistoryVisible=false;
-			else{
-				foreach(_;0..keyDown[KEY_UP]) moveTriggerHistorySelection(-1);
-				foreach(_;0..keyDown[KEY_DOWN]) moveTriggerHistorySelection(1);
-				foreach(_;0..keyDown[KEY_RETURN]) replayTriggerHistory();
-			}
 			return true;
 		}
 		if(activeSpeech!is null&&!mouse.menuMode){
@@ -1864,8 +1823,10 @@ final class SacScene: Scene{
 		info.startCountdownProgress=float.nan;
 		info.synchronizationRows.length=0;
 		info.triggerCinematicsAmount=0.0f;
-		triggerHistoryVisible=false;
-		triggerHistorySelection=-1;
+		speechHistory.length=0;
+		speechHistoryIndex=-1;
+		speechHistorySampleDelay=-1.0f;
+		if(audio) audio.stopHistorySample();
 		triggerDismissedTipSide=triggerDismissedTipStartTick=-1;
 		triggerDismissedTipText=0;
 		triggerModalMouseSaved=triggerMouseReleaseCaptured=false;
@@ -1886,14 +1847,15 @@ final class SacScene: Scene{
 	}
 	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
 	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
-	// leaves the game (see leaveGame); objectives, history, saving, loading and options are not supported yet
+	// leaves the game (see leaveGame); Mission Objectives (form mobj) and Speech History (form hist) replace it, Resume in them goes back
+	// to the game; saving, loading and options are not supported yet
 	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
 		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
 		auto form=sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "jbov","tsih","mags","magl","stpo": element.enabled=false; break; // TODO
+				case "mags","magl","stpo": element.enabled=false; break; // TODO
 				case "rrus": element.visible=element.enabled=surrender; break;
 				case "tixe": element.visible=element.enabled=!surrender; break;
 				default: break;
@@ -1949,8 +1911,146 @@ final class SacScene: Scene{
 				disableMenu();
 				openGameMenu(true);
 				break;
+			case "jbov": openMissionObjectives(); break;
+			case "tsih": openSpeechHistory(); break;
+			case "verp","txen": if(form=="tsih") showSpeechHistoryEntry(speechHistoryIndex+(id=="txen"?1:-1)); break;
 			default: break;
 		}
+	}
+	// the game menu, mission objectives, speech history and surrender? pause games with a single active player (see Controller.updateMenuPause)
+	bool gameMenuPauses(){
+		if(!state||!controller||endFormOpen||!forms.length) return false;
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","rrus");
+	}
+
+	// mission objectives (form mobj, Sacrifice.exe 0x47e344): the shown objectives as "- text" in obj1 to obj6, completed ones disabled
+	// (greyed), the elements that are left are hidden
+	void openMissionObjectives(){
+		rememberMenuFocus();
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("jbom");
+		info.missionObjectives[]=null;
+		info.missionObjectivesCompleted[]=false;
+		int count=0;
+		if(state){
+			auto current=state.current;
+			foreach(i,flags;current.trig.objectiveFlags){
+				if(!(flags&1)||i>=current.triggers.objectives.length) continue;
+				if(count>=info.missionObjectives.length) break;
+				auto objective=current.triggers.objectives[i];
+				auto text=objective.text.length?objective.text:renderer.resolveTriggerText(objective.textTag,current.map.mapFolder,"MOBJ.FLDR");
+				info.missionObjectives[count]="- "~text;
+				info.missionObjectivesCompleted[count]=!!(flags&2);
+				count++;
+			}
+		}
+		foreach(ref element;form.elements.data){
+			if(element.id[1..4]!="jbo"||element.id[0]<'1'||element.id[0]>'6') continue;
+			auto i=element.id[0]-'1';
+			element.visible=i<count;
+			element.enabled=i<count&&!info.missionObjectivesCompleted[i];
+		}
+		forms~=.move(form);
+		formsReplaced();
+	}
+
+	// speech history (form hist, Sacrifice.exe 0x474a00): one entry at a time, opened at the newest one; Prev and Next show the one before
+	// and after (disabled at the ends); the entries are those of the triggers (speech, see TriggerHistoryEntry) and the chat messages
+	// of players and observers that this player has seen, ordered by their frame; the sample of the shown entry plays after 15 ticks,
+	// unless there is speech in the game (as the original: stopped when another entry is shown or the form is closed)
+	static struct SpeechHistoryEntry{
+		int frame;
+		string speaker,text;
+		char[4] sample=0;
+	}
+	SpeechHistoryEntry[] speechHistory;
+	int speechHistoryIndex=-1;
+	float speechHistorySampleDelay=-1.0f; // (seconds until the sample plays, negative: it does not)
+	void makeSpeechHistory(){
+		speechHistory.length=0;
+		if(!state) return;
+		auto current=state.current;
+		auto mapFolder=current.map.mapFolder;
+		auto frameOffset=current.frame-current.trig.tick; // (the trigger tick advances with the frame)
+		static string historySpeaker(){ // (speaker of the entries added by trigger actions: "Introduction")
+			import std.string: strip;
+			if(auto text="tHPS" in texts) return (*text).strip;
+			return "";
+		}
+		foreach(ref entry;current.trig.speechHistory){
+			if(!renderer.triggerSideVisible(entry.side,renderSide)) continue;
+			SpeechHistoryEntry historyEntry;
+			historyEntry.frame=entry.tick+frameOffset;
+			if(entry.spoken) historyEntry.speaker=renderer.triggerSpeakerName(entry.speech,current,info);
+			else historyEntry.speaker=historySpeaker();
+			if(!entry.intro&&entry.text!="\0\0\0\0") historyEntry.text=renderer.resolveTriggerText(entry.text,mapFolder);
+			historyEntry.sample=entry.sample;
+			speechHistory~=historyEntry;
+		}
+		void addChatMessages(scope ChatMessage!DagonBackend[] messages){
+			foreach(ref message;messages){
+				if(!message.content.type.among(ChatMessageType.standard,ChatMessageType.observer)) continue;
+				if(message.startFrame>current.frame||!message.visibleToSlot(renderSlot,current)) continue;
+				speechHistory~=SpeechHistoryEntry(message.startFrame,message.content.title.data.idup,message.content.message.data.idup);
+			}
+		}
+		addChatMessages(current.obj.opaqueObjects.chatMessages.messages.data);
+		if(controller) if(auto sidechannel=controller.sidechannel) addChatMessages(sidechannel.chatMessages.messages.data);
+		import std.algorithm: sort, SwapStrategy;
+		sort!((ref a,ref b)=>a.frame<b.frame,SwapStrategy.stable)(speechHistory);
+	}
+	void openSpeechHistory(){
+		rememberMenuFocus();
+		forms.length=0;
+		forms~=sacFormInstance!DagonBackend("tsih");
+		formsReplaced();
+		makeSpeechHistory();
+		showSpeechHistoryEntry(cast(int)speechHistory.length-1);
+	}
+	bool speechHistoryOpen(){ return state&&forms.length==1&&forms[0].sacForm.tag=="tsih"; }
+	void showSpeechHistoryEntry(int index){
+		if(!speechHistoryOpen()) return;
+		if(audio) audio.stopHistorySample();
+		speechHistorySampleDelay=-1.0f;
+		info.speechHistorySpeaker=info.speechHistoryText=null;
+		speechHistoryIndex=-1;
+		if(0<=index&&index<speechHistory.length){
+			speechHistoryIndex=index;
+			info.speechHistorySpeaker=speechHistory[index].speaker;
+			info.speechHistoryText=speechHistory[index].text;
+			if(speechHistory[index].sample!="\0\0\0\0") speechHistorySampleDelay=15.0f/60.0f;
+		}
+		auto form=&forms[0];
+		foreach(i,ref element;form.elements.data){
+			if(element.id=="verp") element.enabled=speechHistoryIndex>0;
+			if(element.id=="txen") element.enabled=0<=speechHistoryIndex&&speechHistoryIndex+1<speechHistory.length;
+		}
+		if(!form.activeElement.enabled){ // (focus on Prev or Next at the end: the other one, otherwise Resume)
+			int fallback=-1;
+			foreach(i,ref element;form.elements.data){
+				if(!element.enabled) continue;
+				if(element.id.among("verp","txen")){ fallback=cast(int)i; break; }
+				if(element.id=="lcnc"&&fallback==-1) fallback=cast(int)i;
+			}
+			if(fallback!=-1) form.activeIndex=fallback;
+		}
+	}
+	void updateSpeechHistory(Duration dt){
+		if(!speechHistoryOpen()){
+			if(speechHistoryIndex!=-1||speechHistorySampleDelay>=0.0f){
+				speechHistoryIndex=-1;
+				speechHistorySampleDelay=-1.0f;
+				if(audio) audio.stopHistorySample();
+			}
+			return;
+		}
+		if(speechHistorySampleDelay<0.0f) return;
+		speechHistorySampleDelay-=dt.total!"hnsecs"*1e-7f;
+		if(speechHistorySampleDelay>=0.0f) return;
+		speechHistorySampleDelay=-1.0f;
+		if(!audio||audio.speechPlaying()) return; // (no speech over speech, e.g. in a game with several players, where the game goes on)
+		if(0<=speechHistoryIndex&&speechHistoryIndex<speechHistory.length)
+			audio.playHistorySample(speechHistory[speechHistoryIndex].sample,state.current.map.mapFolder);
 	}
 
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
@@ -2158,7 +2258,7 @@ final class SacScene: Scene{
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
 				break;
-			case "unmg","rrus": // game menu, surrender?
+			case "unmg","rrus","jbom","tsih": // game menu, surrender?, mission objectives, speech history
 				if(elementIndex<forms[formIndex].elements.length)
 					gameMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
@@ -3922,6 +4022,8 @@ final class SacScene: Scene{
 		startMapTheme();
 		if(state){
 			if(controller&&controller.hasStarted){
+				controller.updateMenuPause(gameMenuPauses());
+				updateSpeechHistory(dt);
 				controller.run();
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
