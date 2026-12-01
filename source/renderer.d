@@ -187,6 +187,9 @@ struct RenderInfo(B){
 	Array!char gameSettingsMaps; // (also the scenarios of the main menu's scenario screen, form p1_g)
 	Array!char mainMenuJoinText; // (main menu, form Gjoi: the progress of joining, textbox prog)
 	Array!char scenarioMapInfo; // (scenario screen: lines about the chosen map, textbox ipam)
+	string[6] missionObjectives; // (game menu, form mobj: text elements obj1 to obj6)
+	bool[6] missionObjectivesCompleted; // (greyed)
+	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
 	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
 	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
@@ -6042,6 +6045,43 @@ struct Renderer(B){
 		auto sacForm=form.sacForm;
 		if(sacForm.tag=="iojG") renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
+		if(sacForm.tag=="jbom"){ // mission objectives
+			static immutable char[4][6] objectiveIds=["1jbo","2jbo","3jbo","4jbo","5jbo","6jbo"];
+			foreach(i,id;objectiveIds){
+				auto color=info.missionObjectivesCompleted[i]?Color4f(0.5f,0.5f,0.5f,1.0f):Color4f(1.0f,1.0f,1.0f,1.0f);
+				renderFormElementText(sacForm,id,info.missionObjectives[i],FormFont.standard,false,color,info,rc);
+			}
+		}
+		if(sacForm.tag=="tsih"){ // speech history
+			renderFormElementText(sacForm,"rkps",info.speechHistorySpeaker,FormFont.largeTitle,true,Color4f(1.0f,1.0f,1.0f,1.0f),info,rc);
+			renderFormElementText(sacForm,"hcps",info.speechHistoryText,FormFont.largerText,false,Color4f(1.0f,1.0f,1.0f,1.0f),info,rc);
+		}
+	}
+	// a text element whose text is set by the game (empty in the FORM): broken into rows that fit its width, from its top
+	// (centered: each row centered), rows below the element are left out
+	void renderFormElementText(SacForm!B sacForm,char[4] elementId,const(char)[] text,FormFont formFont,bool center,Color4f color,ref RenderInfo!B info,B.RenderContext rc){
+		if(!text.length) return;
+		foreach(ref sacElement;sacForm.sacElements){
+			if(sacElement.id!=elementId) continue;
+			auto font=formSacFont!B(formFont);
+			auto scaling=defaultFormScaling(sacForm,info);
+			auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*sacElement.offset;
+			auto maxRows=max(1,cast(int)(sacElement.size.y/font.lineHeight));
+			FormatSettings settings={flowType:FlowType.left,scale:scaling};
+			bindFont(font,rc);
+			setFontColor(font,color);
+			int row=0;
+			foreach(line;text.splitter('\n')){
+				wrapLines(font,line,sacElement.size.x,(const(char)[] part){
+					scope(exit) row++;
+					if(row>=maxRows) return;
+					auto x=center?0.5f*(sacElement.size.x-font.getSize(part,FormatSettings()).x):0.0f;
+					import std.math: round;
+					drawText(font,part,round(offset.x+scaling*x),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels)
+				});
+			}
+			unbindFont(font,rc);
+		}
 	}
 	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc){
 		if(!text.length) return;
@@ -6335,8 +6375,7 @@ struct Renderer(B){
 	}
 	static struct R2DOpt{
 		int cursorSize;
-		bool triggerHistoryVisible=false;
-		int triggerHistorySelection=-1;
+		bool objectivesOverlay=false;
 		int dismissedTipSide=-1;
 		int dismissedTipStartTick=-1;
 		char[4] dismissedTipText=0;
@@ -6384,6 +6423,7 @@ struct Renderer(B){
 		final switch(speech.kind) with(TriggerSpeechKind){
 			case creature,sampleOnly:
 				if(speech.target&&state.isValidTarget(speech.target)) return getCreatureName(speech.target,state);
+				if(speech.creature!="\0\0\0\0") if(auto obj=speech.creature in SacObject!B.objects) return obj.name; // (it has died)
 				return null;
 			case named:
 				if(speech.actor==1) return getSideName(info.renderSide,state);
@@ -6401,7 +6441,7 @@ struct Renderer(B){
 		auto foreground=Color4f(1.0f,1.0f,1.0f,1.0f);
 		auto y=12.0f*scale;
 		int numObjectives=0;
-		foreach(i,flags;state.trig.objectiveFlags){
+		if(options.objectivesOverlay) foreach(i,flags;state.trig.objectiveFlags){ // (otherwise in the game menu, Mission Objectives)
 			if(!(flags&1)||i>=state.triggers.objectives.length) continue;
 			if(numObjectives>=6) break;
 			numObjectives++;
@@ -6522,38 +6562,6 @@ struct Renderer(B){
 			yOffset+=to!int(size.y/scale)+ChatMessage!B.gapSize;
 		}
 	}
-	void renderTriggerHistory(R2DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
-		auto scale=info.hudScaling;
-		int count=0,selectedOrdinal=-1;
-		foreach(i,ref entry;state.trig.speechHistory){
-			if(!triggerSideVisible(entry.side,info.renderSide)) continue;
-			if(i==options.triggerHistorySelection) selectedOrdinal=count;
-			count++;
-		}
-		if(selectedOrdinal<0) selectedOrdinal=count-1;
-		int first=max(0,min(selectedOrdinal-3,count-8));
-		auto width=min(700.0f*scale,0.85f*info.width);
-		auto height=(60.0f+8*42.0f)*scale;
-		auto position=Vector2f(0.5f*(info.width-width),0.5f*(info.height-height));
-		triggerPanel(position,Vector2f(width,height),Color4f(0.03f,0.03f,0.06f,0.94f),rc);
-		auto font=SacFont!B.get(FontType.fnwt);
-		FormatSettings headingSettings={flowType:FlowType.left,scale:scale,maxWidth:width-20.0f*scale};
-		drawTriggerText(font,"Speech history — Up/Down: select, Enter: replay, F8/Esc: close",position+Vector2f(10.0f*scale,10.0f*scale),headingSettings,Color4f(1.0f,1.0f,1.0f,1.0f),info,rc);
-		int ordinal=0,row=0;
-		foreach(i,ref entry;state.trig.speechHistory){
-			if(!triggerSideVisible(entry.side,info.renderSide)) continue;
-			if(ordinal>=first&&ordinal<first+8){
-				auto rowPosition=position+Vector2f(8.0f*scale,(48.0f+42.0f*row)*scale);
-				bool selected=i==options.triggerHistorySelection||(options.triggerHistorySelection<0&&ordinal==selectedOrdinal);
-				if(selected) triggerPanel(rowPosition,Vector2f(width-16.0f*scale,38.0f*scale),Color4f(0.18f,0.22f,0.32f,1.0f),rc);
-				auto text=entry.intro?"(intro sample)":resolveTriggerText(entry.text,state.map.mapFolder);
-				FormatSettings settings={flowType:FlowType.left,scale:scale,maxWidth:width-32.0f*scale};
-				drawTriggerText(font,text,rowPosition+Vector2f(6.0f*scale,7.0f*scale),settings,Color4f(1.0f,1.0f,1.0f,1.0f),info,rc);
-				row++;
-			}
-			ordinal++;
-		}
-	}
 	void renderTriggerCinematics(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		auto amount=max(0.0f,min(info.triggerCinematicsAmount,1.0f));
 		if(amount<=0.0f) return;
@@ -6584,7 +6592,6 @@ struct Renderer(B){
 		renderTriggerCinematics(state,info,rc);
 		if(!state.trig.cinematics) renderTriggerStatus(options,state,info,rc);
 		renderTriggerSpeeches(state,info,rc);
-		if(options.triggerHistoryVisible) renderTriggerHistory(options,state,info,rc);
 		renderTriggerFade(state,info,rc);
 	}
 

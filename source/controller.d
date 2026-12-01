@@ -109,11 +109,38 @@ final class Controller(B){
 	}
 	void unpause(){
 		paused=false;
-		if(waitingOnNetwork) return;
+		if(waitingOnNetwork||menuPaused) return;
 		if(resetTimerOnUnpause){
 			timer.setFrame(state.currentFrame);
 		}else resetTimerOnUnpause=true;
 		timer.start();
+	}
+
+	// the game menu pauses games with a single active (state-controlling) player: without a network the timer stops, in a network game
+	// the host pauses all players (observers too) at the same frame, as when a player has dropped
+	// TODO: pause when the single active player is not the host
+	bool menuPaused=false; // (without a network)
+	void updateMenuPause(bool requested){
+		if(!hasStarted) requested=false;
+		if(network){
+			if(!network.isHost||network.me==-1) return;
+			auto status=network.players[network.me].status;
+			if(requested){
+				if(status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch)&&network.players[network.me].isControllingState&&network.numActivePlayers==1)
+					network.pause(PlayerStatus.paused);
+			}else if(status==PlayerStatus.paused) network.unpause();
+			return;
+		}
+		if(menuPaused==requested) return;
+		menuPaused=requested;
+		if(paused||waitingOnNetwork) return;
+		if(requested){
+			timer.pause();
+			timer.setFrame(timer.frame);
+		}else{
+			timer.setFrame(state.currentFrame);
+			timer.start();
+		}
 	}
 
 	bool hasStarted=false;
