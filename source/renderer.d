@@ -6307,8 +6307,10 @@ struct Renderer(B){
 		}
 	}
 
+	Vector2f formTargetMouse; // (the position of the mouse for which formTarget was found)
 	void renderForms(scope SacFormState!B[] forms,ref RenderInfo!B info,B.RenderContext rc){
 		if(info.mouse.menuMode) formTarget=Target.init;
+		formTargetMouse=Vector2f(info.mouse.x,info.mouse.y);
 		B.colorHUDMaterialBackend.bind(null,rc);
 		B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
 		/+//auto sacForm=SacForm!B.get("tsor");
