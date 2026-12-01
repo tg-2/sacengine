@@ -1637,7 +1637,18 @@ final class SacScene: Scene{
 		element.textStart=0;
 		element.textEnd=element.textCursor=to!int(element.textInput.length);
 	}
-	void openMainMenu(MainMenuActions actions){
+	// focus of the menu forms: kept when going back to a form (Cancel, after a game), a newly opened form has its default
+	int[char[4]] menuFocus;
+	void rememberMenuFocus(){
+		foreach(ref form;forms.data) menuFocus[form.sacForm.tag]=form.activeIndex;
+	}
+	void restoreMenuFocus(ref SacFormState!DagonBackend form){
+		if(auto index=form.sacForm.tag in menuFocus)
+			if(0<=*index&&*index<form.elements.length&&form.elements[*index].enabled&&form.elements[*index].visible)
+				form.activeIndex=*index;
+	}
+	void openMainMenu(MainMenuActions actions,bool back=false){
+		rememberMenuFocus();
 		mainMenuActions=actions;
 		forms.length=0;
 		formsReplaced();
@@ -1652,6 +1663,7 @@ final class SacScene: Scene{
 				default: break;
 			}
 		}
+		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		mainMenuOpen=true;
 		enableMenu();
@@ -1659,6 +1671,7 @@ final class SacScene: Scene{
 	}
 	void closeMainMenu(bool stopMusic=true){
 		if(!mainMenuOpen) return;
+		rememberMenuFocus();
 		mainMenuOpen=false;
 		mainMenuLobbyPending=false;
 		forms.length=0;
@@ -1676,10 +1689,11 @@ final class SacScene: Scene{
 		mainMenuLobbyPending=true;
 		foreach(ref form;forms.data) foreach(ref element;form.elements.data)
 			if(element.id.among("lcol","8erc","nioj","p1_g")) element.enabled=false;
-		if(!start()) openMainMenu(mainMenuActions);
+		if(!start()) openMainMenu(mainMenuActions,true);
 	}
 	// dialogs over titl (1ply, qgam): only the dialog reacts to the mouse and keyboard until it is closed
-	void openMainMenuDialog(char[4] tag){
+	void openMainMenuDialog(char[4] tag,bool back=false){
+		rememberMenuFocus();
 		if(forms.length>1) forms.length=1;
 		auto form=sacFormInstance!DagonBackend(tag);
 		foreach(ref element;form.elements.data){
@@ -1695,6 +1709,7 @@ final class SacScene: Scene{
 				if(element.id=="__pi") setElementText(element,mainMenuJoinAddress);
 			form.focusType(.form.ElementType.entrybox); // (the address can be typed right away)
 		}
+		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
 	}
@@ -1717,6 +1732,7 @@ final class SacScene: Scene{
 	}
 	void closeMainMenuDialog(){
 		if(forms.length<=1) return;
+		rememberMenuFocus();
 		forms.length=1;
 		formsReplaced();
 	}
@@ -1736,11 +1752,11 @@ final class SacScene: Scene{
 				mainMenuJoinAddress=address;
 				mainMenuReturnTo="ipct";
 				openMainMenuDialog("iojG");
-				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct");
+				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct",true);
 				break;
 			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog
 				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
-				openMainMenuDialog("ipct");
+				openMainMenuDialog("ipct",true);
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "necs": openScenarioForm(); break; // scenario screen
@@ -1749,10 +1765,10 @@ final class SacScene: Scene{
 				mainMenuReturnTo="ylp1";
 				auto actions=mainMenuActions;
 				closeMainMenu();
-				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions); // (ids are reversed: "10ut" is tu01)
+				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions,true); // (ids are reversed: "10ut" is tu01)
 				break;
 			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog, scenario screen: back to the single player dialog)
-				if(form=="ipct") openMainMenuDialog("ylpm");
+				if(form=="ipct") openMainMenuDialog("ylpm",true);
 				else if(form=="p1_g") closeScenarioForm();
 				else closeMainMenuDialog();
 				break;
@@ -1777,9 +1793,9 @@ final class SacScene: Scene{
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		resetGame();
 		auto target=mainMenuReturnTo;
-		openMainMenu(mainMenuActions);
-		if(target=="p1_g") openScenarioForm();
-		else if(target!="ltit") openMainMenuDialog(target);
+		openMainMenu(mainMenuActions,true);
+		if(target=="p1_g") openScenarioForm(true);
+		else if(target!="ltit") openMainMenuDialog(target,true);
 	}
 	// the scene without a game, as at the start (the music continues, see openMainMenu)
 	void resetGame(){
@@ -1832,9 +1848,9 @@ final class SacScene: Scene{
 	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
 	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
 	// leaves the game (see leaveGame); objectives, history, saving, loading and options are not supported yet
-	bool openGameMenu(){
+	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
-		bool surrender=controller.network&&canSurrender();
+		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
 		auto form=sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
@@ -1844,10 +1860,28 @@ final class SacScene: Scene{
 				default: break;
 			}
 		}
+		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
 		enableMenu();
 		return true;
+	}
+	// the surrender hotkey works in the game whatever forms are open, and takes precedence over opening the game menu with escape
+	bool surrenderHotkeyPressed=false;
+	bool surrenderHotkeyControl(){
+		if(!state||!controller||!controller.hasStarted) return false;
+		import hotkeys_;
+		Modifiers modifiers;
+		if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
+		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
+		bool pressed=false;
+		foreach(ref hotkey;options.hotkeys[modifiers]){
+			if(hotkey.action!=Bindable.surrender||!keyDown[hotkey.keycode]) continue;
+			keyDown[hotkey.keycode]=0;
+			pressed=true;
+			controller.addCommand(Command!DagonBackend(renderSide));
+		}
+		return pressed;
 	}
 	bool canSurrender(){ return state&&controller&&renderSide!=-1&&!observing&&!state.current.isDefeated(renderSide); }
 	void closeGameMenu(){
@@ -1861,6 +1895,7 @@ final class SacScene: Scene{
 			case "tixe": closeGameMenu(); leaveGame(); break; // exit
 			case "rrus": // surrender (asks first)
 				if(!canSurrender()) break;
+				rememberMenuFocus();
 				forms.length=0;
 				forms~=sacFormInstance!DagonBackend("rrus");
 				formsReplaced();
@@ -1873,7 +1908,7 @@ final class SacScene: Scene{
 				forms.length=0;
 				formsReplaced();
 				disableMenu();
-				openGameMenu();
+				openGameMenu(true);
 				break;
 			default: break;
 		}
@@ -1887,8 +1922,10 @@ final class SacScene: Scene{
 	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
 	int scenarioLastClickedMap=-1;
 	MonoTime scenarioLastClickTime;
-	void openScenarioForm(){
+	string scenarioChosenMap=null; // (chosen again when going back to the scenario screen)
+	void openScenarioForm(bool back=false){
 		import std.path: baseName, stripExtension;
+		rememberMenuFocus();
 		forms.length=0;
 		auto form=sacFormInstance!DagonBackend("p1_g");
 		gameSettingsMapPaths=scenarioMaps();
@@ -1900,10 +1937,19 @@ final class SacScene: Scene{
 		info.gameSettingsMapScroll=0;
 		info.gameSettingsMapSelection=gameSettingsMapPaths.length?0:-1;
 		info.gameSettingsMapFilename=gameSettingsMapPaths.length?gameSettingsMapPaths[0]:null;
+		if(back){
+			foreach(i,path;gameSettingsMapPaths){
+				if(path!=scenarioChosenMap) continue;
+				info.gameSettingsMapSelection=to!int(i);
+				info.gameSettingsMapScroll=to!int(i); // (limited by the renderer)
+				info.gameSettingsMapFilename=path;
+			}
+		}
 		foreach(i,ref element;form.elements.data){
 			if(element.id=="spam") form.activeIndex=to!int(i); // (the arrow keys choose a scenario right away, return starts it)
 			if(element.id=="__ko") element.enabled=gameSettingsMapPaths.length!=0;
 		}
+		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
 		scenarioMapInfoFilename="\0";
@@ -1913,21 +1959,22 @@ final class SacScene: Scene{
 	void closeScenarioForm(){
 		closeGameSettingsMaps();
 		info.scenarioMapInfo.length=0;
-		openMainMenu(mainMenuActions);
-		openMainMenuDialog("ylp1");
+		openMainMenu(mainMenuActions,true);
+		openMainMenuDialog("ylp1",true);
 	}
 	void startChosenScenario(){
 		auto map=info.gameSettingsMapSelection;
 		if(!mainMenuActions.startScenario||map<0||map>=gameSettingsMapPaths.length) return;
 		auto path=gameSettingsMapPaths[map];
 		mainMenuReturnTo="p1_g";
+		scenarioChosenMap=path;
 		auto actions=mainMenuActions;
 		closeGameSettingsMaps();
 		info.scenarioMapInfo.length=0;
 		closeMainMenu();
 		if(!actions.startScenario(path)){
-			openMainMenu(actions);
-			openScenarioForm();
+			openMainMenu(actions,true);
+			openScenarioForm(true);
 		}
 	}
 	// (each frame while the scenario screen is open) returns whether the chosen scenario was started (return key on the list)
@@ -1984,13 +2031,14 @@ final class SacScene: Scene{
 			mouseButtonUp[]=0;
 			return;
 		}
+		surrenderHotkeyPressed=surrenderHotkeyControl(); // (before the game menu, also while it is open)
 		bool captured=triggerControl(dt);
 		if(captured){
 			// Modal trigger input and local history must not click through into game controls.
 		}else if(mouse.menuMode){
 			menuControl(dt);
 		}else if(!triggerCameraInputCaptured()){
-			if(keyDown[KEY_ESCAPE]&&openGameMenu()) keyDown[KEY_ESCAPE]=0;
+			if(keyDown[KEY_ESCAPE]&&!surrenderHotkeyPressed&&openGameMenu()) keyDown[KEY_ESCAPE]=0;
 			else gameControl(dt);
 		}
 		keyDown[]=0;
