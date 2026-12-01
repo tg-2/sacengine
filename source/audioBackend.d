@@ -139,7 +139,19 @@ final class AudioBackend(B){
 		themes[currentTheme].stop();
 		currentTheme=Theme.none;
 	}
+	void releaseFinishedSounds0(){
+		for(int i=0;i<sounds0.length;){
+			if(!sounds0[i].source.isPlaying){
+				swap(sounds0[i],sounds0[$-1]);
+				sounds0[$-1].source.release();
+				sounds0.length=sounds0.length-1;
+				continue;
+			}
+			i++;
+		}
+	}
 	void updateTheme(Duration dt){
+		releaseFinishedSounds0(); // (sounds of the menus, also outside of a game)
 		if(nextTheme!=currentTheme){
 			if(currentTheme==Theme.none){
 				currentTheme=nextTheme;
@@ -390,9 +402,7 @@ final class AudioBackend(B){
 		if(sound!="\0\0\0\0") loopSoundAt(sound,object.id,0.75f);
 	}
 	// leaving a game: its sounds stop (the music continues)
-	void stopGameSounds(){
-		foreach(i;0..sounds0.length) sounds0[i].source.release();
-		sounds0.length=0;
+	void stopGameSounds(){ // (sounds0, e.g. the click of the button, play out)
 		foreach(i;0..sounds1.length) sounds1[i].source.release();
 		sounds1.length=0;
 		foreach(i;0..sounds2.length) sounds2[i].source.release();
