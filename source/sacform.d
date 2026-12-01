@@ -45,6 +45,11 @@ struct SacFormPart(B){
 }
 
 
+// half a texel cut from the texture rectangles of the form parts at both sides, so that they do not pick up the neighboring
+// texels when the forms are drawn scaled with linear filtering; 0 when the forms are drawn pixel-perfectly at their native
+// size into a texture (Options.pixelPerfectForms), set before the forms are created
+float formTexelInset=0.0f;
+
 enum FormFont{
 	standard,
 	smallTitle,
@@ -158,26 +163,26 @@ auto makeForm(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool larg
 		if(title) topCornerOffset.y+=16;
 
 		auto cornerSize=Vector2f(32.0f,32.0f);
-		auto cornerTexOffInactive=Vector2f(0.5f/64.0f,0.5f/64.0f);
-		auto cornerTexOffActive=Vector2f(0.5f+0.5f/64.0f,0.5f/64.0f);
-		auto cornerTexSize=Vector2f(0.5f-1.0f/64.0f,0.5f-1.0f/64.0f);
+		auto cornerTexOffInactive=Vector2f(formTexelInset/64.0f,formTexelInset/64.0f);
+		auto cornerTexOffActive=Vector2f(0.5f+formTexelInset/64.0f,formTexelInset/64.0f);
+		auto cornerTexSize=Vector2f(0.5f-2.0f*formTexelInset/64.0f,0.5f-2.0f*formTexelInset/64.0f);
 
 
 		auto outerEdgeSize=Vector2f(16.0f,16.0f);
-		auto outerEdgeTexOff=Vector2f(0.5f/32.0f,0.5f+(0.5f/32.0f));
-		auto outerEdgeTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto outerEdgeTexOff=Vector2f(formTexelInset/32.0f,0.5f+(formTexelInset/32.0f));
+		auto outerEdgeTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto innerEdgeSize=Vector2f(16.0f,16.0f);
-		auto innerEdgeTexOff=Vector2f(0.5f+0.5f/32.0f,0.5f+(0.5f/32.0f));
-		auto innerEdgeTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto innerEdgeTexOff=Vector2f(0.5f+formTexelInset/32.0f,0.5f+(formTexelInset/32.0f));
+		auto innerEdgeTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto horizontalBorderSize=Vector2f(size.x-2.0f*(cornerSize.x+outerEdgeSize.x+innerEdgeSize.x),16.0f);
 		auto verticalBorderSize=Vector2f(16.0f,size.y-2.0f*(cornerSize.y+outerEdgeSize.y+innerEdgeSize.y));
 		if(title) verticalBorderSize.y-=16.0f;
 
 		if(horizontalBorderSize.x>0.0f){
-			auto horizontalBorderTexOff=(1.0f/16.0f)*Vector2f(0.5f,0.5f);
-			auto horizontalBorderTexSize=(1.0f/16.0f)*(horizontalBorderSize-Vector2f(1.0f,1.0f));
+			auto horizontalBorderTexOff=(1.0f/16.0f)*Vector2f(formTexelInset,formTexelInset);
+			auto horizontalBorderTexSize=(1.0f/16.0f)*(horizontalBorderSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 
 			auto topBorder=makeQuad!B(topCornerOffset+Vector2f(cornerSize.x+outerEdgeSize.x+innerEdgeSize.x,0.0f),horizontalBorderSize,horizontalBorderTexOff,horizontalBorderTexSize,false,true);
 			parts~=SacFormPart!B(topBorder,FormTexture.formBorder);
@@ -187,8 +192,8 @@ auto makeForm(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool larg
 		}
 
 		if(verticalBorderSize.y>0.0f){
-			auto verticalBorderTexOff=(1.0f/16.0f)*Vector2f(0.5f,0.5f);
-			auto verticalBorderTexSize=(1.0f/16.0f)*(verticalBorderSize-Vector2f(1.0f,1.0f));
+			auto verticalBorderTexOff=(1.0f/16.0f)*Vector2f(formTexelInset,formTexelInset);
+			auto verticalBorderTexSize=(1.0f/16.0f)*(verticalBorderSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 
 			auto leftBorder=makeQuad!B(topCornerOffset+Vector2f(0.0f,cornerSize.y+outerEdgeSize.y+innerEdgeSize.y),verticalBorderSize,verticalBorderTexOff,verticalBorderTexSize,true,false,true);
 			parts~=SacFormPart!B(leftBorder,FormTexture.formBorder);
@@ -250,9 +255,9 @@ auto makeForm(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool larg
 	if(title){
 		auto titleOffset=offset;
 		auto cornerSize=Vector2f(32.0f,32.0f);
-		auto cornerTexOffInactive=Vector2f((0.5f/64.0f),0.5f+(0.5f/64.0f));
-		auto cornerTexOffActive=Vector2f(0.5f+(0.5f/64.0f),0.5f+(0.5f/64.0f));
-		auto cornerTexSize=Vector2f(0.5f-1.0f/64.0f,0.5f-1.0f/64.0f);
+		auto cornerTexOffInactive=Vector2f((formTexelInset/64.0f),0.5f+(formTexelInset/64.0f));
+		auto cornerTexOffActive=Vector2f(0.5f+(formTexelInset/64.0f),0.5f+(formTexelInset/64.0f));
+		auto cornerTexSize=Vector2f(0.5f-2.0f*formTexelInset/64.0f,0.5f-2.0f*formTexelInset/64.0f);
 
 		auto cornerLeftInactive=makeQuad!B(titleOffset,cornerSize,cornerTexOffInactive,cornerTexSize,false,false);
 		auto cornerLeftActive=makeQuad!B(titleOffset,cornerSize,cornerTexOffActive,cornerTexSize,false,false);
@@ -263,8 +268,8 @@ auto makeForm(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool larg
 		parts~=SacFormPart!B(cornerRightInactive,cornerRightActive,FormTexture.formPart1);
 
 		auto titlebarSize=Vector2f(size.x-2.0f*cornerSize.x,32.0f);
-		auto titlebarTexOff=(1.0f/32.0f)*Vector2f(0.5f,0.5f);
-		auto titlebarTexSize=(1.0f/32.0f)*(titlebarSize-Vector2f(1.0f,1.0f));
+		auto titlebarTexOff=(1.0f/32.0f)*Vector2f(formTexelInset,formTexelInset);
+		auto titlebarTexSize=(1.0f/32.0f)*(titlebarSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 		auto titlebar=makeQuad!B(titleOffset+Vector2f(cornerSize.x,0.0f),titlebarSize,titlebarTexOff,titlebarTexSize,false,false);
 		parts~=SacFormPart!B(titlebar,FormTexture.formTitlebar);
 
@@ -287,9 +292,9 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 	Vector2f knobOffset;
 	Vector2f knobTrack=Vector2f(0.0f,0.0f);
 	auto cornerSize=Vector2f(16.0f,size.y);
-	auto cornerTexOffInactive=Vector2f(0.5f/32.0f,0.5f/32.0f);
-	auto cornerTexOffActive=Vector2f(0.5f+0.5f/32.0f,0.5f/32.0f);
-	auto cornerTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+	auto cornerTexOffInactive=Vector2f(formTexelInset/32.0f,formTexelInset/32.0f);
+	auto cornerTexOffActive=Vector2f(0.5f+formTexelInset/32.0f,formTexelInset/32.0f);
+	auto cornerTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 	auto cornerTexture=type==ElementType.slider?FormTexture.formPart5:FormTexture.formPart2;
 
@@ -312,17 +317,17 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 		barSize.x-=cornerSize.x;
 	}
 
-	auto barTexOff=(1.0f/16.0f)*Vector2f(0.5f,0.5f);
-	auto barTexSize=(1.0f/16.0f)*(barSize-Vector2f(1.0f,1.0f));
+	auto barTexOff=(1.0f/16.0f)*Vector2f(formTexelInset,formTexelInset);
+	auto barTexSize=(1.0f/16.0f)*(barSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 	auto barTexture=type==ElementType.entrybox||type==ElementType.dropdown?FormTexture.entryboxBackground:type==ElementType.slider?FormTexture.sliderBackground:FormTexture.buttonBackground;
 	auto bar=makeQuad!B(barOffset+Vector2f(cornerSize.x,0.0f),barSize,barTexOff,barTexSize,false,false);
 	parts~=SacFormPart!B(bar,barTexture);
 
 	if(type==ElementType.checkbox){
 		auto checkOffset=offset+Vector2f(cornerSize.x,0.0f);
-		auto checkTexOffInactive=Vector2f(0.5f/32.0f,0.5f/32.0f);
-		auto checkTexOffActive=Vector2f(0.5f+0.5f/32.0f,0.5f/32.0f);
-		auto checkTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto checkTexOffInactive=Vector2f(formTexelInset/32.0f,formTexelInset/32.0f);
+		auto checkTexOffActive=Vector2f(0.5f+formTexelInset/32.0f,formTexelInset/32.0f);
+		auto checkTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto checkInactive=makeQuad!B(checkOffset,checkSize,checkTexOffInactive,checkTexSize,false,false);
 		auto checkActive=makeQuad!B(checkOffset,checkSize,checkTexOffActive,checkTexSize,false,false);
@@ -330,8 +335,8 @@ auto makeBasicElement(B)(ElementType type,Vector2f offset,char[4] id,Vector2f si
 	}else if(type==ElementType.slider){
 		auto sliderOffset=offset+Vector2f(cornerSize.x,0.0f);
 		auto sliderSize=Vector2f(16.0f,16.0f);
-		auto sliderTexOff=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
-		auto sliderTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto sliderTexOff=Vector2f(formTexelInset/32.0f,0.5f+formTexelInset/32.0f);
+		auto sliderTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,false,false);
 		knobPart=to!int(parts.length);
@@ -377,9 +382,9 @@ enum bigButtonHeight=24.0f;
 auto makeBigButton(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool largeText,string mouseoverText,int formIndex){
 	SacFormPart!B[] parts;
 	auto capSize=Vector2f(24.0f,32.0f);
-	auto capTexOffInactive=Vector2f(0.5f/64.0f,0.5f/64.0f);
-	auto capTexOffActive=Vector2f(0.5f+0.5f/64.0f,0.5f/64.0f);
-	auto capTexSize=Vector2f(0.5f-1.0f/64.0f,0.5f-1.0f/64.0f);
+	auto capTexOffInactive=Vector2f(formTexelInset/64.0f,formTexelInset/64.0f);
+	auto capTexOffActive=Vector2f(0.5f+formTexelInset/64.0f,formTexelInset/64.0f);
+	auto capTexSize=Vector2f(0.5f-2.0f*formTexelInset/64.0f,0.5f-2.0f*formTexelInset/64.0f);
 
 	auto capLeftInactive=makeQuad!B(offset,capSize,capTexOffInactive,capTexSize,false,false);
 	auto capLeftActive=makeQuad!B(offset,capSize,capTexOffActive,capTexSize,false,false);
@@ -391,8 +396,8 @@ auto makeBigButton(B)(Vector2f offset,char[4] id,Vector2f size,string text,bool 
 	parts~=SacFormPart!B(capRightInactive,capRightActive,FormTexture.formPart6);
 
 	auto barSize=Vector2f(size.x-2.0f*capSize.x,size.y);
-	auto barTexOff=Vector2f(0.0f,0.5f/32.0f);
-	auto barTexSize=Vector2f(barSize.x/24.0f,size.y/32.0f-1.0f/32.0f);
+	auto barTexOff=Vector2f(0.0f,formTexelInset/32.0f);
+	auto barTexSize=Vector2f(barSize.x/24.0f,size.y/32.0f-2.0f*formTexelInset/32.0f);
 	auto bar=makeQuad!B(offset+Vector2f(capSize.x,0.0f),barSize,barTexOff,barTexSize,false,false);
 	parts~=SacFormPart!B(bar,FormTexture.blueButtonBackground);
 
@@ -458,17 +463,17 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		if(title) topCornerOffset.y+=8.0f;
 
 		auto cornerSize=Vector2f(8.0f,8.0f);
-		auto cornerTexOffInactive=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
-		auto cornerTexOffActive=Vector2f(0.25f+0.5f/32.0f,0.5f+0.5f/32.0f);
-		auto cornerTexSize=Vector2f(0.25f-1.0f/32.0f,0.25f-1.0f/32.0f);
+		auto cornerTexOffInactive=Vector2f(formTexelInset/32.0f,0.5f+formTexelInset/32.0f);
+		auto cornerTexOffActive=Vector2f(0.25f+formTexelInset/32.0f,0.5f+formTexelInset/32.0f);
+		auto cornerTexSize=Vector2f(0.25f-2.0f*formTexelInset/32.0f,0.25f-2.0f*formTexelInset/32.0f);
 
 		auto horizontalBorderSize=Vector2f(size.x-2.0f*cornerSize.x,8.0f);
 		auto verticalBorderSize=Vector2f(8.0f,size.y-2.0f*cornerSize.y);
 		if(title) verticalBorderSize.y-=8.0f;
 
 		if(horizontalBorderSize.x>0.0f){
-			auto horizontalBorderTexOff=(1.0f/8.0f)*Vector2f(0.5f,0.5f);
-			auto horizontalBorderTexSize=(1.0f/8.0f)*(horizontalBorderSize-Vector2f(1.0f,1.0f));
+			auto horizontalBorderTexOff=(1.0f/8.0f)*Vector2f(formTexelInset,formTexelInset);
+			auto horizontalBorderTexSize=(1.0f/8.0f)*(horizontalBorderSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 
 			auto topBorder=makeQuad!B(topCornerOffset+Vector2f(cornerSize.x,0.0f),horizontalBorderSize,horizontalBorderTexOff,horizontalBorderTexSize,false,true);
 			parts~=SacFormPart!B(topBorder,FormTexture.textboxBorder);
@@ -478,8 +483,8 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		}
 
 		if(verticalBorderSize.y>0.0f){
-			auto verticalBorderTexOff=(1.0f/8.0f)*Vector2f(0.5f,0.5f);
-			auto verticalBorderTexSize=(1.0f/8.0f)*(verticalBorderSize-Vector2f(1.0f,1.0f));
+			auto verticalBorderTexOff=(1.0f/8.0f)*Vector2f(formTexelInset,formTexelInset);
+			auto verticalBorderTexSize=(1.0f/8.0f)*(verticalBorderSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 
 			auto leftBorder=makeQuad!B(topCornerOffset+Vector2f(0.0f,cornerSize.y),verticalBorderSize,verticalBorderTexOff,verticalBorderTexSize,true,false,true);
 			parts~=SacFormPart!B(leftBorder,FormTexture.textboxBorder);
@@ -506,9 +511,9 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 	}
 	if(scrollbar){
 		auto arrowSize=Vector2f(16.0f,16.0f);
-		auto arrowTexOffInactive=Vector2f(0.5f/32.0f,0.5f/32.0f);
-		auto arrowTexOffActive=Vector2f(0.5f+0.5f/32.0f,0.5f/32.0f);
-		auto arrowTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto arrowTexOffInactive=Vector2f(formTexelInset/32.0f,formTexelInset/32.0f);
+		auto arrowTexOffActive=Vector2f(0.5f+formTexelInset/32.0f,formTexelInset/32.0f);
+		auto arrowTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto scrollbarOffset=backOffset+Vector2f(backSize.x-arrowSize.x,0.0f);
 		auto topArrowOffset=scrollbarOffset;
@@ -516,8 +521,8 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 
 		auto sliderBackgroundOffset=scrollbarOffset+Vector2f(0.0f,arrowSize.y);
 		auto sliderBackgroundSize=Vector2f(16.0f,backSize.y-2.0f*arrowSize.y);
-		auto sliderBackgroundTexOff=(1.0f/16.0f)*Vector2f(0.5f,0.5f);
-		auto sliderBackgroundTexSize=(1.0f/16.0f)*(sliderBackgroundSize-Vector2f(1.0f,1.0f));
+		auto sliderBackgroundTexOff=(1.0f/16.0f)*Vector2f(formTexelInset,formTexelInset);
+		auto sliderBackgroundTexSize=(1.0f/16.0f)*(sliderBackgroundSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 
 		auto sliderBackground=makeQuad!B(sliderBackgroundOffset,sliderBackgroundSize,sliderBackgroundTexOff,sliderBackgroundTexSize,true,false,true);
 		parts~=SacFormPart!B(sliderBackground,FormTexture.sliderBackground);
@@ -532,8 +537,8 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 
 		auto sliderOffset=scrollbarOffset+Vector2f(0.0f,arrowSize.y); // TODO: this should be moveable
 		auto sliderSize=Vector2f(16.0f,16.0f);
-		auto sliderTexOff=Vector2f(0.5f/32.0f,0.5f+0.5f/32.0f);
-		auto sliderTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto sliderTexOff=Vector2f(formTexelInset/32.0f,0.5f+formTexelInset/32.0f);
+		auto sliderTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 		auto slider=makeQuad!B(sliderOffset,sliderSize,sliderTexOff,sliderTexSize,true,false,true);
 		knobPart=to!int(parts.length);
 		knobOffset=sliderOffset;
@@ -544,9 +549,9 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 	if(title){
 		auto titleOffset=offset;
 		auto cornerSize=Vector2f(16.0f,16.0f);
-		auto cornerTexOffInactive=Vector2f(0.5f/32.0f,0.5f/32.0f);
-		auto cornerTexOffActive=Vector2f(0.5f+0.5f/32.0f,0.5f/32.0f);
-		auto cornerTexSize=Vector2f(0.5f-1.0f/32.0f,0.5f-1.0f/32.0f);
+		auto cornerTexOffInactive=Vector2f(formTexelInset/32.0f,formTexelInset/32.0f);
+		auto cornerTexOffActive=Vector2f(0.5f+formTexelInset/32.0f,formTexelInset/32.0f);
+		auto cornerTexSize=Vector2f(0.5f-2.0f*formTexelInset/32.0f,0.5f-2.0f*formTexelInset/32.0f);
 
 		auto cornerLeftInactive=makeQuad!B(titleOffset,cornerSize,cornerTexOffInactive,cornerTexSize,false,false);
 		auto cornerLeftActive=makeQuad!B(titleOffset,cornerSize,cornerTexOffActive,cornerTexSize,false,false);
@@ -557,8 +562,8 @@ auto makeTextbox(B)(Vector2f offset,char[4] id,Vector2f size,string title,bool l
 		parts~=SacFormPart!B(cornerRightInactive,cornerRightActive,FormTexture.formPart3);
 
 		auto titlebarSize=Vector2f(size.x-2.0f*cornerSize.x,16.0f);
-		auto titlebarTexOff=(1.0f/16.0f)*Vector2f(0.5f,0.5f);
-		auto titlebarTexSize=(1.0f/16.0f)*(titlebarSize-Vector2f(1.0f,1.0f));
+		auto titlebarTexOff=(1.0f/16.0f)*Vector2f(formTexelInset,formTexelInset);
+		auto titlebarTexSize=(1.0f/16.0f)*(titlebarSize-2.0f*formTexelInset*Vector2f(1.0f,1.0f));
 		auto titlebar=makeQuad!B(titleOffset+Vector2f(cornerSize.x,0.0f),titlebarSize,titlebarTexOff,titlebarTexSize,false,false);
 		parts~=SacFormPart!B(titlebar,FormTexture.buttonBackground);
 

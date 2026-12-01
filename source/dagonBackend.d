@@ -378,7 +378,9 @@ final class SacScene: Scene{
 		Renderer!DagonBackend.InitOpt initOpt={
 			freetypeFonts: options.freetypeFonts,
 			refuseGreenSouls: options.refuseGreenSouls,
+			pixelPerfectForms: options.pixelPerfectForms,
 		};
+		DagonBackend.formFilter=cast(.FormFilter)options.formFilter;
 		renderer.initialize(initOpt);
 	}
 
@@ -4568,6 +4570,23 @@ static:
 		buffer.draw(mesh);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
+	}
+	// forms drawn pixel-perfectly at their native size into a texture, then scaled to the screen (renderer.d, renderForm)
+	FormFilter formFilter=FormFilter.sharpBilinear;
+	FormTarget formTarget;
+	FormCompositeBackend formComposite;
+	RenderingContext formContext;
+	// start drawing a form of w×h pixels; returns the context to draw it with
+	RenderContext beginFormTexture(int w,int h,RenderContext rc){
+		if(!formTarget) formTarget=New!FormTarget(scene.assetManager);
+		formTarget.begin(w,h,rc,&formContext);
+		return &formContext;
+	}
+	void endFormTexture(){ formTarget.end(); }
+	// draw the form at the screen rectangle (position, size)
+	void drawFormTexture(Vector2f position,Vector2f size,RenderContext rc){
+		if(!formComposite) formComposite=New!FormCompositeBackend(scene.assetManager);
+		formComposite.draw(formTarget,position,size,formFilter,1.0f,rc);
 	}
 	// effects drawn with instancing (renderer.d, MeshBatch): instances of a mesh with a material; materials whose
 	// backend has no instanced version are drawn once per instance, as before

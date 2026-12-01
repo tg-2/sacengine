@@ -1206,8 +1206,12 @@ struct Renderer(B){
 	static struct InitOpt{
 		bool freetypeFonts;
 		bool refuseGreenSouls;
+		bool pixelPerfectForms;
 	}
+	bool pixelPerfectForms=false; // forms drawn at their native size into a texture, then scaled (see renderForm)
 	void initialize(InitOpt options){
+		pixelPerfectForms=options.pixelPerfectForms;
+		formTexelInset=pixelPerfectForms?0.0f:0.5f; // (before the forms are created)
 		createSky();
 		SoulOpt soulOpt={refuseGreenSouls: options.refuseGreenSouls};
 		createSouls(soulOpt);
@@ -4264,7 +4268,7 @@ struct Renderer(B){
 		];
 		// freetype fonts
 		if(options.freetypeFonts){
-			fonts[FontType.fn08]=null; // B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // TODO: fancy color gradient
+			fonts[FontType.fn08]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // (as fnwt, with the color gradient of fn08, see drawText)
 			fonts[FontType.fn10]=B.loadFont(10*fontScaleFactor,"fonts/bookA.ttf");
 			fonts[FontType.fn12]=B.loadFont(12*fontScaleFactor,"fonts/elgar.ttf");
 			fonts[FontType.fndb]=null; // TODO: find font
@@ -4351,7 +4355,11 @@ struct Renderer(B){
 					if(!c.isASCII||c.isPrintable)
 						fonts[type].renderGlyph(c,0);
 				}
+				// fn08 is fnwt with a vertical color gradient in each line (from the rows of the bitmap font)
+				bool gradient=type==FontType.fn08&&font.rowColors.length;
+				if(gradient) fonts[type].setGradient(font.rowColors,top,settings.scale,font.lineHeight);
 				font.write!drawLetter2(text,left+ftOffset.x,top+ftOffset.y,settings);
+				if(gradient) fonts[type].disableGradient();
 			}else{
 				void drawLetter3(dchar c,B.SubQuad mesh,float x,float y,float width,float height){
 					switch(c){
@@ -5843,7 +5851,9 @@ struct Renderer(B){
 			B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(x,y,0.0f),Quaternionf.identity(),Vector3f(width,height,0.0f),rc);
 			mesh.render(rc);
 		}+/
-		void renderFormElements(SacForm!B sacForm,scope ElementState[] elements,int s,int e,int activeElement,int targetElement,Vector3f offset,Quaternionf rotation,Vector3f scale){
+		// offset, scale: where the elements are drawn (the form texture when the forms are drawn pixel-perfectly);
+		// screenOffset, screenScale: where they are on the screen (mouse targets, text drawn at screen resolution)
+		void renderFormElements(SacForm!B sacForm,scope ElementState[] elements,int s,int e,int activeElement,int targetElement,Vector3f offset,Quaternionf rotation,Vector3f scale,Vector3f screenOffset,Vector3f screenScale){
 			enforce(elements[s].type==ElementType.form&&elements[s].numChildren+1==e-s);
 			B.colorHUDMaterialBackend.setTransformationScaled(offset,rotation,scale,rc);
 			void renderTextCursor(ref SacFormElement!B sacElement,ref ElementState element,Vector3f offset,Vector3f scale){
@@ -5869,14 +5879,14 @@ struct Renderer(B){
 				B.colorHUDMaterialBackend.setColor(color);
 				auto elementTarget=Target.onForm(formIndex,elementIndex);
 				assert(elementTarget.formIndex==formIndex&&elementTarget.elementIndex==elementIndex);
-				auto scaledOffset=Vector2f(sacElement.offset.x*scale.x,sacElement.offset.y*scale.y);
-				auto scaledSize=Vector2f(sacElement.size.x*scale.x,sacElement.size.y*scale.y);
+				auto scaledOffset=Vector2f(sacElement.offset.x*screenScale.x,sacElement.offset.y*screenScale.y);
+				auto scaledSize=Vector2f(sacElement.size.x*screenScale.x,sacElement.size.y*screenScale.y);
 				if(interactive){
-					updateFormTarget(elementTarget,Vector2f(offset.x,offset.y)+scaledOffset,scaledSize,info);
+					updateFormTarget(elementTarget,Vector2f(screenOffset.x,screenOffset.y)+scaledOffset,scaledSize,info);
 					if(formTarget==elementTarget&&sacElement.knobPart!=-1){ // (for dragging the knob)
-						formTargetKnobStart=Vector2f(offset.x+sacElement.knobOffset.x*scale.x,offset.y+sacElement.knobOffset.y*scale.y);
-						formTargetKnobTrack=Vector2f(sacElement.knobTrack.x*scale.x,sacElement.knobTrack.y*scale.y);
-						formTargetKnobSize=Vector2f(sacElement.knobSize*scale.x,sacElement.knobSize*scale.y);
+						formTargetKnobStart=Vector2f(screenOffset.x+sacElement.knobOffset.x*screenScale.x,screenOffset.y+sacElement.knobOffset.y*screenScale.y);
+						formTargetKnobTrack=Vector2f(sacElement.knobTrack.x*screenScale.x,sacElement.knobTrack.y*screenScale.y);
+						formTargetKnobSize=Vector2f(sacElement.knobSize*screenScale.x,sacElement.knobSize*screenScale.y);
 					}
 				}
 				// active=state.frame/60%2==1;
@@ -5919,15 +5929,11 @@ struct Renderer(B){
 						part.mesh[active].render(rc);
 					}
 				}
-				auto settings=FormatSettings(FlowType.left,scale.x);
 				B.colorHUDMaterialBackend.unbind(null,rc);
 				foreach(ref text;sacElement.texts){
 					auto font=fonts[text.font];
-					/+B.colorHUDMaterialBackend.bindDiffuse(font.texture);
-					font.write!drawLetter(text.text,offset.x+text.position.x*scale.x,offset.y+text.position.y*scale.y,settings);+/
-					bindFont(font,rc);
 					auto alpha=font.type==FontType.fn08?(target?1.0f:0.75f):1.0f;
-					setFontColor(font,Color4f(brightness,brightness,brightness,alpha));
+					auto textColor=Color4f(brightness,brightness,brightness,alpha);
 					const(char)[] textInput=elements[elementIndex].textInput.data[elements[elementIndex].textStart..elements[elementIndex].textEnd];
 					auto displayedText=textInput.length?textInput:text.text;
 					auto textPosition=text.position;
@@ -5937,10 +5943,9 @@ struct Renderer(B){
 						auto y=sacElement.offset.y+0.5f*(sacElement.size.y-numLines*font.lineHeight);
 						wrapLines(font,displayedText,sacElement.size.x,(const(char)[] line){
 							auto x=sacElement.offset.x+0.5f*(sacElement.size.x-font.getSize(line,FormatSettings()).x);
-							drawText(font,line,offset.x+x*scale.x,offset.y+y*scale.y,settings,info,rc);
+							formText(font,line,Vector2f(x,y),textColor,offset,scale,screenOffset,screenScale,info,rc);
 							y+=font.lineHeight;
 						});
-						unbindFont(font,rc);
 						continue;
 					}
 					if(textInput.length&&(text.centerX||text.centerY)){
@@ -5949,19 +5954,12 @@ struct Renderer(B){
 						if(text.centerX) textPosition.x+=0.5f*(originalSize.x-displayedSize.x);
 						if(text.centerY) textPosition.y+=0.5f*(originalSize.y-displayedSize.y);
 					}
-					drawText(font,displayedText,offset.x+textPosition.x*scale.x,offset.y+textPosition.y*scale.y,settings,info,rc);
-					unbindFont(font,rc);
+					formText(font,displayedText,textPosition,textColor,offset,scale,screenOffset,screenScale,info,rc);
 				}
 				if(sacElement.type==ElementType.entrybox){
 					auto font=fonts[FormFont.standard];
-					auto textPosition=Vector2f(offset.x+(sacElement.offset.x+20)*scale.x,offset.y+(sacElement.offset.y+3.0f)*scale.y);
 					const(char)[] text=elements[elementIndex].textInput.data[elements[elementIndex].textStart..elements[elementIndex].textEnd];
-					/+B.colorHUDMaterialBackend.bindDiffuse(font.texture);
-					font.write!drawLetter(text,textPosition.x,textPosition.y,settings);+/
-					bindFont(font,rc);
-					setFontColor(font,color);
-					drawText(font,text,textPosition.x,textPosition.y,settings,info,rc);
-					unbindFont(font,rc);
+					formText(font,text,Vector2f(sacElement.offset.x+20,sacElement.offset.y+3.0f),color,offset,scale,screenOffset,screenScale,info,rc);
 				}
 				B.colorHUDMaterialBackend.bind(null,rc);
 				B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
@@ -5980,9 +5978,10 @@ struct Renderer(B){
 					enforce(sacForm.sacElements[elements[i].sacFormIndex].texts.length==0);
 					auto subOffsetRaw=sacForm.sacElements[elements[i].sacFormIndex].subForms[0].offset;
 					auto subOffset=Vector3f(subOffsetRaw.x*scale.x,subOffsetRaw.y*scale.y,0.0f);
+					auto screenSubOffset=Vector3f(subOffsetRaw.x*screenScale.x,subOffsetRaw.y*screenScale.y,0.0f);
 					auto subSacForm=sacForm.sacElements[elements[i].sacFormIndex].subForms[0].form;
 					auto numChildren=elements[i].numChildren;
-					renderFormElements(subSacForm,elements,i,i+1+numChildren,activeElement,targetElement,offset+subOffset,rotation,scale);
+					renderFormElements(subSacForm,elements,i,i+1+numChildren,activeElement,targetElement,offset+subOffset,rotation,scale,screenOffset+screenSubOffset,screenScale);
 					B.colorHUDMaterialBackend.setTransformationScaled(offset,rotation,scale,rc);
 					i+=numChildren;
 				}
@@ -5997,7 +5996,52 @@ struct Renderer(B){
 		auto elementIndex=-1;
 		if(info.mouse.target.type==TargetType.formElement&&info.mouse.target.formIndex==formIndex)
 			elementIndex=info.mouse.target.elementIndex;
-		renderFormElements(sacForm,form.elements.data,0,to!int(form.elements.data.length),form.activeIndex,elementIndex,offset,rotation,scale);
+		if(!pixelPerfectForms){
+			renderFormElements(sacForm,form.elements.data,0,to!int(form.elements.data.length),form.activeIndex,elementIndex,offset,rotation,scale,offset,scale);
+			return;
+		}
+		// pixel-perfect: the form is drawn at its native size into a texture (without the text of fonts with a high-resolution
+		// version), the texture is drawn scaled to the screen, then that text at screen resolution
+		auto width=cast(int)sacForm.width, height=cast(int)sacForm.height;
+		auto screenRc=rc;
+		rc=B.beginFormTexture(width,height,screenRc); // (renderFormElements draws with rc)
+		B.colorHUDMaterialBackend.bind(null,rc);
+		deferredFormTexts.length=0;
+		renderFormElements(sacForm,form.elements.data,0,to!int(form.elements.data.length),form.activeIndex,elementIndex,Vector3f(0.0f,0.0f,0.0f),rotation,Vector3f(1.0f,1.0f,0.0f),offset,scale);
+		B.colorHUDMaterialBackend.unbind(null,rc);
+		B.endFormTexture();
+		rc=screenRc;
+		B.drawFormTexture(Vector2f(offset.x,offset.y),Vector2f(width*scale.x,height*scale.y),screenRc);
+		foreach(ref text;deferredFormTexts.data){
+			bindFont(text.font,screenRc);
+			setFontColor(text.font,text.color);
+			drawText(text.font,text.text,text.position.x,text.position.y,FormatSettings(FlowType.left,text.scale),info,screenRc);
+			unbindFont(text.font,screenRc);
+		}
+		B.colorHUDMaterialBackend.bind(null,screenRc);
+	}
+	// text of a form element at position (relative to the (sub)form): fonts with a high-resolution version are drawn at screen
+	// resolution after the form texture (deferredFormTexts), the others with the form, at whole pixels of the form texture
+	static struct DeferredFormText{
+		SacFont!B font;
+		const(char)[] text;
+		Vector2f position;
+		float scale;
+		Color4f color;
+	}
+	Array!DeferredFormText deferredFormTexts;
+	void formText(SacFont!B font,const(char)[] text,Vector2f position,Color4f color,Vector3f offset,Vector3f scale,Vector3f screenOffset,Vector3f screenScale,ref RenderInfo!B info,B.RenderContext rc){
+		if(pixelPerfectForms&&fonts[font.type]){
+			auto screenPosition=Vector2f(screenOffset.x+position.x*screenScale.x,screenOffset.y+position.y*screenScale.y);
+			deferredFormTexts~=DeferredFormText(font,text,screenPosition,screenScale.x,color);
+			return;
+		}
+		auto x=offset.x+position.x*scale.x, y=offset.y+position.y*scale.y;
+		if(pixelPerfectForms) x=floor(x), y=floor(y); // (whole pixels of the form texture)
+		bindFont(font,rc);
+		setFontColor(font,color);
+		drawText(font,text,x,y,FormatSettings(FlowType.left,scale.x),info,rc);
+		unbindFont(font,rc);
 	}
 
 	float defaultFormScaling(SacForm!B sacForm,ref RenderInfo!B info){
