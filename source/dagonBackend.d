@@ -127,6 +127,32 @@ final class SacScene: Scene{
 		auto whichSound=uniform(0,4);
 		if(audio) audio.playSound(menuActionSoundTags[whichSound]);
 	}
+	// sound of a form element that is used, as chosen by the form handlers of the original ("clik": menu1-4.wav, "back":
+	// menuback1.wav, see SFX_.WAD ifac.SSET; the in-game variants there are not used by Sacrifice.exe)
+	enum FormSound{ none, click, back }
+	static FormSound formElementSound(char[4] form,char[4] id){
+		switch(form){
+			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
+			case "cniw","rniw","esol","nsol": return id=="vsbo"?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
+			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
+			default: break;
+		}
+		switch(id){
+			case "unem","tiuq","lcnc","trba","onus","TNOD": return FormSound.back; // menu, quit, cancel, abort, do not surrender, do not boot
+			default: return FormSound.click;
+		}
+	}
+	void playFormSound(FormSound sound){
+		final switch(sound){
+			case FormSound.none: break;
+			case FormSound.click: playMenuActionSound(); break;
+			case FormSound.back: if(audio) audio.playSound("kabM"); break; // Mbak
+		}
+	}
+	void playFormElementSound(int formIndex,int elementIndex){
+		if(formIndex<0||formIndex>=forms.length||elementIndex<0||elementIndex>=forms[formIndex].elements.length) return;
+		playFormSound(formElementSound(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id));
+	}
 	bool selectSpell(SacSpell!DagonBackend newSpell,bool playAudio=true){
 		switchSpellbookTab(newSpell.type);
 		if(!renderer.spellbookVisible(state.current,info)) return false;
@@ -1995,7 +2021,7 @@ final class SacScene: Scene{
 		if(!scenarioFormOpen) return false;
 		if(keyDown[KEY_RETURN]&&forms[0].activeElement.id=="spam"){
 			keyDown[KEY_RETURN]=0;
-			playMenuActionSound();
+			playFormSound(FormSound.back); // (as Start, 0x4a5427)
 			startChosenScenario();
 			if(!scenarioFormOpen) return true;
 		}
@@ -2033,10 +2059,33 @@ final class SacScene: Scene{
 		scenarioLastClickTime=now;
 		if(doubleClick){
 			scenarioLastClickedMap=-1;
+			playFormSound(FormSound.back); // (as Start, 0x4a5427)
 			startChosenScenario();
 		}
 	}
 
+	// mouse buttons over the menus in a frame in which the mouse moved: the form element under the mouse is found when the forms
+	// are drawn, which has not happened at the new position yet, so the buttons are handled one frame later (otherwise a quick
+	// move and click, e.g. at a low frame rate, hits the element under the previous position and the click is lost)
+	int[255] deferredMouseButtonDown, deferredMouseButtonUp;
+	bool mouseButtonsDeferred=false;
+	void deferClicksOnMovedMouse(){
+		if(mouseButtonsDeferred){
+			mouseButtonDown[]+=deferredMouseButtonDown[];
+			mouseButtonUp[]+=deferredMouseButtonUp[];
+			deferredMouseButtonDown[]=0;
+			deferredMouseButtonUp[]=0;
+			mouseButtonsDeferred=false; // (at most one frame)
+			return;
+		}
+		if(!mouse.menuMode||!forms.length||renderer.formTargetMouse==Vector2f(mouse.x,mouse.y)) return;
+		if(!mouseButtonDown[].any!(x=>x!=0)&&!mouseButtonUp[].any!(x=>x!=0)) return;
+		deferredMouseButtonDown[]=mouseButtonDown[];
+		deferredMouseButtonUp[]=mouseButtonUp[];
+		mouseButtonDown[]=0;
+		mouseButtonUp[]=0;
+		mouseButtonsDeferred=true;
+	}
 	void control(Duration dt){
 		foreach(_;0..keyDown[KEY_F8]) info.fpsVisible=!info.fpsVisible;
 		foreach(mod;activeMods) mod.control(this,dt);
@@ -2047,6 +2096,7 @@ final class SacScene: Scene{
 			mouseButtonUp[]=0;
 			return;
 		}
+		deferClicksOnMovedMouse();
 		surrenderHotkeyPressed=surrenderHotkeyControl(); // (before the game menu, also while it is open)
 		bool captured=triggerControl(dt);
 		if(captured){
@@ -2139,6 +2189,7 @@ final class SacScene: Scene{
 		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
+		mouse.target=renderer.formTarget; // (found by the last drawing of the forms; the cursor update may be a frame older, see deferClicksOnMovedMouse)
 		if(!formTargetValid()) mouse.target=Target.init;
 		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
@@ -2165,7 +2216,7 @@ final class SacScene: Scene{
 			if(mbUp!=0&&!scrollbarPressed){
 				if(elementIndex==form.activeIndex){
 					if(element.activate()){
-						playMenuActionSound();
+						playFormElementSound(formIndex,form.activeIndex);
 						updateForm(formIndex,form.activeIndex);
 						if(formIndex>=forms.length) return;
 					}else if(element.type.among(.form.ElementType.picture,.form.ElementType.textbox)&&form.sacForm.tag=="ybol"){
@@ -2197,7 +2248,7 @@ final class SacScene: Scene{
 		foreach(_;0..keyDown[KEY_TAB]){ form.tabActive(); resetTextCursor(); }
 		foreach(_;0..keyDown[KEY_SPACE]){
 			if(activeElement.activate()){
-				playMenuActionSound();
+				playFormElementSound(formIndex,form.activeIndex);
 				updateForm(formIndex,form.activeIndex);
 				if(formIndex>=forms.length) return;
 			}
@@ -2218,7 +2269,7 @@ final class SacScene: Scene{
 		foreach(_;0..keyDown[KEY_RETURN]){
 			if(form.returnIsOk&&form.activeIndex!=form.escapeIndex) form.activeOk();
 			if(activeElement.activate()){
-				playMenuActionSound();
+				playFormElementSound(formIndex,form.activeIndex);
 				updateForm(formIndex,form.activeIndex);
 				if(formIndex>=forms.length) return;
 			}else{
@@ -2229,7 +2280,7 @@ final class SacScene: Scene{
 		}
 		foreach(_;0..keyDown[KEY_ESCAPE]){
 			if(form.activeEscape()&&activeElement.activate()){
-				playMenuActionSound();
+				playFormElementSound(formIndex,form.activeIndex);
 				updateForm(formIndex,form.activeIndex);
 				if(formIndex>=forms.length) return;
 			}
