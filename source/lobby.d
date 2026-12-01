@@ -433,6 +433,7 @@ struct MapInfo{
 	bool valid=false;
 	int maxPlayers=0; // (sides with a multiplayer assignment)
 	char[4] tileset="\0\0\0\0"; // (as the original prints it, e.g. "ethr")
+	string author, description; // (ENGL.LANG/AUTH.TEXT and DESC.TEXT of the map, if any)
 }
 MapInfo readMapInfo(string map){
 	MapInfo result;
@@ -440,10 +441,15 @@ MapInfo readMapInfo(string map){
 	try{
 		import wadmanager: WadManager;
 		import levl: parseLevl;
-		ubyte[] sidsData, levlData;
-		static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* levlData){
+		ubyte[] sidsData, levlData, authData, descData;
+		static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* levlData,ubyte[]* authData,ubyte[]* descData){
 			if(name.endsWith(".SIDS")&&!*sidsData) *sidsData=data;
 			if(name.endsWith(".LEVL")&&!*levlData) *levlData=data;
+			import std.path: baseName, dirName;
+			if(name.dirName.baseName=="ENGL.LANG"){
+				if(name.baseName=="AUTH.TEXT"&&!*authData) *authData=data;
+				if(name.baseName=="DESC.TEXT"&&!*descData) *descData=data;
+			}
 		}
 		{ // (any file can be in the folder: the index is only read from a file that looks like a WAD)
 			import std.file: getSize;
@@ -452,12 +458,15 @@ MapInfo readMapInfo(string map){
 			enforce(parseLE(header[4..8])<getSize(map),"bad index offset");
 		}
 		auto wads=new WadManager; // (only used to read the index, the map's files are not registered)
-		wads.indexWAD!(handle,0,false)(map,"`_mapinfo",&sidsData,&levlData);
+		wads.indexWAD!(handle,0,false)(map,"`_mapinfo",&sidsData,&levlData,&authData,&descData);
 		enforce(sidsData.length&&levlData.length,"no sides or level data");
 		foreach(ref side;parseSids(sidsData))
 			result.maxPlayers=max(result.maxPlayers,cast(int)(side.assignment&PlayerAssignment.multiplayerMask));
 		auto levl=parseLevl(levlData);
 		foreach(i;0..4) result.tileset[i]=levl.retroTileset[3-i]; // (stored reversed)
+		import text_: parseText;
+		if(authData.length) result.author=parseText(authData).strip;
+		if(descData.length) result.description=parseText(descData).strip;
 		result.valid=true;
 	}catch(Exception e){
 		stderr.writeln("warning: failed to read the map ",map," (",e.msg,")");
@@ -1025,9 +1034,16 @@ class Lobby(B){
 							options.level=options.minLevel;
 							options.maxLevel=to!int(map.levl.singleMaxLevel);
 							options.souls=to!int(map.levl.singleSouls);
+							// (the settings of the lobby are what the game initialization uses, see gameInit)
+							data.settings.level=data.settings.minLevel=options.minLevel;
+							data.settings.maxLevel=options.maxLevel;
+							data.settings.souls=options.souls;
 							import ntts:God;
 							if(map.levl.singleAssociatedGod && map.levl.singleAssociatedGod<=God.max){
+								options.god=cast(God)map.levl.singleAssociatedGod;
 								options.spellbook=defaultSpells[options.god];
+								if(data.gods.length<1) data.gods.length=1;
+								data.gods[0]=options.god; // (the scenario's god for the player's slot)
 							}
 						}
 					}
