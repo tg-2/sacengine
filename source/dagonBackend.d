@@ -1258,19 +1258,25 @@ final class SacScene: Scene{
 		import std.path: baseName, stripExtension;
 		gameSettingsMapPaths=lobbyMaps(options);
 		info.gameSettingsMaps.length=0;
-		info.gameSettingsMapScroll=0;
-		auto wanted=wantedMapPlayers(*lobbyView.data,options);
-		int first=-1;
 		foreach(i,path;gameSettingsMapPaths){
 			if(i) info.gameSettingsMaps~='\n';
-			auto name=path.baseName.stripExtension;
-			foreach(char c;name) info.gameSettingsMaps~=c;
-			if(path.baseName==lobbyView.data.map.data.baseName) info.gameSettingsMapSelection=to!int(i);
-			if(first==-1&&mapPlayers(name)==wanted) first=to!int(i);
+			foreach(char c;path.baseName.stripExtension) info.gameSettingsMaps~=c;
 		}
-		if(first!=-1) info.gameSettingsMapScroll=first; // (limited by the renderer)
-		info.gameSettingsMapSelection=first;
-		if(0<=first&&first<gameSettingsMapPaths.length) info.gameSettingsMapFilename=gameSettingsMapPaths[first];
+	}
+	// (each time the form is opened) the current map is chosen and scrolled to; without one, the first map for the number
+	// of players of the game is scrolled to and chosen
+	void selectCurrentGameSettingsMap(){
+		import std.path: baseName, stripExtension;
+		auto wanted=wantedMapPlayers(*lobbyView.data,options);
+		int current=-1, first=-1;
+		foreach(i,path;gameSettingsMapPaths){
+			if(current==-1&&lobbyView.data.map.length&&path.baseName==lobbyView.data.map.data.baseName) current=to!int(i);
+			if(first==-1&&mapPlayers(path.baseName.stripExtension)==wanted) first=to!int(i);
+		}
+		auto map=current!=-1?current:first;
+		info.gameSettingsMapSelection=map;
+		info.gameSettingsMapScroll=max(0,map); // (limited by the renderer)
+		info.gameSettingsMapFilename=0<=map&&map<gameSettingsMapPaths.length?gameSettingsMapPaths[map]:null;
 	}
 	void closeGameSettingsMaps(){
 		/+info.gameSettingsMaps.length=0;
@@ -1336,6 +1342,7 @@ final class SacScene: Scene{
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
 		if(gameSettingsMapPaths==[]) listGameSettingsMaps();
+		selectCurrentGameSettingsMap();
 		forms~=sacFormInstance!DagonBackend("magc");
 		formsReplaced();
 		forEachGameSettingsElement((int i,int slider){
@@ -2007,9 +2014,12 @@ final class SacScene: Scene{
 			line(formTexts.get("xpam","Invalid map"));
 			return false;
 		}
-		auto players=formTexts.get("ppam","Max players: %u").findSplit("%u");
-		line(text(players[0],players[1].length?text(mapInfo.maxPlayers):"",players[2]));
-		line(text("Tileset: ",mapInfo.tileset[]));
+		// (single player scenarios: the author and the description of the map, not the number of players and the tileset)
+		if(mapInfo.author.length) line(mapInfo.author);
+		if(mapInfo.description.length){
+			line("");
+			line(mapInfo.description);
+		}
 		return false;
 	}
 	// mouse button pressed on a scenario of the list (after it was chosen): a double click starts it

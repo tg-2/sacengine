@@ -6180,8 +6180,9 @@ struct Renderer(B){
 			wrapLines(font,line,size.x,(const(char)[] part){
 				scope(exit) row++;
 				if(row<0||row>=maxRows) return;
+				auto width=font.getSize(part,FormatSettings()).x;
 				import std.math: round;
-				drawText(font,part,round(offset.x),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels)
+				drawText(font,part,round(offset.x+scaling*0.5f*(size.x-width)),round(offset.y+scaling*row*font.lineHeight),settings,info,rc); // (whole pixels, centered)
 			});
 		});
 		unbindFont(font,rc);
