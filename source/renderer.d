@@ -1689,8 +1689,8 @@ struct Renderer(B){
 				static if(mode==RenderMode.transparent){
 					if(rc.shadowMode) return;
 					void renderSouls(bool filterGreen,T)(T sacSoul){
-						auto material=sacSoul.material;
-						sacSoul.flagMeshes.reset();
+						auto instances=&self.soulInstances;
+						instances.length=0;
 						foreach(j;0..objects.length){
 							auto soul=objects[j];
 							if(state.fogOfWar3d&&!state.positionExploredBySide(info.renderSide,soul.position)) continue;
@@ -1705,44 +1705,31 @@ struct Renderer(B){
 							}
 							auto animFrame=soul.frame/updateAnimFactor;
 							auto id=soul.id;
-							material.backend.setInformation(Vector4f(3.0f,id>>16,id&((1<<16)-1),1.0f));
+							auto information=Vector4f(3.0f,id>>16,id&((1<<16)-1),1.0f);
 							auto number=objects[j].number;
 							// original (SacrificeModern scene_match.cpp bind_soul_visual / create_souls): a bundle of 2..8 souls
 							// is drawn as that many figures circling at radius 0.3, each scaled by 1-0.1*(n-1); more than 8
 							// souls are drawn as a single figure
 							if(number<=1||number>8){
 								auto phases=soulWavePhases(id,state.frame);
-								auto mesh=sacSoul.getFlagMesh(color,animFrame,phases[0],phases[1]); // TODO: do in shader?
-								material.backend.setSpriteTransformationScaled(soul.position+soul.scaling*Vector3f(0.0f,0.0f,1.25f*sacSoul.soulHeight),soul.scaling,rc);
-								mesh.render(rc);
+								*instances~=sacSoul.flagInstance(color,animFrame,phases[0],phases[1],soul.position+soul.scaling*Vector3f(0.0f,0.0f,1.25f*sacSoul.soulHeight),soul.scaling,information);
 							}else{
 								auto soulScaling=1.0f-0.1f*(number-1);
 								auto radius=sacSoul.soulRadius;
 								foreach(k;0..number){
 									auto angle=objects[j].facing+2*pi!float*k/number;
 									auto phases=soulWavePhases(id,state.frame,angle);
-									auto mesh=sacSoul.getFlagMesh(color,animFrame,phases[0],phases[1]);
 									auto position=soul.position+radius*Vector3f(sin(angle),cos(angle),0.0f);
-									material.backend.setSpriteTransformationScaled(position+soul.scaling*Vector3f(0.0f,0.0f,1.25f*sacSoul.soulHeight),soul.scaling*soulScaling,rc);
-									mesh.render(rc);
+									*instances~=sacSoul.flagInstance(color,animFrame,phases[0],phases[1],position+soul.scaling*Vector3f(0.0f,0.0f,1.25f*sacSoul.soulHeight),soul.scaling*soulScaling,information);
 								}
 							}
 						}
+						B.drawSoulInstances(sacSoul.material,sacSoul.flagGrid,instances.data,rc);
 					}
 					if(state.greenAllySouls&&self.sacGreenSoul){
-						self.sacSoul.material.bind(rc);
 						renderSouls!true(self.sacSoul);
-						self.sacSoul.material.unbind(rc);
-						self.sacGreenSoul.material.bind(rc);
 						renderSouls!true(self.sacGreenSoul);
-						self.sacGreenSoul.material.unbind(rc);
-					}else{
-						auto sacSoul=self.sacSoul;
-						auto material=sacSoul.material;
-						material.bind(rc);
-						renderSouls!false(sacSoul);
-						material.unbind(rc);
-					}
+					}else renderSouls!false(self.sacSoul);
 				}
 			}else static if(is(T==Buildings!B)){
 				// do nothing
@@ -3819,56 +3806,48 @@ struct Renderer(B){
 			}else if(!selectionUpdated) renderedSelection=state.getSelection(info.renderSide);
 		}else renderedSelection=CreatureGroup.init;
 		rc.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
-		B.shadelessMaterialBackend.bind(null,rc);
-		scope(success) B.shadelessMaterialBackend.unbind(null,rc);
+		// status arrows, health and mana bars: all drawn at the end with one instanced draw, in the order of the
+		// former single draws (they do not write depth, so the order matters where they overlap)
+		statInstances.length=0;
+		statEnergy=8.0f; // (energy of ShadelessBackend.bind(null,rc))
+		scope(success) B.drawShadelessInstances(sacHud.statusArrows,sacHud.statusArrowMesh,statInstances.data,rc);
 		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 			if(obj.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.dissolving,CreatureMode.firewalk)) return;
 			if(info.renderSide!=obj.side&&(!obj.creatureState.mode.isVisibleToAI||obj.creatureStats.effects.stealth)) return;
 			if(state.fogOfWar3d&&info.renderSide!=obj.side&&!state.positionVisibleToSide(info.renderSide,obj.position)) return;
-			auto backend=B.shadelessMaterialBackend;
-			backend.bindDiffuse(self.sacHud.statusArrows);
 			auto isBlinking=obj.notificationState.isBlinkingForSide(obj.side,info.renderSide,state);
-			backend.setColor(isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side));
 			// TODO: how is this actually supposed to work?
 			import animations;
 			auto hitbox0=obj.sacObject.hitbox(obj.rotation,obj.scale,AnimationState.stance1,0);
 			auto hitbox=obj.sacObject.hitbox(obj.rotation,obj.scale,obj.animationState,obj.frame/updateAnimFactor);
 			auto scaling=1.0f;
 			auto position=obj.position+Vector3f(0.5f*(hitbox[0].x+hitbox[1].x),0.5f*(hitbox[0].y+hitbox[1].y),0.5f*(hitbox[0].z+hitbox[1].z)+0.75f*(hitbox0[1].z-hitbox0[0].z)+0.5f*scaling);
-			backend.setSpriteTransformationScaled(position,scaling,rc);
-			self.sacHud.statusArrowMeshes[0].render(rc);
+			// a sprite: rectangle of the given size around the offset (statusArrowMesh is 1x1)
+			void add(Vector3f offset,Vector3f size,Color4f color,float energy,bool untextured){
+				auto model=translationMatrix(position)*rc.invViewRotationMatrix*scaleMatrix(Vector3f(scaling,scaling,scaling))*translationMatrix(offset)*scaleMatrix(size);
+				auto instance=B.MeshInstance(model);
+				instance.setColor(Vector4f(color.r,color.g,color.b,1.0f));
+				instance.energy=energy;
+				instance.flags=cast(float)(cast(int)instance.flags|B.MeshInstanceFlags.energy|(untextured?B.MeshInstanceFlags.untextured:0));
+				self.statInstances~=instance;
+			}
+			// the arrow has the energy of the previous draw, as before (8 after a health bar, 5 after a mana bar)
+			add(Vector3f(0.0f,0.0f,0.0f),Vector3f(1.25f,1.0f,1.0f),isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side),self.statEnergy,false);
 			if(healthAndMana){
-				backend.bindDiffuse(self.whiteTexture);
 				enum width=92.0f/64.0f, height=10.0f/64.0f, gap=3.0f/64.0f;
-				Vector3f fixPre(Vector3f prescaling){ // TODO: This is a hack. get rid of this.
-					prescaling.x/=1.25f;
-					return prescaling;
-				}
 				if(obj.creatureStats.maxHealth!=0.0f){
 					Vector3f offset=Vector3f(0.0f,0.5f*height+0.5f,0.0f);
-					Vector3f prescaling=Vector3f(width,height,0.0f);
-					backend.setSpriteTransformationScaledPreprocess(position,scaling,offset,fixPre(prescaling),rc);
-					backend.setColor(Color4f(0.5f,0.0f,0.0f));
-					backend.setEnergy(4.0f);
-					self.sacHud.statusArrowMeshes[0].render(rc); // TODO: different mesh?
-					prescaling=Vector3f(width*obj.creatureStats.health/obj.creatureStats.maxHealth,height,0.0f);
-					backend.setSpriteTransformationScaledPreprocess(position,scaling,offset+Vector3f(-0.5f*(width-prescaling.x),0.0f,0.0f),fixPre(prescaling),rc);
-					backend.setColor(Color4f(1.0f,0.0f,0.0f));
-					backend.setEnergy(8.0f);
-					self.sacHud.statusArrowMeshes[0].render(rc); // TODO: different mesh?
+					add(offset,Vector3f(width,height,1.0f),Color4f(0.5f,0.0f,0.0f),4.0f,true);
+					auto barWidth=width*obj.creatureStats.health/obj.creatureStats.maxHealth;
+					add(offset+Vector3f(-0.5f*(width-barWidth),0.0f,0.0f),Vector3f(barWidth,height,1.0f),Color4f(1.0f,0.0f,0.0f),8.0f,true);
+					self.statEnergy=8.0f;
 				}
 				if(obj.creatureStats.maxMana!=0.0f){
 					Vector3f offset=Vector3f(0.0f,1.5f*height+gap+0.5f,0.0f);
-					Vector3f prescaling=Vector3f(width,height,0.0f);
-					backend.setSpriteTransformationScaledPreprocess(position,scaling,offset,fixPre(prescaling),rc);
-					backend.setColor(Color4f(0.0f,0.25f,0.5f));
-					backend.setEnergy(2.5f);
-					self.sacHud.statusArrowMeshes[0].render(rc); // TODO: different mesh?
-					prescaling=Vector3f(width*obj.creatureStats.mana/obj.creatureStats.maxMana,height,0.0f);
-					backend.setSpriteTransformationScaledPreprocess(position,scaling,offset+Vector3f(-0.5f*(width-prescaling.x),0.0f,0.0f),fixPre(prescaling),rc);
-					backend.setColor(Color4f(0.0f,0.5f,1.0f));
-					backend.setEnergy(5.0f);
-					self.sacHud.statusArrowMeshes[0].render(rc); // TODO: different mesh?
+					add(offset,Vector3f(width,height,1.0f),Color4f(0.0f,0.25f,0.5f),2.5f,true);
+					auto barWidth=width*obj.creatureStats.mana/obj.creatureStats.maxMana;
+					add(offset+Vector3f(-0.5f*(width-barWidth),0.0f,0.0f),Vector3f(barWidth,height,1.0f),Color4f(0.0f,0.5f,1.0f),5.0f,true);
+					self.statEnergy=5.0f;
 				}
 			}
 		}
@@ -4177,6 +4156,10 @@ struct Renderer(B){
 	SacXmenu!B sacXmenu;
 	B.Quad quad;
 	B.Texture whiteTexture;
+	Array!(B.MeshInstance) soulInstances; // (scratch space, renderSouls)
+	Array!(B.MeshInstance) statInstances; // (scratch space, renderCreatureStats)
+	float statEnergy;
+	Array!(B.QuadInstance) minimapInstances; // (scratch space, renderMinimap)
 	B.Texture triggerContinueIcon;
 	B.CreatureFrame border;
 	SacHud!B sacHud;
@@ -4562,7 +4545,8 @@ struct Renderer(B){
 			auto target=Target(TargetType.terrain,0,minimapPosition,TargetLocation.minimap);
 			minimapTarget=target;
 		}
-		B.minimapMaterialBackend.bindDiffuse(sacHud.minimapIcons);
+		// icons and arrows are drawn at the end with one instanced draw, in the order of the former single draws
+		minimapInstances.length=0;
 		 // temporary scratch space. TODO: maybe share memory with other temporary scratch spaces
 		static Array!int creatureArrowIndices;
 		static Array!int structureArrowIndices;
@@ -4594,6 +4578,7 @@ struct Renderer(B){
 			static if(is(typeof(objects.sacObject))||is(T==Souls!(B))){
 				auto defaultQuad=self.minimapQuad;
 				auto defaultIconScaling=info.hudScaling*Vector3f(2.0f,2.0f,0.0f);
+				auto iconColor=Color4f(1.0f,1.0f,1.0f,1.0f);
 				static if(is(typeof(objects.sacObject))){
 					auto sacObject=objects.sacObject;
 					bool isManafount=false;
@@ -4620,7 +4605,7 @@ struct Renderer(B){
 							isManafount=true;
 							defaultQuad=self.minimapManafount;
 							defaultIconScaling=info.hudScaling*Vector3f(11.0f,11.0f,0.0f);
-							B.minimapMaterialBackend.setColor(Color4f(0.0f,160.0f/255.0f,219.0f/255.0f,1.0f));
+							iconColor=Color4f(0.0f,160.0f/255.0f,219.0f/255.0f,1.0f);
 						}else if(sacObject.isShrine){
 							mayShowArrow=true;
 							defaultQuad=self.minimapShrine;
@@ -4684,23 +4669,21 @@ struct Renderer(B){
 						auto iconCenter=mapCenter+iconOffset;
 						static if(is(typeof(isBlinking))){
 							auto blinkScale=isBlinking||highlighted&&state.frame%(updateFPS/2)<updateFPS/4?(isMoving&&!highlighted&&!isWizard?3.0f:1.35f):1.0f;
-							B.minimapMaterialBackend.setTransformationScaled(iconCenter-0.5f*iconScaling*blinkScale,Quaternionf.identity(),iconScaling*blinkScale,rc);
-						}else B.minimapMaterialBackend.setTransformationScaled(iconCenter-0.5f*iconScaling,Quaternionf.identity(),iconScaling,rc);
+							auto iconPosition=iconCenter-0.5f*iconScaling*blinkScale,iconSize=iconScaling*blinkScale;
+						}else auto iconPosition=iconCenter-0.5f*iconScaling,iconSize=iconScaling;
 						static if(is(typeof(objects.sacObject))){
 							if(!isManafount){
-								auto color=isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):
+								iconColor=isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):
 									highlighted&&state.frame%(updateFPS/2)<updateFPS/4?
 									(state.sides.sideColor(side)==Color4f(1.0f,1.0f,1.0f,1.0f)?Color4f(0.5f,0.5f,0.5f,1.0f):Color4f(1.0f,1.0f,1.0f,1.0f))
 									:state.sides.sideColor(side);
-								B.minimapMaterialBackend.setColor(color);
 							}
 						}else static if(is(T==Souls!B)){
 							auto soul=objects[j];
 							if(!soul.state.among(SoulState.normal,SoulState.emerging)) continue;
-							auto color=soulMinimapColor[soul.color(info.renderSide,state)];
-							B.minimapMaterialBackend.setColor(color);
+							iconColor=soulMinimapColor[soul.color(info.renderSide,state)];
 						}
-						quad.render(rc);
+						self.minimapInstances~=B.QuadInstance(iconPosition,Quaternionf.identity(),iconSize,B.subQuadTexcoords(quad),iconColor);
 						static if(is(typeof(objects.sacObject))){
 							if(info.mouse.onMinimap){
 								auto target=Target(isMoving?TargetType.creature:TargetType.building,objects.ids[j],objects.positions[j],TargetLocation.minimap);
@@ -4753,13 +4736,11 @@ struct Renderer(B){
 					auto side=sideIsBlinking[0],isBlinking=side==info.renderSide&&sideIsBlinking[1];
 				}
 				auto blinkScale=isBlinking||highlighted&&state.frame%(updateFPS/2)<updateFPS/4?1.35f:1.0f;
-				B.minimapMaterialBackend.setTransformationScaled(iconCenter-rotate(rotation,0.5f*arrowScaling*blinkScale),rotation,arrowScaling*blinkScale,rc);
 				auto color=isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):
 					highlighted&&state.frame%(updateFPS/2)<updateFPS/4?
 					(state.sides.sideColor(side)==Color4f(1.0f,1.0f,1.0f,1.0f)?Color4f(0.5f,0.5f,0.5f,1.0f):Color4f(1.0f,1.0f,1.0f,1.0f))
 					:state.sides.sideColor(side);
-				B.minimapMaterialBackend.setColor(color);
-				arrowQuad.render(rc);
+				self.minimapInstances~=B.QuadInstance(iconCenter-rotate(rotation,0.5f*arrowScaling*blinkScale),rotation,arrowScaling*blinkScale,B.subQuadTexcoords(arrowQuad),color);
 				if(info.mouse.onMinimap){
 					auto target=Target(isMoving?TargetType.creature:TargetType.building,object.id,object.position,TargetLocation.minimap);
 					Vector3f[3] triangle=[Vector3f(0.0f,-9.0f,0.0f),Vector3f(6.0f,6.0f,0.0f),Vector3f(-6.0f,6.0f,0.0f)];
@@ -4775,6 +4756,7 @@ struct Renderer(B){
 		structureArrowIndices.length=0;
 		highlightedIndices.length=0;
 		triggerBeaconIndices.length=0;
+		B.drawMinimapInstances(sacHud.minimapIcons,minimapInstances.data,rc);
 		material.unbind(rc);
 		material=sacHud.frameMaterial;
 		material.bind(rc);
