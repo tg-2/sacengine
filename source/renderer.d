@@ -5736,8 +5736,8 @@ struct Renderer(B){
 		}}
 		for(int i=0;i<info.activeChatMessages.messages.length;){
 			auto fromNetwork=info.activeChatMessages.messages[i].fromNetwork;
-			if(!fromNetwork&&!state) continue;
-			if(fromNetwork&&!networkState) continue;
+			if(!fromNetwork&&!state){ i++; continue; }
+			if(fromNetwork&&!networkState){ i++; continue; }
 			auto index=info.activeChatMessages.messages[i].index;
 			int messageFrame=info.activeChatMessages.messages[i].frame;
 			scope messages=(fromNetwork?networkState.chatMessages:state.obj.opaqueObjects.chatMessages).messages.data;
