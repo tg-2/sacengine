@@ -9118,6 +9118,15 @@ auto ref buildingById(alias f,alias noBuilding,B,T...)(ref ObjectManager!B objec
 	return f(objectManager.opaqueObjects.buildings[nid.index],args);
 }
 
+bool shouldPlayTriggerTalk(B)(ref MovingObject!B object,ObjectState!B state){
+	// Event 59 is present only in the grounded stance states of norm.FSMC.
+	return object.creatureState.mode==CreatureMode.idle&&
+		object.creatureState.movement==CreatureMovement.onGround&&
+		!object.notificationState.passiveNotify&&
+		object.sacObject.hasNormAnimationFSM&&
+		activeTriggerSpeech(state.trig,object.id)!is null;
+}
+
 void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureStats.effects.immobilized){
 		if(object.creatureStats.effects.petrified){
@@ -9132,14 +9141,18 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 	final switch(object.creatureState.mode){
 		case CreatureMode.idle, CreatureMode.rockForm:
 			bool isDamaged=object.isDamaged;
+			auto talking=object.shouldPlayTriggerTalk(state);
+			auto hasTalk=sacObject.hasAnimationState(AnimationState.talk);
 			if(object.creatureState.movement!=CreatureMovement.flying){
 				if(object.animationState.among(AnimationState.run,AnimationState.walk) && object.creatureState.timer<0.1f*updateFPS)
 					break;
-				object.frame=0;
+				if(!talking||hasTalk) object.frame=0;
 			}
 			object.creatureState.timer=0;
 			if(object.frame==0){
-				if(isDamaged&&sacObject.hasAnimationState(AnimationState.stance2))
+				if(talking){
+					if(hasTalk) object.animationState=AnimationState.talk;
+				}else if(isDamaged&&sacObject.hasAnimationState(AnimationState.stance2))
 					object.animationState=AnimationState.stance2;
 				else object.animationState=AnimationState.stance1;
 			}
@@ -9159,9 +9172,9 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			}
 			if(object.creatureState.mode==CreatureMode.stunned)
 				goto case CreatureMode.stunned;
-			if(object.frame==0&&object.pickEndOfGameAnimation(state)){
+			if(!talking&&object.frame==0&&object.pickEndOfGameAnimation(state)){
 				// creatures of sides that have won or lost cheer or mourn instead of idling normally
-			}else if(object.frame==0&&!state.uniform(5)){ // TODO: figure out the original rule for this
+			}else if(!talking&&object.frame==0&&!state.uniform(5)){ // TODO: figure out the original rule for this
 				with(AnimationState) if(sacObject.mustFly){
 					if(isDamaged&&sacObject.hasAnimationState(idle2)){
 						object.animationState=idle2;
@@ -16445,7 +16458,13 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			auto newMode=object.creatureState.movementDirection==MovementDirection.none&&object.creatureState.speed==0.0f||object.creatureStats.effects.fixed?idle:moving;
 			object.creatureState.timer+=1;
 			object.frame+=1;
-			if(object.frame>=sacObject.numFrames(object.animationState)*updateAnimFactor){
+			if(newMode==CreatureMode.idle&&object.shouldPlayTriggerTalk(state)&&
+			   object.animationState!=AnimationState.talk&&sacObject.hasAnimationState(AnimationState.talk)&&
+			   (!object.animationState.among(AnimationState.run,AnimationState.walk)||object.creatureState.timer>=0.1f*updateFPS)){
+				// Enter the talk clip directly; running the idle selector would add an RNG draw.
+				object.animationState=AnimationState.talk;
+				object.frame=0;
+			}else if(object.frame>=sacObject.numFrames(object.animationState)*updateAnimFactor){
 				object.frame=0;
 				if(object.animationState==cast(AnimationState)SacDoctorAnimationState.pickUpCorpse) object.animationState=AnimationState.stance1;
 				object.creatureState.mode=newMode;
@@ -33763,6 +33782,14 @@ enum TriggerSpeechKind: ubyte{
 	sampleOnly,
 }
 
+// Native sarr.TXTR frame numbers (retail: 0x4736e0 and MODEL::ShowHUD).
+enum TriggerSpeechStyle: ubyte{
+	none=0,
+	says=1,
+	exclaims=2,
+	asks=3,
+}
+
 struct TriggerSpeech{
 	int id=0;
 	int side=-1;
@@ -33772,6 +33799,7 @@ struct TriggerSpeech{
 	char[4] sample=0;
 	char[4] speakerName=0;
 	TriggerSpeechKind kind=TriggerSpeechKind.creature;
+	TriggerSpeechStyle style=TriggerSpeechStyle.none;
 	int actor=0; // TrigGod or TrigNarrator, depending on kind
 	int emotion=0;
 	int startTick=0;
@@ -33891,6 +33919,13 @@ struct TriggerState(B){
 		speechHistory=rhs.speechHistory.dup;
 		shakes=rhs.shakes.dup;
 	}
+}
+
+TriggerSpeech* activeTriggerSpeech(B)(ref TriggerState!B triggerState,int target){
+	if(target==0) return null;
+	foreach(ref speech;triggerState.speeches)
+		if(speech.target==target&&speech.startTick>=0) return &speech;
+	return null;
 }
 
 void beginTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){

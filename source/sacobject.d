@@ -81,6 +81,11 @@ final class SacObject(B){
 	@property bool mustFly(){
 		return cre8&&cre8.creatureType=="ylfo";
 	}
+	@property bool hasNormAnimationFSM(){
+		if(cre8) return cre8.creatureType=="mron";
+		if(wizd) return wizd.creatureType=="mron";
+		return false;
+	}
 	@property bool isPacifist(){
 		return !cre8||cre8.aggressiveness==0||isSacDoctor||isFamiliar;
 	}

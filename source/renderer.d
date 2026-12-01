@@ -3817,14 +3817,15 @@ struct Renderer(B){
 		rc.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
 		B.shadelessMaterialBackend.bind(null,rc);
 		scope(success) B.shadelessMaterialBackend.unbind(null,rc);
-		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,TriggerSpeech* speech,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 			if(obj.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.dissolving,CreatureMode.firewalk)) return;
 			if(info.renderSide!=obj.side&&(!obj.creatureState.mode.isVisibleToAI||obj.creatureStats.effects.stealth)) return;
 			if(state.fogOfWar3d&&info.renderSide!=obj.side&&!state.positionVisibleToSide(info.renderSide,obj.position)) return;
 			auto backend=B.shadelessMaterialBackend;
 			backend.bindDiffuse(self.sacHud.statusArrows);
+			auto speechStyle=speech is null?TriggerSpeechStyle.none:speech.style;
 			auto isBlinking=obj.notificationState.isBlinkingForSide(obj.side,info.renderSide,state);
-			backend.setColor(isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side));
+			backend.setColor(speechStyle!=TriggerSpeechStyle.none?Color4f(1.0f,1.0f,1.0f,1.0f):isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side));
 			// TODO: how is this actually supposed to work?
 			import animations;
 			auto hitbox0=obj.sacObject.hitbox(obj.rotation,obj.scale,AnimationState.stance1,0);
@@ -3832,8 +3833,8 @@ struct Renderer(B){
 			auto scaling=1.0f;
 			auto position=obj.position+Vector3f(0.5f*(hitbox[0].x+hitbox[1].x),0.5f*(hitbox[0].y+hitbox[1].y),0.5f*(hitbox[0].z+hitbox[1].z)+0.75f*(hitbox0[1].z-hitbox0[0].z)+0.5f*scaling);
 			backend.setSpriteTransformationScaled(position,scaling,rc);
-			self.sacHud.statusArrowMeshes[0].render(rc);
-			if(healthAndMana){
+			self.sacHud.statusArrowMeshes[cast(int)speechStyle].render(rc);
+			if(healthAndMana&&!speech){
 				backend.bindDiffuse(self.whiteTexture);
 				enum width=92.0f/64.0f, height=10.0f/64.0f, gap=3.0f/64.0f;
 				Vector3f fixPre(Vector3f prescaling){ // TODO: This is a hack. get rid of this.
@@ -3868,7 +3869,7 @@ struct Renderer(B){
 				}
 			}
 		}
-		static void renderOtherSides(B)(MovingObject!B obj,Renderer!B* self,bool updateRectangleSelect,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
+		static void renderOtherSidesAndSpeech(B)(MovingObject!B obj,Renderer!B* self,bool updateRectangleSelect,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
 			if(updateRectangleSelect){
 				if(info.mouse.loc==Mouse!B.Location.minimap){
 					// TODO: get rid of code duplication somehow
@@ -3893,12 +3894,18 @@ struct Renderer(B){
 					if(self.isInRectangleSelect(screenPosition,*info)&&canSelect(info.renderSide,obj.id,state)) self.rectangleSelection.addSorted(obj.id);
 				}
 			}
-			if(obj.side!=info.renderSide) renderCreatureStat!B(obj,self,false,state,*info,rc);
+			auto speech=activeTriggerSpeech(state.trig,obj.id);
+			if(obj.side!=info.renderSide||speech) renderCreatureStat!B(obj,self,false,speech,state,*info,rc);
 		}
-		state.eachMoving!(renderOtherSides!B)(&this,updateRectangleSelect,state,&info,rc);
+		state.eachMoving!(renderOtherSidesAndSpeech!B)(&this,updateRectangleSelect,state,&info,rc);
 		if(updateRectangleSelect) renderedSelection.addFront(rectangleSelection.creatureIds[]);
-		foreach(id;renderedSelection.creatureIds)
-			if(id) state.movingObjectById!(renderCreatureStat!B,(){})(id,&this,true,state,info,rc);
+		foreach(id;renderedSelection.creatureIds){
+			if(id) state.movingObjectById!((ref obj,self,state,info,rc){
+				auto speech=activeTriggerSpeech(state.trig,obj.id);
+				auto healthAndMana=!speech;
+				return renderCreatureStat!B(obj,self,healthAndMana,speech,state,info,rc);
+			},(){})(id,&this,state,info,rc);
+		}
 	}
 
 	B.Mesh boxMesh=null;
