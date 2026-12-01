@@ -662,7 +662,6 @@ int run(string[] args){
 	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
 	string firstRecordingFilename;
 	int numGames=1;
-	Options menuOptions; // (main menu: the options before a game, restored when the game is left)
 	bool recordingSaved=false; // (main menu: the next game needs a new recording file)
 	void beginLobby(Lobby!B newLobby){
 		lobby=newLobby;
@@ -787,11 +786,9 @@ int run(string[] args){
 					recordingSaved=true;
 				}
 				if(lobby&&lobby.network) lobby.network.shutdown();
+				if(lobby) lobby.data.settings.persist(options); // TODO: do not mix settings between singleplayer and multiplayer
 				lobby=null;
 				B.setRestartGame(null,null);
-				auto recordingFilename=options.recordingFilename;
-				options=menuOptions; // (e.g. the map, game mode and network of the game are forgotten)
-				options.recordingFilename=recordingFilename;
 				import core.memory: GC;
 				GC.collect();
 			},
@@ -826,7 +823,6 @@ int run(string[] args){
 		writeln("saving recording to '",options.recordingFilename,"'");
 		B.controller.recording.save(options.recordingFilename,options.compressRecording);
 	}
-	if(mainMenu) menuOptions=options; // (as for the first game, see leaveGame)
 	GC.collect();
 	if(options.lowmem) GC.enable();
 	B.run();

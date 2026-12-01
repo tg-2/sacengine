@@ -1398,6 +1398,13 @@ final class SacScene: Scene{
 			}
 		});
 	}
+	void updateMapFormSettings(){
+		auto map=info.gameSettingsMapSelection;
+		if(0<=map&&map<gameSettingsMapPaths.length&&gameSettingsMapPaths[map]!=lobbyView.data.map.data){ // (another map: as /map)
+			import std.path: baseName, stripExtension;
+			lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(gameSettingsMapPaths[map].baseName.stripExtension.dup)));
+		}
+	}
 	void gameSettingsFormChanged(int formIndex,int elementIndex){
 		auto id=forms[formIndex].elements[elementIndex].id;
 		if(id=="lcnc"||id=="__ko"){
@@ -1410,11 +1417,7 @@ final class SacScene: Scene{
 				auto action=LobbyAction(LobbyActionType.setSettings);
 				action.settings=gameSettings;
 				lobbyAction(action);
-				auto map=info.gameSettingsMapSelection;
-				if(0<=map&&map<gameSettingsMapPaths.length&&gameSettingsMapPaths[map]!=lobbyView.data.map.data){ // (another map: as /map)
-					import std.path: baseName, stripExtension;
-					lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(gameSettingsMapPaths[map].baseName.stripExtension.dup)));
-				}
+				updateMapFormSettings();
 			}
 			forms.length=formIndex;
 			formsReplaced();
