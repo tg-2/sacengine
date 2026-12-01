@@ -1192,56 +1192,43 @@ float[2] soulWavePhases(int id,int frame,float angleOffset=0.0f){
 	return [cast(float)px,cast(float)py];
 }
 
-struct SoulFlagMeshes(B){
-	enum rows=8, columns=6; // FLAG::Draw close-up grid (up to 8 cells per side)
-	enum stride=columns+1;
-	B.Mesh[] meshes; // one mesh per soul drawn in the current pass, so each vertex buffer is written once per frame
-	int used=0;
-	void reset(){ used=0; }
-	B.Mesh get(int atlasIndex,int atlasColumns,int atlasRows,float width,float height,float phaseX,float phaseY){
-		import std.math: sin;
-		if(used==meshes.length){
-			auto mesh=B.makeMesh(stride*(rows+1),2*rows*columns);
-			foreach(r;0..rows) foreach(c;0..columns){
-				uint q=r*stride+c;
-				// counter-clockwise as seen by the viewer (rows run from the top down)
-				mesh.indices[2*(r*columns+c)]=[q,q+stride,q+1];
-				mesh.indices[2*(r*columns+c)+1]=[q+1,q+stride,q+stride+1];
-			}
-			mesh.normals[]=Vector3f(0.0f,0.0f,1.0f);
-			mesh.vertices[]=Vector3f(0.0f,0.0f,0.0f);
-			mesh.texcoords[]=Vector2f(0.0f,0.0f);
-			B.finalizeMesh(mesh);
-			meshes~=mesh;
-		}
-		auto mesh=meshes[used++];
-		float su=1.0f/atlasColumns, sv=1.0f/atlasRows;
-		float u0=su*(atlasIndex%atlasColumns), v0=sv*(atlasIndex/atlasColumns);
-		// wave (0x475ee0 / FLAG::Draw); local x right, y up, z towards the viewer (original depth points away)
-		double hx=0.5*width, hz=0.5*height;
-		double a=sin(phaseX+0.785), b=sin(phaseY+0.785);
-		double x0=-hx-hx*b*0.4, depth0=a*-hx*b, z0=hz-a*hz*0.4;
-		foreach(r;0..rows+1){
-			double s=sin(r*(1.57/rows)+phaseY);
-			foreach(c;0..columns+1){
-				double t=sin(c*(1.57/columns)+phaseX);
-				double x=hx*s*0.4+x0+c*(width/columns);
-				double depth=t*hx*s+depth0;
-				double z=t*hz*0.4+z0-r*(height/rows);
-				mesh.vertices[r*stride+c]=Vector3f(cast(float)x,cast(float)z,cast(float)-depth);
-				mesh.texcoords[r*stride+c]=Vector2f(u0+su*c/columns,v0+sv*r/rows);
-			}
-		}
-		B.updateMesh(mesh);
-		return mesh;
+// soul flags (FLAG::Draw close-up grid, up to 8 cells per side): one grid mesh whose vertices are
+// (column/columns, row/rows, 0), waved in the vertex shader (dagon InstancedSoulBackend), one instance per soul
+enum soulFlagRows=8, soulFlagColumns=6;
+B.Mesh makeSoulFlagGrid(B)(){
+	enum rows=soulFlagRows, columns=soulFlagColumns, stride=columns+1;
+	auto mesh=B.makeMesh(stride*(rows+1),2*rows*columns);
+	foreach(r;0..rows) foreach(c;0..columns){
+		uint q=r*stride+c;
+		// counter-clockwise as seen by the viewer (rows run from the top down)
+		mesh.indices[2*(r*columns+c)]=[q,q+stride,q+1];
+		mesh.indices[2*(r*columns+c)+1]=[q+1,q+stride,q+stride+1];
 	}
+	foreach(r;0..rows+1) foreach(c;0..columns+1)
+		mesh.vertices[r*stride+c]=Vector3f(cast(float)c/columns,cast(float)r/rows,0.0f);
+	mesh.normals[]=Vector3f(0.0f,0.0f,1.0f);
+	mesh.texcoords[]=Vector2f(0.0f,0.0f);
+	B.finalizeMesh(mesh);
+	return mesh;
+}
+// position: center of the flag; information: as setInformation for a single draw
+B.MeshInstance soulFlagInstance(B)(int atlasIndex,int atlasColumns,int atlasRows,float width,float height,float phaseX,float phaseY,Vector3f position,float scaling,Vector4f information){
+	B.MeshInstance instance;
+	float su=1.0f/atlasColumns, sv=1.0f/atlasRows;
+	float u0=su*(atlasIndex%atlasColumns), v0=sv*(atlasIndex/atlasColumns);
+	instance.rows[0]=Vector4f(position.x,position.y,position.z,scaling);
+	instance.rows[1]=Vector4f(phaseX,phaseY,u0,v0);
+	instance.rows[2]=Vector4f(width,height,su,sv);
+	instance.information=information;
+	instance.flags=B.MeshInstanceFlags.information;
+	return instance;
 }
 
 final class SacSoul(B){
 	B.Mesh[] meshes;
 	B.Texture texture;
 	B.Material material;
-	SoulFlagMeshes!B flagMeshes;
+	B.Mesh flagGrid;
 
 	enum soulWidth=1.0f;
 	enum soulHeight=1.6f*soulWidth;
@@ -1252,6 +1239,7 @@ final class SacSoul(B){
 		meshes=makeSpriteMeshes!B(4,4,soulWidth,soulHeight);
 		texture=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/spir.TXTR"));
 		material=B.createMaterial(this);
+		flagGrid=makeSoulFlagGrid!B();
 	}
 	enum numFrames=16;
 	int atlasIndex(SoulColor color,int frame){
@@ -1260,8 +1248,8 @@ final class SacSoul(B){
 	B.Mesh getMesh(SoulColor color,int frame){
 		return meshes[atlasIndex(color,frame)];
 	}
-	B.Mesh getFlagMesh(SoulColor color,int frame,float phaseX,float phaseY){
-		return flagMeshes.get(atlasIndex(color,frame),4,4,soulWidth,soulHeight,phaseX,phaseY);
+	B.MeshInstance flagInstance(SoulColor color,int frame,float phaseX,float phaseY,Vector3f position,float scaling,Vector4f information){
+		return soulFlagInstance!B(atlasIndex(color,frame),4,4,soulWidth,soulHeight,phaseX,phaseY,position,scaling,information);
 	}
 }
 
@@ -1285,8 +1273,9 @@ final class SacGreenSoul(B){
 			swap(data[channels*i],data[channels*i+1]);
 		texture=B.makeTexture(img);
 		material=B.createMaterial(this);
+		flagGrid=makeSoulFlagGrid!B();
 	}
-	SoulFlagMeshes!B flagMeshes;
+	B.Mesh flagGrid;
 	enum numFrames=16;
 	int atlasIndex(SoulColor color,int frame){
 		return (color==SoulColor.green?8:0)+frame/2;
@@ -1294,8 +1283,8 @@ final class SacGreenSoul(B){
 	B.Mesh getMesh(SoulColor color,int frame){
 		return meshes[atlasIndex(color,frame)];
 	}
-	B.Mesh getFlagMesh(SoulColor color,int frame,float phaseX,float phaseY){
-		return flagMeshes.get(atlasIndex(color,frame),4,4,soulWidth,soulHeight,phaseX,phaseY);
+	B.MeshInstance flagInstance(SoulColor color,int frame,float phaseX,float phaseY,Vector3f position,float scaling,Vector4f information){
+		return soulFlagInstance!B(atlasIndex(color,frame),4,4,soulWidth,soulHeight,phaseX,phaseY,position,scaling,information);
 	}
 }
 
@@ -2195,7 +2184,7 @@ final class SacHud(B){
 	}
 	enum spellReadyIndex=5;
 	B.Texture statusArrows;
-	B.Mesh[] statusArrowMeshes; // TODO: use a single triangle instead of a quad with alpha channel
+	B.Mesh statusArrowMesh; // 1x1, texcoords of the arrow (drawn 1.25 wide); also the health and mana bars, untextured
 	B.Texture minimapIcons;
 	B.Material[] materials;
 	@property B.Material frameMaterial(){ return materials[0]; }
@@ -2233,7 +2222,7 @@ final class SacHud(B){
 		static immutable ubyte[] healthBottomData=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 1, 22, 42, 0, 1, 43, 64, 0, 1, 64, 86, 0, 1, 86, 107, 0, 1, 107, 128, 0, 1, 128, 149, 21, 22, 149, 171, 43, 43, 170, 191, 64, 65, 192, 213, 85, 86, 212, 234, 107, 107, 234, 255, 128, 129, 254, 233, 106, 107, 234, 213, 85, 86, 212, 191, 64, 65, 191, 170, 42, 43, 170, 149, 21, 22, 149, 128, 0, 1, 128, 106, 0, 1, 106, 84, 0, 1, 85, 64, 0, 1, 64, 43, 0, 1, 42, 24, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 1, 22, 42, 0, 1, 43, 64, 0, 1, 64, 86, 0, 1, 86, 107, 1, 2, 107, 129, 0, 1, 107, 149, 22, 22, 128, 171, 43, 43, 149, 192, 65, 65, 170, 213, 86, 86, 192, 235, 107, 108, 212, 255, 128, 128, 212, 234, 107, 107, 191, 213, 85, 86, 169, 191, 64, 64, 148, 171, 42, 43, 127, 149, 20, 21, 106, 128, 0, 1, 106, 105, 0, 1, 85, 85, 0, 0, 63, 65, 3, 3, 43, 36, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 1, 22, 42, 0, 1, 43, 64, 0, 1, 64, 86, 1, 2, 86, 108, 0, 1, 85, 129, 0, 1, 85, 149, 20, 21, 106, 171, 42, 43, 127, 192, 64, 65, 149, 213, 86, 86, 170, 234, 107, 107, 170, 255, 128, 128, 169, 234, 107, 107, 148, 213, 84, 85, 127, 192, 65, 65, 106, 171, 42, 43, 85, 150, 21, 22, 85, 129, 0, 1, 85, 108, 0, 1, 64, 85, 0, 1, 42, 61, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 1, 22, 42, 0, 1, 43, 64, 0, 1, 64, 85, 0, 0, 63, 108, 0, 1, 64, 128, 0, 1, 64, 150, 21, 22, 85, 171, 43, 44, 106, 191, 65, 65, 128, 213, 85, 86, 127, 235, 106, 107, 127, 255, 129, 129, 127, 233, 106, 106, 106, 213, 86, 86, 85, 191, 64, 64, 64, 171, 44, 44, 64, 147, 20, 20, 64, 128, 0, 1, 64, 107, 3, 3, 43, 85, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 23, 0, 1, 22, 43, 0, 0, 42, 65, 0, 1, 43, 85, 0, 0, 42, 107, 0, 1, 43, 128, 0, 0, 42, 150, 20, 21, 63, 171, 44, 44, 85, 192, 65, 65, 85, 213, 86, 86, 85, 234, 107, 107, 85, 255, 128, 128, 84, 235, 105, 106, 63, 213, 85, 86, 42, 190, 65, 66, 43, 170, 43, 43, 42, 148, 24, 24, 43, 128, 0, 1, 42, 109, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 24, 0, 1, 21, 46, 6, 6, 22, 61, 0, 1, 21, 85, 0, 1, 21, 109, 0, 1, 21, 128, 6, 6, 22, 152, 21, 22, 42, 170, 43, 43, 42, 194, 64, 64, 42, 213, 85, 86, 42, 237, 106, 107, 42, 255, 128, 128, 42, 231, 109, 110, 21, 209, 87, 87, 22, 194, 61, 61, 21, 170, 43, 43, 21, 146, 24, 25, 21, 134, 0, 1, 21, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
 		health[2]=B.makeTexture(imageFromData(healthBottomData,32,6,4));
 		statusArrows=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/huds.FLDR/sarr.TXTR"));
-		statusArrowMeshes=makeSpriteMeshes!B(2,2,1.25f,1.0f);
+		statusArrowMesh=makeSpriteMeshes!B(2,2,1.0f,1.0f)[0];
 		minimapIcons=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/icon.FLDR/mmic.TXTR"));
 		materials=B.createMaterials(this);
 	}

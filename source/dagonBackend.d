@@ -4449,6 +4449,7 @@ static:
 	alias BoneInstanceBuffer=.BoneInstanceBuffer;
 	alias MeshInstance=.MeshInstance;
 	alias MeshInstanceFlags=.MeshInstanceFlags;
+	alias QuadInstance=.QuadInstance;
 	alias BoneMesh=SacrificeBoneMesh;
 	alias TerrainMesh=.TerrainMesh;
 	alias MinimapMesh=.Mesh2D;
@@ -4675,6 +4676,39 @@ static:
 		scene.meshInstanceBuffer.draw(mesh,instances);
 		material.unbind(rc);
 		rc.overrideMaterialBackend=previous;
+	}
+	// souls (renderer.d): a grid mesh waved in the vertex shader, see dagon InstancedSoulBackend
+	void drawSoulInstances(Material material,Mesh grid,MeshInstance[] instances,RenderContext rc){
+		if(!instances.length) return;
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=scene.instancedSoulBackend;
+		material.bind(rc);
+		scene.meshInstanceBuffer.draw(grid,instances);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
+	}
+	// sprites without a material, as with shadelessMaterialBackend.bind(null,rc) (status arrows, health and mana bars)
+	void drawShadelessInstances(Texture texture,Mesh mesh,MeshInstance[] instances,RenderContext rc){
+		if(!instances.length) return;
+		auto backend=scene.instancedShadelessBackend;
+		backend.bind(null,rc);
+		backend.bindDiffuse(texture);
+		scene.meshInstanceBuffer.draw(mesh,instances);
+		backend.unbind(null,rc);
+	}
+	// minimap icons, drawn with the center and radius of minimapMaterialBackend
+	Vector4f subQuadTexcoords(SubQuad quad){
+		return Vector4f(quad.texcoords[1].x,quad.texcoords[1].y,quad.texcoords[3].x,quad.texcoords[3].y);
+	}
+	void drawMinimapInstances(Texture texture,QuadInstance[] instances,RenderContext rc){
+		if(!instances.length) return;
+		auto backend=scene.instancedMinimapBackend;
+		backend.center=scene.minimapMaterialBackend.center;
+		backend.radius=scene.minimapMaterialBackend.radius;
+		backend.bind(null,rc);
+		backend.bindDiffuse(texture);
+		scene.quadInstanceBuffer.draw(instances);
+		backend.unbind(null,rc);
 	}
 	// instanced creatures (renderer.d, CreatureRenderer)
 	bool supportsInstancedCreatures(SacObject!DagonBackend sobj){
