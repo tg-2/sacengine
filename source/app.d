@@ -748,6 +748,7 @@ int run(string[] args){
 			},
 			// scenario screen (form g_1p): a map of maps/Scenario, started right away as the tutorials
 			startScenario: (string map){
+				options.lobby=false;
 				options.map=map;
 				options.gameMode=GameMode.scenario;
 				if(options.host) options.autoStart=true;
