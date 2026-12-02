@@ -47,6 +47,11 @@ struct WidgetRenderer(B){
 		foreach(ref group;groups.data)
 			B.placeWidgets(group.buffer,mapTable.table,mapTable.columns,mapTable.rows,map.n,map.m,chunksTable,numChunks);
 	}
+	// the ground under static objects (StaticRenderer), with the terrain of the current frame
+	void placeStatics(B.StaticInstanceBuffer buffer,ObjectState!B state){
+		prepare(state);
+		B.placeStatics(buffer,mapTable.table,mapTable.columns,mapTable.rows,map.n,map.m,chunksTable,numChunks);
+	}
 
 	// as other objects: opaque parts in the opaque pass, transparent and additive parts in the transparent pass;
 	// in the shadow pass the shadow materials (opaque), none for additive parts
@@ -64,5 +69,90 @@ struct WidgetRenderer(B){
 				B.drawWidgets(material,group.buffer,sacObject.meshes[frame][i],rc);
 			}
 		}
+	}
+}
+
+// Static objects (buildings) drawn with instancing: one instance buffer per model, one draw call per model and mesh.
+// Each instance keeps its height above the ground; the ground under it is computed on the GPU once per rendered frame
+// (as for widgets), so the instances are only uploaded again when objects appear, disappear or change visibility.
+// Not used for objects being summoned (transparent) or with a mod's scenery backend (drawn one by one as before).
+struct StaticRenderer(B){
+	static struct Group{
+		SacObject!B sacObject;
+		B.StaticInstanceBuffer buffer;
+		Array!int ids;          // the objects of the buffer and whether they are drawn (fog of war)
+		Array!bool visible;
+		ulong placedFrame=ulong.max;
+	}
+	SacMap!B map; // of the groups
+	Array!Group groups;
+	Array!(B.StaticInstance) instances; // (scratch space)
+	Array!bool visible;                 // (scratch space)
+
+	private Group* group(SacObject!B sacObject,SacMap!B map){
+		if(map !is this.map){
+			this.map=map;
+			groups.length=0; // the buffers of an earlier map are freed with the asset manager
+		}
+		foreach(ref group;groups.data) if(group.sacObject is sacObject) return &group;
+		groups~=Group(sacObject,B.makeStaticInstanceBuffer());
+		return &groups[$-1];
+	}
+
+	// draws the objects (StaticObjects!(B,RenderMode.opaque)) as the per-object loop in renderNTTs would;
+	// false: not drawn, a material has no instanced backend
+	bool draw(RenderMode mode,T)(ref T objects,ObjectState!B state,int renderSide,B.RenderContext rc,ref WidgetRenderer!B widgets){
+		auto sacObject=objects.sacObject;
+		auto materials=rc.shadowMode?sacObject.shadowMaterials:sacObject.materials;
+		static bool drawn(B.Material material,B.RenderContext rc){
+			if(!material) return false;
+			auto blending=B.blending(material);
+			if((mode==RenderMode.transparent)!=(blending==B.Blending.Additive||blending==B.Blending.Transparent)) return false;
+			if(rc.shadowMode&&blending==B.Blending.Additive) return false;
+			return true;
+		}
+		foreach(material;materials) if(drawn(material,rc)&&!B.canDrawStatics(material,rc)) return false;
+		auto group=group(sacObject,state.map);
+		auto n=objects.length;
+		visible.length=n;
+		bool changed=group.ids.length!=n;
+		foreach(j;0..n){
+			bool v=true;
+			if(state.fogOfWar3d){
+				auto fogSide=state.buildingById!((ref b)=>b.side,()=>-1)(objects.buildingIds[j]);
+				v=fogSide==renderSide||state.positionExploredBySide(renderSide,objects.positions[j]);
+			}
+			visible[j]=v;
+			if(!changed&&(group.ids[j]!=objects.ids[j]||group.visible[j]!=v)) changed=true;
+		}
+		if(changed){
+			group.ids.length=n;
+			group.visible.length=n;
+			instances.length=0;
+			foreach(j;0..n){
+				group.ids[j]=objects.ids[j];
+				group.visible[j]=visible[j];
+				if(!visible[j]) continue;
+				auto position=objects.positions[j];
+				B.StaticInstance instance;
+				if(state.isOnGround(position)) instance.position=Vector4f(position.x,position.y,position.z-state.getGroundHeight(position),0.0f);
+				else instance.position=Vector4f(position.x,position.y,position.z,1.0f); // (absolute)
+				instance.rotation=objects.rotations[j];
+				instance.scale=Vector4f(objects.scales[j],0.0f,0.0f,0.0f);
+				auto id=objects.ids[j];
+				instance.information=Vector4f(2.0f,id>>16,id&((1<<16)-1),1.0f);
+				instances~=instance;
+			}
+			B.setStaticInstances(group.buffer,instances.data);
+			group.placedFrame=ulong.max;
+		}
+		if(group.placedFrame!=B.renderFrame){
+			widgets.placeStatics(group.buffer,state);
+			group.placedFrame=B.renderFrame;
+		}
+		enum frame=0;
+		foreach(i,material;materials)
+			if(drawn(material,rc)) B.drawStatics(material,group.buffer,sacObject.meshes[frame][i],rc);
+		return true;
 	}
 }
