@@ -4883,6 +4883,8 @@ static:
 	alias ParticleTable=.ParticleTable;
 	alias ParticleInstanceFlags=.ParticleInstanceFlags;
 	alias WidgetInstanceBuffer=.WidgetInstanceBuffer;
+	alias StaticInstanceBuffer=.StaticInstanceBuffer;
+	alias StaticInstance=.StaticInstance;
 	alias PoseTable=.PoseTable;
 	alias BoneInstance=.BoneInstance;
 	alias BoneInstanceBuffer=.BoneInstanceBuffer;
@@ -5053,6 +5055,30 @@ static:
 	// positions of the widgets on the current terrain (after the terrain displacement of the frame is rendered)
 	void placeWidgets(WidgetInstanceBuffer buffer,ParticleTable map,int mapColumns,int mapRows,int mapN,int mapM,ParticleTable chunks,int numChunks){
 		scene.widgetPlacementProgram.run(buffer,map,mapColumns,mapRows,mapN,mapM,scene.terrainMaterialBackend.displacementTexture,chunks,numChunks);
+	}
+	// static objects (buildings) drawn with instancing, placed on the terrain like widgets (widgetrenderer.d)
+	StaticInstanceBuffer makeStaticInstanceBuffer(){ return New!StaticInstanceBuffer(scene.assetManager); }
+	void setStaticInstances(StaticInstanceBuffer buffer,StaticInstance[] instances){ buffer.set(instances); }
+	void placeStatics(StaticInstanceBuffer buffer,ParticleTable map,int mapColumns,int mapRows,int mapN,int mapM,ParticleTable chunks,int numChunks){
+		scene.widgetPlacementProgram.run(buffer,map,mapColumns,mapRows,mapN,mapM,scene.terrainMaterialBackend.displacementTexture,chunks,numChunks);
+	}
+	private GenericMaterialBackend staticBackend(Material material,RenderContext rc){
+		if(rc.shadowMode) return scene.staticShadowBackend;
+		if(material.backend is scene.defaultMaterialBackend) return scene.staticMaterialBackend;
+		if(material.backend is scene.shadelessMaterialBackend) return scene.staticShadelessBackend; // transparent, additive
+		return null;
+	}
+	// whether drawStatics can draw the material (otherwise the objects are drawn one by one)
+	bool canDrawStatics(Material material,RenderContext rc){ return !!staticBackend(material,rc); }
+	void drawStatics(Material material,StaticInstanceBuffer buffer,Mesh mesh,RenderContext rc){
+		auto backend=staticBackend(material,rc);
+		if(!backend) return;
+		auto previous=rc.overrideMaterialBackend;
+		rc.overrideMaterialBackend=backend;
+		material.bind(rc);
+		buffer.draw(mesh);
+		material.unbind(rc);
+		rc.overrideMaterialBackend=previous;
 	}
 	// draw the widgets of buffer with a mesh and its material (in the shadow pass: its shadow material)
 	void drawWidgets(Material material,WidgetInstanceBuffer buffer,Mesh mesh,RenderContext rc){

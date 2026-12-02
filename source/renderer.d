@@ -13,7 +13,7 @@ import std.conv: to;
 import std.format: format;
 import std.string: startsWith, replace;
 import particlecache: ParticleCache;
-import widgetrenderer: WidgetRenderer;
+import widgetrenderer: WidgetRenderer, StaticRenderer;
 import creaturerenderer: CreatureRenderer;
 import meshbatch;
 import std.exception: enforce;
@@ -219,6 +219,7 @@ struct CreatureOverride(B){
 struct Renderer(B){
 	ParticleCache!B particleCache; // emitter particles on the GPU
 	WidgetRenderer!B widgetRenderer; // widgets of the map, instanced
+	StaticRenderer!B staticRenderer; // static objects (buildings), instanced
 	CreatureRenderer!B creatureRenderer; // creatures, instanced
 	MeshBatch!B meshBatch; // effects, instanced
 	BoneBatch!B boneBatch; // effects with bone meshes, instanced
@@ -1504,6 +1505,11 @@ struct Renderer(B){
 				auto sacObject=objects.sacObject;
 				enum isMoving=is(T==MovingObjects!(B, renderMode), RenderMode renderMode);
 				enum isStatic=is(T==StaticObjects!(B, renderMode), RenderMode renderMode);
+				static if(isStatic&&objects.renderMode==RenderMode.opaque){ // (instanced, unless a mod changes the scenery backend)
+					bool modScenery=false;
+					static if(__traits(hasMember,B,"modSceneryBackend")) modScenery=!rc.shadowMode&&B.modSceneryBackend !is null;
+					if(!modScenery&&self.staticRenderer.draw!mode(objects,state,info.renderSide,rc,self.widgetRenderer)) return;
+				}
 
 				static if(objects.renderMode==RenderMode.opaque){
 					enum prepareMaterials=RenderMode.opaque;
