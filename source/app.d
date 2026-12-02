@@ -738,6 +738,7 @@ int run(string[] args){
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
+				options.lobby=false;
 				auto map=tutorialMap(number);
 				if(!map){
 					stderr.writefln!"error: tutorial map (TU0%s).SCP not found in maps/"(number);
@@ -771,6 +772,7 @@ int run(string[] args){
 				return true;
 			},
 			hostGame: (){
+				options.lobby=true;
 				if(!options.host){
 					options.host=true;
 					options.numSlots=2; // (as --host)
