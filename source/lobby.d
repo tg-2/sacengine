@@ -504,10 +504,31 @@ int wantedMapPlayers(ref const LobbyData data,ref Options options){
 	return numPlayers;
 }
 
+// unique id of a new game: UUID version 7 (milliseconds since 1970 in the first 48 bits, then random bits)
+GameId newGameId(){
+	import std.datetime: Clock, SysTime, UTC;
+	import std.random: Mt19937_64, unpredictableSeed;
+	ulong milliseconds=(Clock.currTime(UTC())-SysTime.fromUnixTime(0,UTC())).total!"msecs";
+	auto rng=Mt19937_64(unpredictableSeed!ulong);
+	ulong[2] random;
+	foreach(ref r;random){ r=rng.front; rng.popFront(); }
+	GameId id;
+	foreach(i;0..6) id[i]=cast(ubyte)(milliseconds>>(8*(5-i)));
+	foreach(i;6..16) id[i]=cast(ubyte)(random[i/8]>>(8*(i%8)));
+	id[6]=0x70|(id[6]&0x0f); // version 7
+	id[8]=0x80|(id[8]&0x3f); // variant
+	return id;
+}
+string gameIdString(ref const GameId id){
+	import std.uuid: UUID;
+	return UUID(id).toString();
+}
+
 // game initialization from the lobby, playerSettings gives the settings of a human player
 // a slot only gets a wizard if the map has an altar for its side
 GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,scope Settings delegate(int player) playerSettings,ref Options options){
 	GameInit!B gameInit;
+	gameInit.gameId=newGameId();
 	auto numSlots=lobby.gameSlots;
 	auto slots=lobby.slots.data[0..numSlots];
 	gameInit.slots=new GameInit!B.Slot[](numSlots);
@@ -1057,6 +1078,7 @@ class Lobby(B){
 				else initializeGame(options);
 			}
 		}else gameInit=playback.gameInit;
+		writeln("game id: ",gameIdString(gameInit.gameId));
 		if(options.refuseGreenSouls)
 			enforce(!gameInit.greenAllySouls||options.slot==-1,"attempted to initialize a game with green souls");
 		if((!playback||network)&&options.recordingFilename.length){
@@ -1764,6 +1786,8 @@ class Lobby(B){
 			recording=null;
 		}
 		options.recordingFilename=nextRecordingFilename;
+		gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)
+		writeln("game id: ",gameIdString(gameInit.gameId));
 		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,false);
 		gameState.initMap();
 		if(options.recordingFilename.length){
