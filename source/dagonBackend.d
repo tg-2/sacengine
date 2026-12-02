@@ -49,6 +49,7 @@ final class SacScene: Scene{
 		super(max(1,options.width), max(1,options.height), options.scale, options.aspectDistortion, smngr);
 		this.shadowMapResolution=options.shadowMapResolution;
 		this.options=options;
+		savedOptions=options;
 		if(options.volume!=0.0f) initializeAudio();
 	}
 	FirstPersonView2 fpview;
@@ -1847,15 +1848,15 @@ final class SacScene: Scene{
 	}
 	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
 	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
-	// leaves the game (see leaveGame); Mission Objectives (form mobj) and Speech History (form hist) replace it, Resume in them goes back
-	// to the game; saving, loading and options are not supported yet
+	// leaves the game (see leaveGame); Mission Objectives (form mobj), Speech History (form hist) and Options (form igop) replace it,
+	// Resume in the first two goes back to the game, OK in Options back to this menu; saving and loading are not supported yet
 	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
 		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
 		auto form=sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "mags","magl","stpo": element.enabled=false; break; // TODO
+				case "mags","magl": element.enabled=false; break; // TODO
 				case "rrus": element.visible=element.enabled=surrender; break;
 				case "tixe": element.visible=element.enabled=!surrender; break;
 				default: break;
@@ -1912,15 +1913,158 @@ final class SacScene: Scene{
 				openGameMenu(true);
 				break;
 			case "jbov": openMissionObjectives(); break;
+			case "stpo": openGameOptions(); break;
 			case "tsih": openSpeechHistory(); break;
 			case "verp","txen": if(form=="tsih") showSpeechHistoryEntry(speechHistoryIndex+(id=="txen"?1:-1)); break;
 			default: break;
 		}
 	}
-	// the game menu, mission objectives, speech history and surrender? pause games with a single active player (see Controller.updateMenuPause)
+	// the game menu, mission objectives, speech history, options and surrender? pause games with a single active player
+	// (see Controller.updateMenuPause)
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
-		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","rrus");
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","rrus");
+	}
+
+	// options in the game (form igop, Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40 and 0x40eb10): changes apply at once,
+	// OK goes back to the game menu and saves the settings with --persist-settings (see persistSettings); settings that sacengine
+	// does not have are disabled: mouse wheel zoom, inverted mouse, swapped mouse buttons, mouse speed, the keyboard and graphics
+	// options
+	static struct OptionSlider{
+		char[4] id; // (of the slider subform)
+		int low,high; // (as in the original)
+		int divisor; // (shown as value/divisor with two decimals, 0: as an integer)
+	}
+	static immutable OptionSlider[] optionSliders=[
+		{"vpms",0,100,0}, // sound effects volume (percent)
+		{"vrts",0,100,0}, // music volume (percent)
+		{"clbd",10,60,0}, // double click time (ticks)
+		{"unmx",0,60,0}, // cross menu time (ticks)
+		{"dpsm",16,128,32}, // mouse speed (TODO)
+	];
+	int optionSliderValue(char[4] id){
+		import std.math: round;
+		switch(id){
+			case "vpms": return cast(int)round(100.0f*options.soundVolume);
+			case "vrts": return cast(int)round(100.0f*options.musicVolume);
+			case "clbd": return options.doubleClickSpeed;
+			case "unmx": return options.xmenuTime;
+			default: return 32; // (mouse speed: 1.00)
+		}
+	}
+	void setOptionSliderValue(char[4] id,int value){
+		switch(id){
+			case "vpms": options.soundVolume=0.01f*value; break;
+			case "vrts": options.musicVolume=0.01f*value; break;
+			case "clbd": options.doubleClickSpeed=value; break;
+			case "unmx": options.xmenuTime=value; break;
+			default: return;
+		}
+		if(audio) audio.setVolume(options.volume,options.enableMusic?options.musicVolume:0.0f,options.soundVolume);
+	}
+	static bool optionSupported(char[4] id){ return !id.among("mzwm","xrdw","yrdw","paws","dpsm","poki","pogi"); }
+	// calls dg(element index, slider) for the elements of the options form (children of slider subforms with their slider, otherwise null)
+	void forEachOptionsElement(int formIndex,scope void delegate(int,const(OptionSlider)*) dg){
+		auto elements=forms[formIndex].elements.data;
+		const(OptionSlider)* slider=null;
+		size_t sliderEnd=0;
+		foreach(i,ref element;elements){
+			if(i>=sliderEnd) slider=null;
+			if(i>0&&element.type==.form.ElementType.form){ // (its id is that of the subform, slid, the slider is the element of the form)
+				slider=null;
+				auto sacElements=forms[formIndex].sacForm.sacElements;
+				if(0<=element.sacFormIndex&&element.sacFormIndex<sacElements.length)
+					foreach(ref candidate;optionSliders) if(candidate.id==sacElements[element.sacFormIndex].id) slider=&candidate;
+				sliderEnd=i+1+element.numChildren;
+				continue;
+			}
+			dg(cast(int)i,slider);
+		}
+	}
+	void openGameOptions(){
+		rememberMenuFocus();
+		forms.length=0;
+		forms~=sacFormInstance!DagonBackend("pogi");
+		formsReplaced();
+		auto formIndex=cast(int)forms.length-1;
+		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
+			auto element=&forms[formIndex].elements[i];
+			if(slider){
+				element.enabled=optionSupported(slider.id);
+				if(element.id=="eman") setElementText(*element,formTextFromTag(slider.id));
+				if(element.type==.form.ElementType.slider){
+					element.knobSteps=slider.high-slider.low;
+					(*element).setKnobPosition(float(optionSliderValue(slider.id)-slider.low)/(slider.high-slider.low));
+				}
+				return;
+			}
+			element.enabled=optionSupported(element.id);
+			switch(element.id){
+				case "sumd": element.checked=!options.enableMusic; break;
+				case "vdan": element.checked=!options.advisorHelpSpeech; break;
+				case "xcsw": element.checked=options.windowScrollX; break;
+				case "ycsw": element.checked=options.windowScrollY; break;
+				case "mzwm": element.checked=true; break; // (always)
+				default: break;
+			}
+		});
+		updateGameOptionsForm(formIndex);
+	}
+	void updateGameOptionsForm(int formIndex){ // (numbers of the sliders)
+		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
+			auto element=&forms[formIndex].elements[i];
+			if(!slider||element.id!="bmun") return;
+			auto value=optionSliderValue(slider.id);
+			import std.format: sformat;
+			char[16] buffer;
+			setElementText(*element,slider.divisor?sformat(buffer[],"%1.2f",float(value)/slider.divisor):sformat(buffer[],"%d",value));
+		});
+	}
+	void gameOptionsChanged(int formIndex,int elementIndex){
+		auto id=forms[formIndex].elements[elementIndex].id;
+		if(id=="kopo"){ // OK: back to the game menu
+			saveUserSettings();
+			forms.length=0;
+			formsReplaced();
+			disableMenu();
+			openGameMenu(true);
+			return;
+		}
+		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
+			if(i!=elementIndex) return;
+			auto element=&forms[formIndex].elements[i];
+			if(slider){
+				if(element.type!=.form.ElementType.slider) return;
+				import std.math: round;
+				setOptionSliderValue(slider.id,slider.low+cast(int)round(element.knobPosition*(slider.high-slider.low)));
+				return;
+			}
+			switch(element.id){
+				case "sumd":
+					options.enableMusic=!element.checked;
+					if(audio) audio.setVolume(options.volume,options.enableMusic?options.musicVolume:0.0f,options.soundVolume);
+					break;
+				case "vdan": options.advisorHelpSpeech=!element.checked; break;
+				case "xcsw": options.windowScrollX=element.checked; break;
+				case "ycsw": options.windowScrollY=element.checked; break;
+				default: break;
+			}
+		});
+		updateGameOptionsForm(formIndex);
+	}
+	// --persist-settings: the settings of the Options screens that changed are written to the settings file (see persistSettings)
+	Options savedOptions; // (the settings when they were read or saved last)
+	void saveUserSettings(){
+		if(!options.persistSettings) return;
+		auto lines=changedUserSettingLines(options,savedOptions);
+		if(!lines.length) return;
+		try{
+			persistSettings(options.settingsFile,lines);
+			savedOptions=options;
+		}catch(Exception e){
+			import std.stdio: stderr;
+			stderr.writeln("error: could not save the settings to '",options.settingsFile,"': ",e.msg);
+		}
 	}
 
 	// mission objectives (form mobj, Sacrifice.exe 0x47e344): the shown objectives as "- text" in obj1 to obj6, completed ones disabled
@@ -2257,6 +2401,9 @@ final class SacScene: Scene{
 			case "tuqh","toob": // host has quit, booted by the host
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
+				break;
+			case "pogi": // options in the game
+				if(elementIndex<forms[formIndex].elements.length) gameOptionsChanged(formIndex,elementIndex);
 				break;
 			case "unmg","rrus","jbom","tsih": // game menu, surrender?, mission objectives, speech history
 				if(elementIndex<forms[formIndex].elements.length)
@@ -4370,7 +4517,7 @@ final class SacScene: Scene{
 
 	AudioBackend!DagonBackend audio;
 	void initializeAudio(){
-		audio=New!(AudioBackend!DagonBackend)(options.volume,options.musicVolume,options.soundVolume);
+		audio=New!(AudioBackend!DagonBackend)(options.volume,options.enableMusic?options.musicVolume:0.0f,options.soundVolume);
 		// (no theme yet: the map music is started by startMapTheme once the map is visible; queued here, it would
 		// start as soon as setTileset loads it, i.e. while the loading screen is still shown)
 	}

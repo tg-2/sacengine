@@ -58,6 +58,7 @@ struct Options{
 	// audio options
 	float volume=1.0f;
 	float musicVolume=1.0f;
+	bool enableMusic=true; // (--no-music: no music, as Disable Music in the original's options)
 	bool lobbyMusic=true; // music of the original's menus in the lobby (--no-lobby-music)
 	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
@@ -183,6 +184,9 @@ struct Options{
 	string continueFilename="";
 	int continueFrame=int.min;
 	bool quickContinue=true;
+	// settings file
+	string settingsFile="settings.txt"; // (--settings-file: its settings come before those of the command line)
+	bool persistSettings=false; // the Options screens save the changed settings to the settings file (--persist-settings)
 	// asset export
 	int exportFrame=0;
 	string exportFolder="sacengine-exports";
@@ -220,4 +224,115 @@ struct Settings{
 	bool randomGod=false; // god chosen at random when the game starts (network games)
 	// (remember to update Network!B.initSlots)
 	// TODO: automate
+}
+
+// command line name of an option: the member name with "-" before capital letters, without "enable" (e.g. enableMusic: --music)
+string optionName(string memberName){
+	import std.ascii: isUpper, toLower;
+	import std.algorithm: startsWith;
+	auto m=memberName;
+	if(m.startsWith("_")) m=m["_".length..$];
+	if(m.startsWith("enable")) m=m["enable".length..$];
+	//else if(m.startsWith("disable")) m=m["disable".length..$]; // TODO: flip setting
+	string r;
+	foreach(char c;m){
+		if(isUpper(c)) r~="-"~toLower(c);
+		else r~=c;
+	}
+	if(r[0]=='-') r=r[1..$];
+	return r;
+}
+
+// settings that the Options screens change (saved to the settings file with --persist-settings)
+enum userSettings=["soundVolume","musicVolume","enableMusic","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime"];
+
+// the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
+string settingLine(string member)(ref const Options options){
+	import std.conv: text;
+	import std.traits: Unqual;
+	auto value=__traits(getMember,options,member);
+	static if(is(Unqual!(typeof(value))==bool)) return (value?"--":"--no-")~optionName(member);
+	else return text("--",optionName(member),"=",value);
+}
+// the user settings that differ from those in previous
+string[] changedUserSettingLines(ref const Options options,ref const Options previous){
+	string[] result;
+	static foreach(member;userSettings)
+		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
+			result~=settingLine!member(options);
+	return result;
+}
+void copyUserSettings(ref Options target,ref const Options source){
+	static foreach(member;userSettings) __traits(getMember,target,member)=__traits(getMember,source,member);
+}
+
+// name of the option that a setting sets, if any ("--music-volume=0.5": music-volume, "--no-music" and "--music": music)
+string settingKey(string setting){
+	import std.algorithm: startsWith;
+	import std.string: indexOf;
+	if(!setting.startsWith("--")) return null;
+	auto s=setting["--".length..$];
+	auto equals=s.indexOf('=');
+	if(equals!=-1) return s[0..equals];
+	if(s.startsWith("no-")) return s["no-".length..$];
+	return s;
+}
+
+// writes settings to a settings file (one per line, # starts a comment), changing as little as possible: a setting replaces the last
+// line that sets the same option (also in files read with --import, where comments, indentation and line endings stay as they are),
+// the other settings are added at the end of the file
+void persistSettings(string filename,const(string)[] settings){
+	import std.algorithm: startsWith, endsWith;
+	import std.array: array, join;
+	import std.file: exists, readText, write, rename;
+	import std.string: indexOf, strip, stripLeft, stripRight, splitLines, KeepTerminator;
+	static struct Location{ string file; size_t line; }
+	string[][string] files; // (lines of each file, with their terminators)
+	Location[string] last;
+	string[] order;
+	void scan(string file,int depth){
+		if(file in files||depth>16) return;
+		files[file]=exists(file)?readText(file).splitLines(KeepTerminator.yes):[];
+		order~=file;
+		foreach(i,line;files[file]){
+			auto comment=line.indexOf('#');
+			auto setting=(comment==-1?line:line[0..comment]).strip;
+			if(setting.startsWith("--import=")) scan(setting["--import=".length..$],depth+1);
+			else if(auto key=settingKey(setting)) last[key]=Location(file,i);
+		}
+	}
+	scan(filename,0);
+	bool[string] changed;
+	foreach(setting;settings){
+		auto key=settingKey(setting);
+		if(auto location=key in last){
+			auto line=files[location.file][location.line];
+			auto content=line;
+			string end="";
+			foreach(terminator;["\r\n","\n","\r"]) if(content.endsWith(terminator)){ end=terminator; content=content[0..$-terminator.length]; break; }
+			auto comment=content.indexOf('#');
+			auto before=comment==-1?content:content[0..comment];
+			auto after=comment==-1?"":content[comment..$];
+			auto indentation=before[0..before.length-before.stripLeft.length];
+			auto spacing=before.stripLeft[before.stripLeft.stripRight.length..$];
+			auto newLine=indentation~setting~spacing~after~end;
+			if(newLine==line) continue;
+			files[location.file][location.line]=newLine;
+			changed[location.file]=true;
+		}else{
+			auto lines=&files[filename];
+			string end="\n";
+			if(lines.length&&(*lines)[0].endsWith("\r\n")) end="\r\n";
+			if(lines.length&&!(*lines)[$-1].endsWith("\n")&&!(*lines)[$-1].endsWith("\r")) (*lines)[$-1]~=end;
+			*lines~=setting~end;
+			last[key]=Location(filename,lines.length-1);
+			changed[filename]=true;
+		}
+	}
+	foreach(file;order){
+		if(file !in changed) continue;
+		auto temporary=file~".tmp";
+		write(temporary,files[file].join);
+		rename(temporary,file);
+	}
 }

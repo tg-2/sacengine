@@ -396,21 +396,10 @@ int applySettings(string[] args,ref Options options){
 			options.numSlots=to!int(opt["--host=".length..$]);
 		}else if(opt.startsWith("--num-slots=")){
 			options.numSlots=to!int(opt["--num-slots=".length..$]);
+		}else if(opt.startsWith("--settings-file=")){
+			options.settingsFile=opt["--settings-file=".length..$];
 		}else LoptSwitch: switch(opt){
-			static string getOptionName(string memberName){
-				import std.ascii;
-				auto m=memberName;
-				if(m.startsWith("_")) m=m["_".length..$];
-				if(m.startsWith("enable")) m=m["enable".length..$];
-				//else if(m.startsWith("disable")) m=m["disable".length..$]; // TODO: flip setting
-				string r;
-				foreach(char c;m){
-					if(isUpper(c)) r~="-"~toLower(c);
-					else r~=c;
-				}
-				if(r[0]=='-') r=r[1..$];
-				return r;
-			}
+			alias getOptionName=optionName;
 			static foreach(member;[__traits(allMembers,Options),__traits(allMembers,Settings)]){
 				static if(is(typeof(__traits(getMember,options,member))==bool)){
 					case "--no-"~getOptionName(member):
@@ -629,11 +618,14 @@ int run(string[] args){
 	args=expandSettings(args);
 	redirect();
 	import std.file:exists;
-	if(!args.canFind("--ignore-settings")&&exists("settings.txt")) args=chain(args[0..1],importSettings("settings.txt"),args[1..$]).array;
+	auto settingsFile=Options.init.settingsFile; // (--settings-file: only on the command line)
+	foreach(arg;args[1..$]) if(arg.startsWith("--settings-file=")) settingsFile=arg["--settings-file=".length..$];
+	if(!args.canFind("--ignore-settings")&&exists(settingsFile)) args=chain(args[0..1],importSettings(settingsFile),args[1..$]).array;
 	redirect();
 	Options options={ settings: { commit: commit } };
 	options.slot=int.min;
 	if(auto r=applySettings(args[1..$],options)) return r;
+	options.settingsFile=settingsFile; // (the one that was read)
 	import mods : configure;
 	configure(options);
 	if(options.slot==int.min) options.slot=options.observer?-1:0;
