@@ -6347,7 +6347,7 @@ struct Firewalk(B){
 	Vector3f startPosition;
 	int frame=0;
 	enum numFrames=60;
-	enum animatedDistance=20.0f;
+	enum animatedDistance=30.0f; // original: the flame travels min(distance/2,15) from the start and reappears that far before the target (FirewalkRun 0x417aa0)
 	int particleEmitter=0; // particle emitter handle (firewalkFlameParticles)
 }
 
@@ -9451,8 +9451,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			}
 			break;
 		case CreatureMode.firewalk:
-			object.frame=0;
-			object.animationState=AnimationState.stance1;
+			// original: the ability animation stays frozen during the walk (FSM state ABIL/tele has flag 0x20) and is finished after landing (ABIL/wait)
 			/+if(object.creatureAI.order.command==CommandType.useAbility) // TODO: handle shooting the same way?
 				object.clearOrder(state);+/
 			object.clearOrderQueue(state);
@@ -14473,7 +14472,7 @@ float shootRange(B)(ref MovingObject!B object,ObjectState!B state){
 float useAbilityDistance(B)(ref MovingObject!B object,ObjectState!B state){
 	if(auto ab=object.activeAbility){
 		if(ab.tag==SpellTag.devour) return boxSize(object.hitbox).length;
-		return ab.range;
+		return 0.75f*ab.range; // 0x46e3db: creature abilities are used from at most 0.75*range, as ranged attacks (shootRange)
 	}
 	return 0.0f;
 }
@@ -28754,10 +28753,11 @@ bool updateQuake(B)(ref Quake!B quake,ObjectState!B state){
 	}
 }
 
-@particleLifetime(63) @particleType(ParticleType.fire) void firewalkFlameParticles(B)(Vector3f position,ParticleContext!B state){
+@particleLifetime(63) @particleType(ParticleType.fire) void firewalkFlameParticles(B)(Vector3f position,float intensity,ParticleContext!B state){
 	enum numParticles4=6;
 	auto sacParticle4=SacParticle!B.get(ParticleType.fire);
-	foreach(i;0..numParticles4){
+	auto numParticles=cast(int)(numParticles4*intensity+0.5f);
+	foreach(i;0..numParticles){
 		auto scale=state.uniform(0.3f,1.0f);
 		auto direction=state.uniformDirection();
 		auto pposition=position+scale*0.1f*direction;
@@ -28770,10 +28770,10 @@ bool updateQuake(B)(ref Quake!B quake,ObjectState!B state){
 
 bool updateFirewalkEffect(B)(ref FirewalkEffect firewalkEffect,ObjectState!B state){
 	return state.movingObjectById!((ref obj,state){
-		if(obj.animationState!=AnimationState.shoot1)
+		if(obj.animationState!=AnimationState.shoot1||obj.creatureState.mode!=CreatureMode.usingAbility)
 			return false;
 		auto position=obj.warmongerFlame;
-		state.continueParticles!firewalkFlameParticles(firewalkEffect.particleEmitter,position);
+		state.continueParticles!firewalkFlameParticles(firewalkEffect.particleEmitter,position,1.0f);
 		return true;
 	},()=>false)(firewalkEffect.creature,state);
 }
@@ -28809,7 +28809,7 @@ bool updateFirewalk(B)(ref Firewalk!B firewalk,ObjectState!B state){
 				if(obj.creatureState.mode!=CreatureMode.usingAbility)
 					return false;
 				startPosition=obj.position;
-				addSpellScar("rcst",startPosition,state); // original: FirewalkRun
+				// original: no scars (FirewalkRun 0x417aa0; the tscr scars belong to the unused BurrowRun 0x417f70)
 				obj.creatureState.mode=CreatureMode.firewalk;
 				obj.setCreatureState(state);
 				obj.animateFirewalk(state);
@@ -28817,31 +28817,37 @@ bool updateFirewalk(B)(ref Firewalk!B firewalk,ObjectState!B state){
 			++frame;
 			startPosition.z=state.getHeight(startPosition);
 			endPosition.z=state.getHeight(endPosition);
-			auto position=obj.position+Vector3f(0.0f,0.0f,0.5f);
-			state.continueParticles!firewalkFlameParticles(firewalk.particleEmitter,position);
+			// original (FirewalkRun 0x417aa0, 0x4178c0): only the flame travels, the hidden creature stays at the start until the end
 			auto direction=endPosition-startPosition;
 			auto distance=direction.length;
 			if(distance!=0.0f) direction*=1.0f/distance;
 			auto progress=float(frame)/numFrames;
-			auto newPosition=obj.position;
+			Vector3f flamePosition;
 			if(distance<=animatedDistance){
-				newPosition=(1.0f-progress)*startPosition+progress*endPosition;
+				flamePosition=(1.0f-progress)*startPosition+progress*endPosition;
 			}else if(progress<=0.5f){
 				auto midpoint=startPosition+0.5f*animatedDistance*direction;
-				newPosition=(1.0f-2.0f*progress)*startPosition+2.0f*progress*midpoint;
+				flamePosition=(1.0f-2.0f*progress)*startPosition+2.0f*progress*midpoint;
 			}else{
 				auto midpoint=endPosition-0.5f*animatedDistance*direction;
-				newPosition=(1.0f-2.0f*(progress-0.5f))*midpoint+2.0f*(progress-0.5f)*endPosition;
+				flamePosition=(1.0f-2.0f*(progress-0.5f))*midpoint+2.0f*(progress-0.5f)*endPosition;
 			}
-			newPosition.z=state.getHeight(newPosition);
-			obj.position=newPosition;
+			flamePosition.z=state.getHeight(flamePosition);
+			// original: emitter intensity 1.5*sqrt(s), s = |1-2*progress| (vanishes at the midpoint, where the flame jumps)
+			auto intensity=sqrt(abs(1.0f-2.0f*progress));
+			state.continueParticles!firewalkFlameParticles(firewalk.particleEmitter,flamePosition+Vector3f(0.0f,0.0f,0.5f),intensity);
 			if(frame>=numFrames){
 				obj.position=endPosition;
-				addSpellScar("rcst",endPosition,state); // original: FirewalkRun
-				obj.startIdling(state);
+				// original: event 2 moves the FSM from ABIL/tele to ABIL/wait, which plays the rest of the ability animation at the target
+				obj.creatureState.mode=CreatureMode.usingAbility; // keeps animation state and frame
+				obj.frame+=1; // step past the shoot tick, so that an ability order given during the walk cannot shoot from the frozen frame
 				obj.animateFirewalk(state);
 				if(!state.isOnGround(obj.position))
 					obj.catapult(-1,Vector3f(0.0f,0.0f,0.0f),state);
+				// original: killAll's request to die is retried every tick (0x45a300) and the walk ignores it (FSM state ABIL/tele),
+				// so a firewalking creature of a side that lost dies right after landing
+				if(state.isDefeated(obj.side))
+					obj.kill(state);
 				return false;
 			}
 			return true;
