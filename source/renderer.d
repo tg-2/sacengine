@@ -1296,11 +1296,18 @@ struct Renderer(B){
 		B.shadowMap.shadowBrightness=max(0.0f,min(1.0f,1.0f-envi.shadowStrength));
 		env.fogColor=capColor(Color4f(envi.fogRed/255.0f,envi.fogGreen/255.0f,envi.fogBlue/255.0f,1.0f));
 		// fogType ?
-		if(options.enableFog){
-			env.fogStart=envi.fogNearZ;
-			env.fogEnd=envi.fogFarZ;
-		}
+		mapFogStart=envi.fogNearZ;
+		mapFogEnd=envi.fogFarZ;
+		setFog(options.enableFog);
 		// fogDensity?
+	}
+	// fog of the map, or the default distances of dagon's environment (the option can change during the game)
+	enum defaultFogStart=0.0f,defaultFogEnd=10000.0f;
+	float mapFogStart=defaultFogStart,mapFogEnd=defaultFogEnd;
+	void setFog(bool enableFog){
+		auto env=B.environment;
+		env.fogStart=enableFog?mapFogStart:defaultFogStart;
+		env.fogEnd=enableFog?mapFogEnd:defaultFogEnd;
 	}
 
 	void renderSky(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){

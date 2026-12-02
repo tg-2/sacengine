@@ -2076,7 +2076,7 @@ final class SacScene: Scene{
 				case "jdiw": options.enableWidgets=element.checked; break;
 				case "rcsb": options.enableBloodStains=element.checked; break;
 				case "rcsx": options.enableScars=element.checked; break;
-				case "gof-": options.enableFog=!element.checked; break;
+				case "gof-": options.enableFog=!element.checked; if(state) renderer.setFog(options.enableFog); break;
 				default: result=false; break;
 			}
 		});
