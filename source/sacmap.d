@@ -1174,11 +1174,13 @@ final class SacMap(B){
 	WidgetInstances[] widgets(){ // (uses GC the first time)
 		if(!widgetsPlaced){
 			widgetsPlaced=true;
+			HashMap!(SacObject!B,uint) groupIndex; // index in widgets_
 			foreach(w;ntts.widgetss){
 				auto sacObject=SacObject!B.getWIDG(w.tag);
 				WidgetInstances* group=null;
-				foreach(ref g;widgets_) if(g.sacObject is sacObject) group=&g;
-				if(!group){
+				if(auto index=sacObject in groupIndex) group=&widgets_[*index];
+				else{
+					groupIndex[sacObject]=cast(uint)widgets_.length;
 					widgets_~=WidgetInstances(sacObject,null);
 					group=&widgets_[$-1];
 				}
