@@ -623,15 +623,34 @@ struct Path{
 }
 final class DangerGrid{
 	enum int size=256;
-	ubyte[size][size] cells;
+	ubyte[size][size] cells; // spells (paintDangerGrid), cell (x,y) is the point (10x,10y): coord rounds
+	// tile costs (byte 3 of the tile properties: lava 250, lava shore 125), cell (i,j) is the tile [10i,10i+10)x[10j,10j+10).
+	// The original keeps both in one map (0x470260 base, then spells) and the AI reads it with rounding (0x493bc0,
+	// 0x494c90, 0x4951f1), which shifts the tiles by half a tile: on the high-x/high-y sides of a lava area the AI misses
+	// the last 5 units of lava. Here the tile under the position is read instead.
+	ubyte[size][size] terrain;
+	this(B)(SacMap!B map){
+		foreach(j;0..size) foreach(i;0..size) terrain[j][i]=map.tileCost(i,j);
+	}
 	void start(){
 		foreach(ref row;cells) row[]=0;
 	}
 	static int coord(float x){
 		return max(0,min(size-1,cast(int)(0.1f*(x+5.0f))));
 	}
-	int danger(Vector3f position){
+	// spells only (the pathfinder adds the tile costs itself, PathFinder.terrainCost)
+	int spellDanger(Vector3f position){
 		return cells[coord(position.y)][coord(position.x)];
+	}
+	int terrainDanger(Vector3f position){
+		if(!(0.0f<=position.x&&0.0f<=position.y)) return 0;
+		auto i=cast(int)(0.1f*position.x),j=cast(int)(0.1f*position.y);
+		if(i>=size||j>=size) return 0;
+		return terrain[j][i];
+	}
+	// what the AI reads: retreat from danger (>= 9) and the melee target value
+	int danger(Vector3f position){
+		return max(spellDanger(position),terrainDanger(position));
 	}
 	float dangerFactor(Vector3f position){
 		auto cell=danger(position);
@@ -750,8 +769,18 @@ class PathFinder(B){
 		determineComponents();
 	}
 
+	// tile cost (lava 250, lava shore 125) of each node: the maximum over the tiles the node touches (a node on a tile
+	// border counts both tiles). The original A* (0x46e960) adds the cost of the 10x10 cell it enters (tile convention).
+	ubyte[512][512] terrainCost;
 	this(SacMap!B map){
 		updateEdges(map,EdgeChanges.emptyHash);
+		foreach(x;0..xlen){
+			foreach(y;0..ylen){
+				int cost=0;
+				foreach(i;(x-1)/2..x/2+1) foreach(j;(y-1)/2..y/2+1) cost=max(cost,map.tileCost(i,j));
+				terrainCost[x][y]=cast(ubyte)cost;
+			}
+		}
 		enum scale=directWalkDistance;
 		foreach(y;0..ylen){
 			foreach(x;0..xlen){
@@ -920,7 +949,8 @@ class PathFinder(B){
 					if(!unblocked(nx,ny,state)) continue;
 					auto npos=position(nx,ny,state);
 					//if(!unblocked(npos,state)) continue;
-					auto distance=cur.distance+(pos-npos).length+5.0f*state.dangerGrid.danger(npos);
+					// 5 per node every 5 units = the original's cost per 10-unit cell (0x46ee56)
+					auto distance=cur.distance+(pos-npos).length+5.0f*max(state.dangerGrid.spellDanger(npos),terrainCost[nx][ny]);
 					//auto distance=cur.heuristic-max(0.0f,(endpos-pos).length-radius)+(pos-npos).length;
 					auto heuristic=distance+max(0.0f,(endpos-npos).length-radius);
 					if(heuristic>=dist[nx][ny]) continue;
@@ -16193,6 +16223,10 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case CommandType.attack:
 			auto targetId=object.creatureAI.order.target.id;
+			// original (attack order 6, 0x494210 -> 0x494b7b): the creature first steps out of danger (lava, spells),
+			// unless the target itself stands in it (its value 1-danger/160 is then not positive)
+			if(state.isValidTarget(targetId)&&state.dangerGrid.dangerFactor(state.objectById!((obj)=>obj.position)(targetId))>0.0f&&object.retreatFromDanger(state))
+				break;
 			if(!state.isValidTarget(targetId)||!object.attack(targetId,state)) targetId=object.creatureAI.order.target.id=0;
 			// TODO: unqueue order if targetId==0?
 			if(targetId==0&&!object.patrol(state)) goto case CommandType.move;
@@ -32040,7 +32074,7 @@ final class ObjectState(B){ // (update logic)
 		}
 		this.proximity=proximity;
 		this.pathFinder=pathFinder;
-		dangerGrid=new DangerGrid();
+		dangerGrid=new DangerGrid(map);
 		this.triggers=triggers;
 		// trig=TriggerState!B();
 	}
