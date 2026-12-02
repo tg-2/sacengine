@@ -137,7 +137,8 @@ final class SacScene: Scene{
 			case "cniw","rniw","esol","nsol": return id=="vsbo"?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
 			case "jbom","tsih": return FormSound.click;
-			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
+			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
+			case "oggi": return FormSound.click; // graphics in the game (0x4508f5) // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
 			default: break;
 		}
 		switch(id){
@@ -1924,14 +1925,16 @@ final class SacScene: Scene{
 	// (see Controller.updateMenuPause)
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
-		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","rrus");
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","rrus");
 	}
 
-	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (form igop) and in the main
-	// menu (form opts, handler 0x40d080): changes apply at once; settings that sacengine does not have are disabled (mouse wheel zoom,
-	// inverted mouse, swapped mouse buttons, mouse speed, key repeat, friendly fire, tips, demo mode, speakers, the keyboard, graphics
-	// and compatibility options); with --persist-settings the changed settings are saved to the settings file (see persistSettings)
-	// by OK in the game and when leaving Options in the main menu
+	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (forms igop and iggo) and in
+	// the main menu (form opts, handler 0x40d080): changes apply at once; settings that sacengine does not have are disabled (mouse
+	// wheel zoom, inverted mouse, swapped mouse buttons, mouse speed, key repeat, friendly fire, tips, demo mode, speakers; graphics:
+	// detail textures, bump maps, light maps, multitexturing, triple buffering, strips, character textures, number of scars, frame
+	// rate, gamma, texture filtering and resolution, detail, screen resolution (TODO); the keyboard and compatibility options); with
+	// --persist-settings the changed settings are saved to the settings file (see persistSettings) by OK in the game and when leaving
+	// Options in the main menu
 	static struct OptionSlider{
 		char[4] id; // (of the slider subform)
 		int low,high; // (as in the original)
@@ -1946,6 +1949,10 @@ final class SacScene: Scene{
 		{"dpsm",16,128,32,32}, // mouse speed (TODO)
 		{"tsrk",0,100,50,0}, // key repeat start (TODO)
 		{"ldrk",5,20,10,0}, // key repeat delay (TODO)
+		{"!rtc",5,9,7,0}, // character texture resolution (TODO)
+		{"rcsm",32,256,256,0}, // number of scars (a game setting in sacengine: --max-scar-textures)
+		{"etar",10,30,20,0}, // desired frame rate (TODO)
+		{"amag",1000,2000,1300,0}, // gamma (TODO)
 	];
 	int optionSliderValue(ref const(OptionSlider) slider){
 		import std.math: round;
@@ -1972,7 +1979,9 @@ final class SacScene: Scene{
 	}
 	static bool optionSupported(char[4] id){
 		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
-		                 "poki","pogi","tpog","tpok","tpmc"); // (keyboard, graphics, compatibility: TODO)
+		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","rcsm","etar","amag", // (graphics, not in sacengine)
+		                 "lift","LIFT","sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
+		                 "poki","tpok","tpmc"); // (keyboard, compatibility: TODO)
 	}
 	// the SacForm of a subform element of an options form
 	SacForm!DagonBackend subformSacForm(int formIndex,int elementIndex){
@@ -2021,6 +2030,11 @@ final class SacScene: Scene{
 				case "xcsw": element.checked=options.windowScrollX; break;
 				case "ycsw": element.checked=options.windowScrollY; break;
 				case "mzwm": element.checked=true; break; // (always)
+				case "aasf": element.checked=options.enableAntialiasing; break;
+				case "jdiw": element.checked=options.enableWidgets; break;
+				case "rcsb": element.checked=options.enableBloodStains; break;
+				case "rcsx": element.checked=options.enableScars; break;
+				case "gof-": element.checked=!options.enableFog; break;
 				case "opit": element.checked=true; break; // (default)
 				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
 				case "ykdc": element.visible=false; break; // (CD key)
@@ -2058,6 +2072,11 @@ final class SacScene: Scene{
 				case "vdan": options.advisorHelpSpeech=!element.checked; break;
 				case "xcsw": options.windowScrollX=element.checked; break;
 				case "ycsw": options.windowScrollY=element.checked; break;
+				case "aasf": options.enableAntialiasing=element.checked; antiAliasing.enabled=options.enableAntialiasing; break;
+				case "jdiw": options.enableWidgets=element.checked; break;
+				case "rcsb": options.enableBloodStains=element.checked; break;
+				case "rcsx": options.enableScars=element.checked; break;
+				case "gof-": options.enableFog=!element.checked; break;
 				default: result=false; break;
 			}
 		});
@@ -2073,6 +2092,24 @@ final class SacScene: Scene{
 		setOptionsElements(cast(int)forms.length-1);
 	}
 	void gameOptionsChanged(int formIndex,int elementIndex){
+		if(forms[formIndex].sacForm.tag=="oggi"){ // graphics: OK goes back to the options (Sacrifice.exe 0x450915)
+			if(forms[formIndex].elements[elementIndex].id=="koog"){
+				forms.length=0;
+				formsReplaced();
+				openGameOptions();
+				return;
+			}
+			optionsElementChanged(formIndex,elementIndex);
+			return;
+		}
+		if(forms[formIndex].elements[elementIndex].id=="pogi"&&forms[formIndex].elements[elementIndex].type==.form.ElementType.button){ // graphics
+			rememberMenuFocus();
+			forms.length=0;
+			forms~=sacFormInstance!DagonBackend("oggi");
+			formsReplaced();
+			setOptionsElements(cast(int)forms.length-1);
+			return;
+		}
 		if(forms[formIndex].elements[elementIndex].id=="kopo"){ // OK: back to the game menu
 			saveUserSettings();
 			forms.length=0;
@@ -2087,7 +2124,7 @@ final class SacScene: Scene{
 	// Options in the main menu (form opts): the buttons on the left show their subform (GOPT, SOPT, KOPT, COPT, CMPT) on the right,
 	// Defaults asks (form dflt) and sets the defaults, Main Menu goes back to the title screen; sound: Change Provider chooses the
 	// OpenAL device (form prvf, error: form prve)
-	char[4] optionsSubform="TPOS"; // (the original starts with GOPT, graphics, TODO)
+	char[4] optionsSubform="TPOG"; // (as the original: graphics first)
 	bool optionsFormOpen(){ return mainMenuOpen&&forms.length&&forms[0].sacForm.tag=="stpo"; }
 	void openOptionsScreen(){
 		rememberMenuFocus();
@@ -2583,7 +2620,7 @@ final class SacScene: Scene{
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
 				break;
-			case "pogi": // options in the game
+			case "pogi","oggi": // options in the game, graphics
 				if(elementIndex<forms[formIndex].elements.length) gameOptionsChanged(formIndex,elementIndex);
 				break;
 			case "unmg","rrus","jbom","tsih": // game menu, surrender?, mission objectives, speech history
