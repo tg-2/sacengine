@@ -245,7 +245,8 @@ string optionName(string memberName){
 }
 
 // settings that the Options screens change (saved to the settings file with --persist-settings)
-enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime"];
+enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
+                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
