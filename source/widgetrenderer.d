@@ -86,6 +86,7 @@ struct StaticRenderer(B){
 	}
 	SacMap!B map; // of the groups
 	Array!Group groups;
+	HashMap!(SacObject!B,uint) groupIndex; // index in groups
 	Array!(B.StaticInstance) instances; // (scratch space)
 	Array!bool visible;                 // (scratch space)
 
@@ -93,8 +94,10 @@ struct StaticRenderer(B){
 		if(map !is this.map){
 			this.map=map;
 			groups.length=0; // the buffers of an earlier map are freed with the asset manager
+			groupIndex.clear();
 		}
-		foreach(ref group;groups.data) if(group.sacObject is sacObject) return &group;
+		if(auto index=sacObject in groupIndex) return &groups[*index];
+		groupIndex[sacObject]=cast(uint)groups.length;
 		groups~=Group(sacObject,B.makeStaticInstanceBuffer());
 		return &groups[$-1];
 	}

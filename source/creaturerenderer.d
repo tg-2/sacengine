@@ -10,7 +10,6 @@ import dlib.math;
 import std.algorithm: max;
 import util;
 import state, sacobject;
-import renderer: CreatureOverride;
 
 struct CreatureRenderer(B){
 	static struct Instances{ // creatures of a model in opaque or transparent mode
@@ -29,10 +28,25 @@ struct CreatureRenderer(B){
 		Instances speedUpShadows;
 	}
 	Array!(Model*) models;
+	HashMap!(SacObject!B,uint) modelIndex; // index in models
 	Array!(Model*) speedUpShadowModels; // models with speed-up shadows added since the last drawSpeedUpShadows
+	HashMap!(int,uint) vinesByCreature; // index of the (first) Grasping Vines holding each creature, for vinesFrame
+	ulong vinesFrame=ulong.max;
+
+	// the Grasping Vines holding the creature (as the first match of a search through all of them), or null
+	GraspingVines!B* vinesOf(ObjectState!B state,int id){
+		auto viness=&state.obj.opaqueObjects.effects.graspingViness;
+		if(vinesFrame!=B.renderFrame){
+			vinesFrame=B.renderFrame;
+			vinesByCreature.clear();
+			foreach(k,ref vines;viness.data) if(vines.creature !in vinesByCreature) vinesByCreature[vines.creature]=cast(uint)k;
+		}
+		if(auto index=id in vinesByCreature) return &viness.data[*index];
+		return null;
+	}
 
 	private Model* model(SacObject!B sacObject){
-		foreach(m;models.data) if(m.sacObject is sacObject) return m;
+		if(auto index=sacObject in modelIndex) return models[*index];
 		auto m=new Model; // (uses GC once per model)
 		m.sacObject=sacObject;
 		m.supported=B.supportsInstancedCreatures(sacObject);
@@ -59,12 +73,13 @@ struct CreatureRenderer(B){
 			foreach(ref set;m.sets) set.buffer=B.makeBoneInstanceBuffer();
 			m.speedUpShadows.buffer=B.makeBoneInstanceBuffer();
 		}
+		modelIndex[sacObject]=cast(uint)models.length;
 		models~=m;
 		return m;
 	}
 
 	// instances of the creatures of objects for the current frame (the same in all passes of the frame)
-	private void prepare(RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,Model* m,ref Instances set,bool changedModel,CreatureOverride!B[] overrides,bool slimeTexture,ObjectState!B state,int renderSide){
+	private void prepare(RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,Model* m,ref Instances set,bool changedModel,HashMap!(int,uint)* overriddenIds,bool slimeTexture,ObjectState!B state,int renderSide){
 		if(set.preparedFrame==B.renderFrame) return;
 		set.preparedFrame=B.renderFrame;
 		set.instances.length=0;
@@ -74,8 +89,7 @@ struct CreatureRenderer(B){
 		auto sacObject=objects.sacObject;
 		foreach(j;0..objects.length){
 			auto id=objects.ids[j];
-			bool changed=false;
-			if(changedModel) foreach(ref change;overrides) if(change.id==id) changed=true;
+			bool changed=changedModel&&id in *overriddenIds;
 			if(changed){ set.instanced[j]=false; set.numRemaining++; continue; }
 			set.instanced[j]=true;
 			auto effects=&objects.creatureStatss[j].effects;
@@ -105,15 +119,12 @@ struct CreatureRenderer(B){
 			}
 			set.instances~=instance;
 			if(effects.vined){ // drawn a second time where it was before the teleport (as before)
-				foreach(ref vines;state.obj.opaqueObjects.effects.graspingViness.data){
-					if(vines.creature!=id) continue;
-					if(isNaN(vines.preTeleportPosition.x)) break;
+				if(auto vines=vinesOf(state,id)) if(!isNaN(vines.preTeleportPosition.x)){
 					auto preTeleportPosition=vines.preTeleportPosition;
 					auto position=objects.positions[j];
 					auto z=state.getHeight(preTeleportPosition)+position.z-state.getHeight(position);
 					instance.position=preTeleportPosition+Vector3f(0.0f,0.0f,z);
 					set.instances~=instance;
-					break;
 				}
 			}
 		}
@@ -156,11 +167,11 @@ struct CreatureRenderer(B){
 
 	// draws the creatures of objects that can be drawn instanced; returns for each index whether it was handled
 	// (null: none), and how many creatures are left to the renderer
-	bool[] draw(RenderMode mode,RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,bool changedModel,CreatureOverride!B[] overrides,B.Texture slimeTexture,ObjectState!B state,int renderSide,B.RenderContext rc,out int numRemaining){
+	bool[] draw(RenderMode mode,RenderMode objectMode)(ref MovingObjects!(B,objectMode) objects,bool changedModel,HashMap!(int,uint)* overriddenIds,B.Texture slimeTexture,ObjectState!B state,int renderSide,B.RenderContext rc,out int numRemaining){
 		auto m=model(objects.sacObject);
 		if(!m.supported){ numRemaining=objects.length; return null; }
 		auto set=&m.sets[objectMode];
-		prepare(objects,m,*set,changedModel,overrides,!!slimeTexture,state,renderSide);
+		prepare(objects,m,*set,changedModel,overriddenIds,!!slimeTexture,state,renderSide);
 		numRemaining=set.numRemaining;
 		if(set.instances.length){
 			auto sacObject=objects.sacObject;

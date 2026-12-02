@@ -30,7 +30,10 @@ struct MeshBatch(B){
 		Array!(B.MeshInstance) instances;
 	}
 	Array!Group groups;
+	// groups[0..numGroups] are in use; the others keep their instance arrays (and memory) for the next frames, as
+	// shrinking groups would destroy them
 	size_t numGroups=0;
+	HashMap!(B.Mesh,uint) groupIndex; // the group of each mesh, so adding is O(1)
 
 	// alpha, energy, information: NaN to keep those of the material
 	void add(B.Mesh mesh,Matrix4f model,float alpha=float.nan,float energy=float.nan,Vector4f information=Vector4f(float.nan,0.0f,0.0f,0.0f)){
@@ -40,12 +43,11 @@ struct MeshBatch(B){
 		if(energy==energy){ instance.energy=energy; flags|=B.MeshInstanceFlags.energy; }
 		if(information.x==information.x){ instance.information=information; flags|=B.MeshInstanceFlags.information; }
 		instance.flags=flags;
-		foreach(ref group;groups.data[0..numGroups]){
-			if(group.mesh is mesh){
-				group.instances~=instance;
-				return;
-			}
+		if(auto index=mesh in groupIndex){
+			groups[*index].instances~=instance;
+			return;
 		}
+		groupIndex[mesh]=cast(uint)numGroups;
 		if(numGroups==groups.length) groups~=Group.init;
 		auto group=&groups[numGroups++];
 		group.mesh=mesh;
@@ -61,18 +63,23 @@ struct MeshBatch(B){
 			group.instances.length=0;
 		}
 		numGroups=0;
+		groupIndex.clear();
 	}
 }
 
 // Morphing effects (as mesh1.morph(mesh2) with the morph backends): one instanced draw per pair of meshes, with the
 // progress (and optionally alpha, energy, information) of each instance.
 struct MorphBatch(B){
+	static struct MeshPair{ B.Mesh mesh1,mesh2; }
 	static struct Group{
 		B.Mesh mesh1,mesh2;
 		Array!(B.MeshInstance) instances;
 	}
 	Array!Group groups;
+	// groups[0..numGroups] are in use; the others keep their instance arrays (and memory) for the next frames, as
+	// shrinking groups would destroy them
 	size_t numGroups=0;
+	HashMap!(MeshPair,uint) groupIndex; // the group of each pair of meshes, so adding is O(1)
 
 	// alpha, energy, information: NaN to keep those of the material
 	void add(B.Mesh mesh1,B.Mesh mesh2,float progress,Matrix4f model,float alpha=float.nan,float energy=float.nan,Vector4f information=Vector4f(float.nan,0.0f,0.0f,0.0f)){
@@ -83,12 +90,11 @@ struct MorphBatch(B){
 		if(information.x==information.x){ instance.information=information; flags|=B.MeshInstanceFlags.information; }
 		instance.flags=flags;
 		instance.morphProgress=progress;
-		foreach(ref group;groups.data[0..numGroups]){
-			if(group.mesh1 is mesh1&&group.mesh2 is mesh2){
-				group.instances~=instance;
-				return;
-			}
+		if(auto index=MeshPair(mesh1,mesh2) in groupIndex){
+			groups[*index].instances~=instance;
+			return;
 		}
+		groupIndex[MeshPair(mesh1,mesh2)]=cast(uint)numGroups;
 		if(numGroups==groups.length) groups~=Group.init;
 		auto group=&groups[numGroups++];
 		group.mesh1=mesh1;
@@ -105,6 +111,7 @@ struct MorphBatch(B){
 			group.instances.length=0;
 		}
 		numGroups=0;
+		groupIndex.clear();
 	}
 }
 
@@ -118,7 +125,10 @@ struct BoneBatch(B){
 		B.BoneInstanceBuffer buffer;
 	}
 	Array!Group groups;
+	// groups[0..numGroups] are in use; the others keep their instance arrays (and memory) for the next frames, as
+	// shrinking groups would destroy them
 	size_t numGroups=0;
+	HashMap!(B.BoneMesh,uint) groupIndex; // the group of each mesh, so adding is O(1)
 	Array!float poseValues; // 4 columns per matrix
 	int numMatrices=0;
 	B.PoseTable poses;
@@ -142,12 +152,11 @@ struct BoneBatch(B){
 			foreach(x;m.arrayof) poseValues~=x;
 			numMatrices++;
 		}
-		foreach(ref group;groups.data[0..numGroups]){
-			if(group.mesh is mesh){
-				group.instances~=instance;
-				return;
-			}
+		if(auto index=mesh in groupIndex){
+			groups[*index].instances~=instance;
+			return;
 		}
+		groupIndex[mesh]=cast(uint)numGroups;
 		if(numGroups==groups.length) groups~=Group.init;
 		auto group=&groups[numGroups++];
 		group.mesh=mesh;
@@ -172,6 +181,7 @@ struct BoneBatch(B){
 			group.instances.length=0;
 		}
 		numGroups=0;
+		groupIndex.clear();
 		poseValues.length=0;
 		numMatrices=0;
 	}

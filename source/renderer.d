@@ -1407,15 +1407,16 @@ struct Renderer(B){
 		if(map.fallingLandChunkMeshes.length){
 			if(!rc.shadowMode) B.bindZeroTerrainDisplacement();
 			else B.bindZeroTerrainShadowDisplacement();
+			// the cached mesh of each chunk (by vertex and spawn frame, in O(1))
+			chunkMeshIndex.clear();
+			foreach(k,ref c;map.fallingLandChunkMeshes.data){
+				auto key=FallingChunkKey(c.vertexI,c.vertexJ,c.spawnFrame);
+				if(key !in chunkMeshIndex) chunkMeshIndex[key]=cast(uint)k;
+			}
 			foreach(ref chunk;fallingLandChunks.data){
-				typeof(map.fallingLandChunkMeshes[0])* cached=null;
-				foreach(ref c;map.fallingLandChunkMeshes.data){
-					if(c.vertexI==chunk.vertexI&&c.vertexJ==chunk.vertexJ&&c.spawnFrame==chunk.spawnFrame){
-						cached=&c;
-						break;
-					}
-				}
-				if(!cached) continue;
+				auto pindex=FallingChunkKey(chunk.vertexI,chunk.vertexJ,chunk.spawnFrame) in chunkMeshIndex;
+				if(!pindex) continue;
+				auto cached=&map.fallingLandChunkMeshes.data[*pindex];
 				static immutable int[2][4] quadrantTileOffsets=[[-1,-1],[0,-1],[-1,0],[0,0]];
 				if(!rc.shadowMode){
 					B.setTerrainTransformation(chunk.position,Quaternionf.identity(),rc);
@@ -1499,6 +1500,11 @@ struct Renderer(B){
 	}
 
 	private CreatureOverride!B[] creatureOverrides;
+	HashMap!(int,uint) overriddenIds; // creatures changed by a mod: index of the (first) override
+	HashSet!(SacObject!B) overriddenModels; // models with creatures changed by a mod
+	HashMap!(int,uint) objectIndexById; // (scratch space: index of each creature of a model, by id)
+	static struct FallingChunkKey{ int vertexI,vertexJ,spawnFrame; }
+	HashMap!(FallingChunkKey,uint) chunkMeshIndex; // (scratch space, renderMap: index in map.fallingLandChunkMeshes)
 	private int[] replacedCreatures;
 
 	void renderNTTs(RenderMode mode)(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
@@ -1507,6 +1513,13 @@ struct Renderer(B){
 		overrides.length=0;overrides.assumeSafeAppend();
 		static if(__traits(hasMember,B,"modCreatures")) B.modCreatures(mode==RenderMode.opaque,state,info,rc,overrides);
 		creatureOverrides=overrides;
+		// (lookups by creature and by model in O(1))
+		overriddenIds.clear();
+		overriddenModels.clear();
+		foreach(k,ref change;overrides){
+			if(change.id !in overriddenIds) overriddenIds[change.id]=cast(uint)k;
+			overriddenModels.insert(change.sacObject);
+		}
 
 		static void render(T)(ref T objects,Renderer!B* self,bool enableWidgets,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc,CreatureOverride!B[] overrides,bool onlyOpaqueEffects=false){ // TODO: why does this need to be static? DMD bug?
 			static if(is(typeof(objects.sacObject))){
@@ -1538,20 +1551,19 @@ struct Renderer(B){
 				static if(isMoving){
 					// Creatures of this model changed by a mod: skipped when the mod drew
 					// them, otherwise drawn with its meshes and materials (one set per model).
-					bool changedModel=false;
-					foreach(ref change;overrides) if(change.sacObject is sacObject) changedModel=true;
-					static bool changed(CreatureOverride!B[] overrides,int id){
-						foreach(ref change;overrides) if(change.id==id) return true;
-						return false;
-					}
+					bool changedModel=sacObject in self.overriddenModels;
 					B.BoneMesh[] replacementMeshes;
 					auto replaced=self.replacedCreatures;
 					replaced.length=0;replaced.assumeSafeAppend();
 					if(changedModel){
+						auto objectIndex=&self.objectIndexById;
+						objectIndex.clear();
+						foreach(j;0..objects.length) (*objectIndex)[objects.ids[j]]=cast(uint)j;
 						foreach(ref change;overrides){
 							if(change.sacObject !is sacObject || change.skip) continue;
-							auto index=cast(int)objects.ids.data.countUntil(change.id);
-							if(index<0) continue;
+							auto pindex=change.id in *objectIndex;
+							if(!pindex) continue;
+							auto index=cast(int)*pindex;
 							if(!replaced.length){
 								replacementMeshes=change.meshes;
 								replacementMaterials=rc.shadowMode?change.shadowMaterials:
@@ -1565,7 +1577,7 @@ struct Renderer(B){
 					B.Texture slimeTexture=null;
 					if(self.slime.material) if(auto sdiffuse="diffuse" in self.slime.material.inputs) slimeTexture=sdiffuse.texture;
 					int numRemaining;
-					auto instanced=self.creatureRenderer.draw!mode(objects,changedModel,overrides,slimeTexture,state,info.renderSide,rc,numRemaining);
+					auto instanced=self.creatureRenderer.draw!mode(objects,changedModel,&self.overriddenIds,slimeTexture,state,info.renderSide,rc,numRemaining);
 					if(!numRemaining&&!replaced.length) return;
 				}
 				foreach(i;0..materials.length+replacementMaterials.length){
@@ -1599,7 +1611,7 @@ struct Renderer(B){
 							auto j=replacementPart?replaced[k]:cast(int)k;
 							auto id=objects.ids[j];
 							if(!replacementPart && instanced.length && instanced[j]) continue;
-							if(!replacementPart && changedModel && changed(overrides,id)) continue;
+							if(!replacementPart && changedModel && id in self.overriddenIds) continue;
 							if(rc.shadowMode&&objects.creatureStatss[j].effects.stealth) continue;
 							material.backend.setTransformationScaled(objects.positions[j], objects.rotations[j], objects.scales[j]*Vector3f(1.0f,1.0f,1.0f), rc);
 							Vector4f information;
@@ -1651,16 +1663,13 @@ struct Renderer(B){
 							if(material.backend is B.boneShadowBackend) B.boneShadowBackend.setPose(pose.matrices);
 							mesh.render(rc);
 							if(objects.creatureStatss[j].effects.vined){ // TODO: this is a bit hacky
-								foreach(ref vines;state.obj.opaqueObjects.effects.graspingViness.data){
-									if(vines.creature!=objects.ids[j]) continue;
-									if(isNaN(vines.preTeleportPosition.x)) break;
+								if(auto vines=self.creatureRenderer.vinesOf(state,objects.ids[j])) if(!isNaN(vines.preTeleportPosition.x)){
 									auto preTeleportPosition=vines.preTeleportPosition;
 									auto position=objects.positions[j];
 									auto z=state.getHeight(preTeleportPosition)+position.z-state.getHeight(position);
 									position=preTeleportPosition+Vector3f(0.0f,0.0f,z);
 									material.backend.setTransformationScaled(position, objects.rotations[j], objects.scales[j]*Vector3f(1.0f,1.0f,1.0f), rc);
 									mesh.render(rc);
-									break;
 								}
 							}
 						}

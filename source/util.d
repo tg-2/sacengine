@@ -414,6 +414,24 @@ struct Array(T){
 
 // Open-addressing hash map on top of Array: no GC allocations.
 // clear() is O(1) and keeps the storage, for maps that are rebuilt every frame.
+// Class references (also inside structs without their own toHash/opEquals) are hashed and compared by identity:
+// Object.toHash/opEquals are virtual and neither @nogc nor nothrow.
+private size_t hashMapKeyHash(T)(ref T key)nothrow @nogc @trusted{
+	static if(is(T==class)||is(T==interface)) return cast(size_t)cast(void*)key;
+	else static if(is(T==struct)&&!__traits(hasMember,T,"toHash")&&!__traits(hasMember,T,"opEquals")){
+		ulong h=0;
+		foreach(ref part;key.tupleof) h=(h^hashMapKeyHash(part))*0x100000001B3UL;
+		return cast(size_t)h;
+	}else return hashOf(key);
+}
+private bool hashMapKeyEquals(T)(ref T a,ref T b)nothrow @nogc @trusted{
+	static if(is(T==class)||is(T==interface)) return a is b;
+	else static if(is(T==struct)&&!__traits(hasMember,T,"toHash")&&!__traits(hasMember,T,"opEquals")){
+		foreach(i,ref part;a.tupleof) if(!hashMapKeyEquals(part,b.tupleof[i])) return false;
+		return true;
+	}else return a==b;
+}
+
 struct HashMap(K,V){
 	private static struct Slot{ K key; V value; uint gen; } // occupied iff gen==this.gen
 	private Array!Slot slots; // length is zero or a power of two
@@ -422,7 +440,7 @@ struct HashMap(K,V){
 	@property size_t length()const pure nothrow @nogc{ return _length; }
 	private size_t start(ref K key)nothrow @nogc{
 		import core.bitop: bsr;
-		ulong h=hashOf(key)*0x9E3779B97F4A7C15UL; // Fibonacci hashing: use the high bits
+		ulong h=hashMapKeyHash(key)*0x9E3779B97F4A7C15UL; // Fibonacci hashing: use the high bits
 		return cast(size_t)(h>>(64-bsr(slots.length)));
 	}
 	private Slot* find(K key)nothrow @nogc{
@@ -431,7 +449,7 @@ struct HashMap(K,V){
 		for(auto i=start(key);;i=(i+1)&mask){
 			auto slot=&slots.data[i];
 			if(slot.gen!=gen) return null;
-			if(slot.key==key) return slot;
+			if(hashMapKeyEquals(slot.key,key)) return slot;
 		}
 	}
 	V* opBinaryRight(string op:"in")(K key)nothrow @nogc{
