@@ -103,6 +103,12 @@ final class AudioBackend(B){
 			switchTheme(next);
 		}else themeAfter=next;
 	}
+	// the volumes changed (Options screens): sounds that start later use the new gain, the current theme changes at once
+	void setVolume(float volume,float musicVolume,float soundVolume){
+		musicGain=volume*musicVolume;
+		soundGain=volume*soundVolume;
+		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
+	}
 	void playThemeOnce(Theme next){
 		if(themeAfter==Theme.none){
 			if(nextTheme!=Theme.none) themeAfter=nextTheme;
