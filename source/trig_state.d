@@ -1244,6 +1244,14 @@ int triggerSpeechEmotion(TrigSpeaks speaks){
 	return 0;
 }
 
+TriggerSpeechStyle triggerSpeechStyle(TrigSpeaks speaks){
+	// Retail maps say/ask/exclaim inputs 0/1/2 to native styles 1/3/2 (0x4736e0).
+	if(cast(TrigSays)speaks||cast(TrigSaysWithEmotion)speaks) return TriggerSpeechStyle.says;
+	if(cast(TrigAsks)speaks||cast(TrigAsksWithEmotion)speaks) return TriggerSpeechStyle.asks;
+	if(cast(TrigExclaims)speaks||cast(TrigExclaimsWithEmotion)speaks) return TriggerSpeechStyle.exclaims;
+	return TriggerSpeechStyle.none;
+}
+
 char[4] triggerSampleSpecTag(TrigSampleSpec sampleSpec){
 	if(auto withSample=cast(TrigWithSample)sampleSpec) return withSample.sample;
 	return (char[4]).init;
@@ -1255,7 +1263,7 @@ int automaticSpeechDuration(B)(char[4] text,char[4] sample,ObjectState!B state){
 	return 6*cast(int)(genericSpeechText(text,state.map.mapFolder).length+10);
 }
 
-void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bool needsText,TriggerSpeechKind kind,int emotion,ref TriggerRun run,ref TriggerState!B triggerState,ObjectState!B state){
+void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bool needsText,TriggerSpeechKind kind,TriggerSpeechStyle style,int emotion,ref TriggerRun run,ref TriggerState!B triggerState,ObjectState!B state){
 	auto target=resolveNtt(creature,run.side,state);
 	if(target==0||state.isValidBuilding(target)) return;
 	if(needsText&&!triggerTextAvailable(text,state.map.mapFolder)) return;
@@ -1267,6 +1275,7 @@ void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bo
 	speech.text=text;
 	speech.sample=sample;
 	speech.kind=kind;
+	speech.style=style;
 	speech.creature=state.movingObjectById!((ref obj)=>obj.sacObject.tag,()=>(char[4]).init)(target);
 	speech.emotion=emotion;
 	speech.duration=automaticSpeechDuration(text,sample,state);
@@ -1514,6 +1523,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		speech.side=run.side;
 		speech.text=speechAction.text;
 		speech.sample=triggerSampleSpecTag(speechAction.sampleSpec);
+		speech.style=triggerSpeechStyle(speechAction.speaks);
 		speech.emotion=triggerSpeechEmotion(speechAction.speaks);
 		speech.duration=genericSpeechDuration(speechAction,run,triggerState,state);
 		speech.pauseForInput=cast(TrigPauseForInput)speechAction.timing!is null;
@@ -1535,6 +1545,10 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 			speech.kind=TriggerSpeechKind.named;
 			speech.runId=run.id;
 			speech.actor=1; // renderer resolves the current side's wizard name
+			if(auto wizard=state.getWizardForSide(run.side)){
+				speech.target=wizard.id;
+				state.movingObjectById!((ref target){ target.clearPassiveNotify(); },(){})(speech.target);
+			}
 		}else if(auto actor=cast(TrigActorGod)speechAction.actor){
 			speech.kind=TriggerSpeechKind.god;
 			speech.actor=cast(int)actor.god;
@@ -1548,20 +1562,20 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 	}
 	if(auto speech=cast(TrigSpeechCreatureSpeaksSampleAction)action){
 		char[4] noText=0;
-		startCreatureSpeech(speech.creature,noText,speech.sample,false,TriggerSpeechKind.sampleOnly,triggerSpeechEmotion(speech.speaks),run,triggerState,state);
+		startCreatureSpeech(speech.creature,noText,speech.sample,false,TriggerSpeechKind.sampleOnly,triggerSpeechStyle(speech.speaks),triggerSpeechEmotion(speech.speaks),run,triggerState,state);
 		return false;
 	}
 	// Retail creature speech stops same-tick action chaining, including when it freezes the run (0x479f3e-0x479f52).
 	if(auto speech=cast(TrigSpeechCreatureSaysTextWithSampleAction)action){
-		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,0,run,triggerState,state);
+		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,TriggerSpeechStyle.says,0,run,triggerState,state);
 		return false;
 	}
 	if(auto speech=cast(TrigSpeechCreatureAsksTextWithSampleAction)action){
-		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,0,run,triggerState,state);
+		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,TriggerSpeechStyle.asks,0,run,triggerState,state);
 		return false;
 	}
 	if(auto speech=cast(TrigSpeechCreatureExclaimsTextWithSampleAction)action){
-		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,0,run,triggerState,state);
+		startCreatureSpeech(speech.creature,speech.text,speech.sample,true,TriggerSpeechKind.creature,TriggerSpeechStyle.exclaims,0,run,triggerState,state);
 		return false;
 	}
 	if(auto speechAction=cast(TrigSpeechGodSaysTextWithSampleAction)action){

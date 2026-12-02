@@ -3798,6 +3798,18 @@ struct Renderer(B){
 	bool selectionUpdated=false;
 	CreatureGroup renderedSelection;
 	CreatureGroup rectangleSelection;
+	int statMeshIndex=0;
+	void flushStatInstances(B.RenderContext rc){
+		if(statInstances.length){
+			B.drawShadelessInstances(sacHud.statusArrows,sacHud.statusArrowMeshes[statMeshIndex],statInstances.data,rc);
+			statInstances.length=0;
+		}
+		statMeshIndex=0;
+	}
+	void setStatMesh(int meshIndex,B.RenderContext rc){
+		if(statMeshIndex!=meshIndex) flushStatInstances(rc);
+		statMeshIndex=meshIndex;
+	}
 	void renderCreatureStats(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		bool updateRectangleSelect=false;
 		if(info.renderSide!=-1){
@@ -3809,22 +3821,25 @@ struct Renderer(B){
 			}else if(!selectionUpdated) renderedSelection=state.getSelection(info.renderSide);
 		}else renderedSelection=CreatureGroup.init;
 		rc.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
-		// status arrows, health and mana bars: all drawn at the end with one instanced draw, in the order of the
-		// former single draws (they do not write depth, so the order matters where they overlap)
+		// status arrows, speech bubbles, health and mana bars are instanced. Flush when the sarr frame changes:
+		// they do not write depth, so batches must retain the order of the former single draws where they overlap.
 		statInstances.length=0;
-		scope(success) B.drawShadelessInstances(sacHud.statusArrows,sacHud.statusArrowMesh,statInstances.data,rc);
-		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		statMeshIndex=0;
+		scope(success) flushStatInstances(rc);
+		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,TriggerSpeech* speech,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 			if(obj.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.dissolving,CreatureMode.firewalk)) return;
 			if(info.renderSide!=obj.side&&(!obj.creatureState.mode.isVisibleToAI||obj.creatureStats.effects.stealth)) return;
 			if(state.fogOfWar3d&&info.renderSide!=obj.side&&!state.positionVisibleToSide(info.renderSide,obj.position)) return;
+			auto speechStyle=speech is null?TriggerSpeechStyle.none:speech.style;
 			auto isBlinking=obj.notificationState.isBlinkingForSide(obj.side,info.renderSide,state);
+			auto color=speechStyle!=TriggerSpeechStyle.none?Color4f(1.0f,1.0f,1.0f,1.0f):isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side);
 			// TODO: how is this actually supposed to work?
 			import animations;
 			auto hitbox0=obj.sacObject.hitbox(obj.rotation,obj.scale,AnimationState.stance1,0);
 			auto hitbox=obj.sacObject.hitbox(obj.rotation,obj.scale,obj.animationState,obj.frame/updateAnimFactor);
 			auto scaling=1.0f;
 			auto position=obj.position+Vector3f(0.5f*(hitbox[0].x+hitbox[1].x),0.5f*(hitbox[0].y+hitbox[1].y),0.5f*(hitbox[0].z+hitbox[1].z)+0.75f*(hitbox0[1].z-hitbox0[0].z)+0.5f*scaling);
-			// a sprite: rectangle of the given size around the offset (statusArrowMesh is 1x1)
+			// a sprite: rectangle of the given size around the offset (statusArrowMeshes are 1x1)
 			void add(Vector3f offset,Vector3f size,Color4f color,float energy,bool untextured){
 				auto model=translationMatrix(position)*rc.invViewRotationMatrix*scaleMatrix(Vector3f(scaling,scaling,scaling))*translationMatrix(offset)*scaleMatrix(size);
 				auto instance=B.MeshInstance(model);
@@ -3833,8 +3848,9 @@ struct Renderer(B){
 				instance.flags=cast(float)(cast(int)instance.flags|B.MeshInstanceFlags.energy|(untextured?B.MeshInstanceFlags.untextured:0));
 				self.statInstances~=instance;
 			}
-			add(Vector3f(0.0f,0.0f,0.0f),Vector3f(1.25f,1.0f,1.0f),isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side),5.0f,false);
-			if(healthAndMana){
+			self.setStatMesh(cast(int)speechStyle,rc);
+			add(Vector3f(0.0f,0.0f,0.0f),Vector3f(1.25f,1.0f,1.0f),color,5.0f,false);
+			if(healthAndMana&&!speech){
 				enum width=92.0f/64.0f, height=10.0f/64.0f, gap=3.0f/64.0f;
 				if(obj.creatureStats.maxHealth!=0.0f){
 					Vector3f offset=Vector3f(0.0f,0.5f*height+0.5f,0.0f);
@@ -3850,7 +3866,7 @@ struct Renderer(B){
 				}
 			}
 		}
-		static void renderOtherSides(B)(MovingObject!B obj,Renderer!B* self,bool updateRectangleSelect,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
+		static void renderOtherSidesAndSpeech(B)(MovingObject!B obj,Renderer!B* self,bool updateRectangleSelect,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
 			if(updateRectangleSelect){
 				if(info.mouse.loc==Mouse!B.Location.minimap){
 					// TODO: get rid of code duplication somehow
@@ -3875,12 +3891,18 @@ struct Renderer(B){
 					if(self.isInRectangleSelect(screenPosition,*info)&&canSelect(info.renderSide,obj.id,state)) self.rectangleSelection.addSorted(obj.id);
 				}
 			}
-			if(obj.side!=info.renderSide) renderCreatureStat!B(obj,self,false,state,*info,rc);
+			auto speech=activeTriggerSpeech(state.trig,obj.id);
+			if(obj.side!=info.renderSide||speech) renderCreatureStat!B(obj,self,false,speech,state,*info,rc);
 		}
-		state.eachMoving!(renderOtherSides!B)(&this,updateRectangleSelect,state,&info,rc);
+		state.eachMoving!(renderOtherSidesAndSpeech!B)(&this,updateRectangleSelect,state,&info,rc);
 		if(updateRectangleSelect) renderedSelection.addFront(rectangleSelection.creatureIds[]);
-		foreach(id;renderedSelection.creatureIds)
-			if(id) state.movingObjectById!(renderCreatureStat!B,(){})(id,&this,true,state,info,rc);
+		foreach(id;renderedSelection.creatureIds){
+			if(id) state.movingObjectById!((ref obj,self,state,info,rc){
+				auto speech=activeTriggerSpeech(state.trig,obj.id);
+				auto healthAndMana=!speech;
+				return renderCreatureStat!B(obj,self,healthAndMana,speech,state,info,rc);
+			},(){})(id,&this,state,info,rc);
+		}
 	}
 
 	B.Mesh boxMesh=null;
