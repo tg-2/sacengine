@@ -14,7 +14,7 @@ import lobby;
 import sacobject, sacspell, mrmm, nttData, sacmap, levl, state, form, sacform, controller, network;
 import sxsk : gpuSkinning;
 import renderer,audioBackend;
-import audio: setListenerGain;
+import audio: setListenerGain, audioDevices, currentAudioDevice, reopenAudioDevice;
 import frameprof;
 import loading: loadingStatus, loadingScreenSample;
 import bots.shiny: SideType;
@@ -136,7 +136,8 @@ final class SacScene: Scene{
 			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
 			case "cniw","rniw","esol","nsol": return id=="vsbo"?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
-			case "jbom","tsih": return FormSound.click; // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
+			case "jbom","tsih": return FormSound.click;
+			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
 			default: break;
 		}
 		switch(id){
@@ -277,7 +278,7 @@ final class SacScene: Scene{
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
 		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen); // (also while waiting for the game start)
-		info.menuTunnelVisible=(mainMenuOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby)
+		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
 		info.topFormModal=mainMenuOpen;
 		info.screenFade=screenFade;
 		info.loadingProgress=loadingStatus.progress;
@@ -1290,7 +1291,7 @@ final class SacScene: Scene{
 		}
 	}
 	void gameSettingsMapsControl(Duration dt){
-		if(!mapListFormOpen||forms[$-1].activeElement.id!="spam") return;
+		if(!mapListFormOpen||!Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)) return;
 		Vector2f position,size;
 		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) return;
 		auto numRows=Renderer!DagonBackend.lobbyConfigurationRows(size);
@@ -1320,7 +1321,7 @@ final class SacScene: Scene{
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
 		if(!mapListFormOpen) return;
 		foreach(ref element;forms[$-1].elements.data){
-			if(element.id!="spam") continue;
+			if(!Renderer!DagonBackend.isListElement(element.id)) continue;
 			auto scrollMax=info.gameSettingsMapScrollMax;
 			element.knobSteps=max(1,scrollMax);
 			element.knobPosition=scrollMax?float(info.gameSettingsMapScroll)/scrollMax:0.0f;
@@ -1655,7 +1656,6 @@ final class SacScene: Scene{
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
-				case "stpo": element.enabled=false; break; // options: TODO
 				case "srev": // version: the original shows "v0678.05.21", here the commit (about as wide)
 					setElementText(element,options.commit[0..min($,11)]);
 					break;
@@ -1758,6 +1758,7 @@ final class SacScene: Scene{
 				openMainMenuDialog("ipct",true);
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
+			case "stpo": openOptionsScreen(); break; // options
 			case "necs": openScenarioForm(); break; // scenario screen
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
 				if(!mainMenuActions.startTutorial) break;
@@ -1926,30 +1927,34 @@ final class SacScene: Scene{
 		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","rrus");
 	}
 
-	// options in the game (form igop, Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40 and 0x40eb10): changes apply at once,
-	// OK goes back to the game menu and saves the settings with --persist-settings (see persistSettings); settings that sacengine
-	// does not have are disabled: mouse wheel zoom, inverted mouse, swapped mouse buttons, mouse speed, the keyboard and graphics
-	// options
+	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (form igop) and in the main
+	// menu (form opts, handler 0x40d080): changes apply at once; settings that sacengine does not have are disabled (mouse wheel zoom,
+	// inverted mouse, swapped mouse buttons, mouse speed, key repeat, friendly fire, tips, demo mode, speakers, the keyboard, graphics
+	// and compatibility options); with --persist-settings the changed settings are saved to the settings file (see persistSettings)
+	// by OK in the game and when leaving Options in the main menu
 	static struct OptionSlider{
 		char[4] id; // (of the slider subform)
 		int low,high; // (as in the original)
+		int defaultValue; // (shown if the setting is not supported)
 		int divisor; // (shown as value/divisor with two decimals, 0: as an integer)
 	}
 	static immutable OptionSlider[] optionSliders=[
-		{"vpms",0,100,0}, // sound effects volume (percent)
-		{"vrts",0,100,0}, // music volume (percent)
-		{"clbd",10,60,0}, // double click time (ticks)
-		{"unmx",0,60,0}, // cross menu time (ticks)
-		{"dpsm",16,128,32}, // mouse speed (TODO)
+		{"vpms",0,100,100,0}, // sound effects volume (percent)
+		{"vrts",0,100,100,0}, // music volume (percent)
+		{"clbd",10,60,20,0}, // double click time (ticks)
+		{"unmx",0,60,15,0}, // cross menu time (ticks)
+		{"dpsm",16,128,32,32}, // mouse speed (TODO)
+		{"tsrk",0,100,50,0}, // key repeat start (TODO)
+		{"ldrk",5,20,10,0}, // key repeat delay (TODO)
 	];
-	int optionSliderValue(char[4] id){
+	int optionSliderValue(ref const(OptionSlider) slider){
 		import std.math: round;
-		switch(id){
+		switch(slider.id){
 			case "vpms": return cast(int)round(100.0f*options.soundVolume);
 			case "vrts": return cast(int)round(100.0f*options.musicVolume);
 			case "clbd": return options.doubleClickSpeed;
 			case "unmx": return options.xmenuTime;
-			default: return 32; // (mouse speed: 1.00)
+			default: return slider.defaultValue;
 		}
 	}
 	void setOptionSliderValue(char[4] id,int value){
@@ -1960,33 +1965,44 @@ final class SacScene: Scene{
 			case "unmx": options.xmenuTime=value; break;
 			default: return;
 		}
+		updateAudioVolume();
+	}
+	void updateAudioVolume(){
 		if(audio) audio.setVolume(options.volume,options.enableMusic?options.musicVolume:0.0f,options.soundVolume);
 	}
-	static bool optionSupported(char[4] id){ return !id.among("mzwm","xrdw","yrdw","paws","dpsm","poki","pogi"); }
-	// calls dg(element index, slider) for the elements of the options form (children of slider subforms with their slider, otherwise null)
+	static bool optionSupported(char[4] id){
+		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
+		                 "poki","pogi","tpog","tpok","tpmc"); // (keyboard, graphics, compatibility: TODO)
+	}
+	// the SacForm of a subform element of an options form
+	SacForm!DagonBackend subformSacForm(int formIndex,int elementIndex){
+		auto element=&forms[formIndex].elements[elementIndex];
+		if(element.parent==-1) return forms[formIndex].sacForm;
+		return subformSacForm(formIndex,element.parent).sacElements[element.sacFormIndex].subForms[0].form;
+	}
+	// id of a subform element in the form that contains it (e.g. "TPOS" or "vpms", the element itself has the tag of the subform;
+	// the parent of a subform element is the form that contains it)
+	char[4] subformElementId(int formIndex,int elementIndex){
+		auto element=&forms[formIndex].elements[elementIndex];
+		if(element.parent==-1) return element.id;
+		return subformSacForm(formIndex,element.parent).sacElements[element.sacFormIndex].id;
+	}
+	// calls dg(element index, slider) for the elements of an options form except subforms (children of slider subforms with their slider,
+	// otherwise null)
 	void forEachOptionsElement(int formIndex,scope void delegate(int,const(OptionSlider)*) dg){
-		auto elements=forms[formIndex].elements.data;
-		const(OptionSlider)* slider=null;
-		size_t sliderEnd=0;
-		foreach(i,ref element;elements){
-			if(i>=sliderEnd) slider=null;
-			if(i>0&&element.type==.form.ElementType.form){ // (its id is that of the subform, slid, the slider is the element of the form)
-				slider=null;
-				auto sacElements=forms[formIndex].sacForm.sacElements;
-				if(0<=element.sacFormIndex&&element.sacFormIndex<sacElements.length)
-					foreach(ref candidate;optionSliders) if(candidate.id==sacElements[element.sacFormIndex].id) slider=&candidate;
-				sliderEnd=i+1+element.numChildren;
-				continue;
+		foreach(i,ref element;forms[formIndex].elements.data){
+			if(element.type==.form.ElementType.form) continue;
+			const(OptionSlider)* slider=null;
+			auto container=forms[formIndex].containingForm(cast(int)i);
+			if(container>0){
+				auto parentId=subformElementId(formIndex,container);
+				foreach(ref candidate;optionSliders) if(candidate.id==parentId) slider=&candidate;
 			}
 			dg(cast(int)i,slider);
 		}
 	}
-	void openGameOptions(){
-		rememberMenuFocus();
-		forms.length=0;
-		forms~=sacFormInstance!DagonBackend("pogi");
-		formsReplaced();
-		auto formIndex=cast(int)forms.length-1;
+	// state of the elements from the settings (opening the form, Defaults)
+	void setOptionsElements(int formIndex){
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
 			auto element=&forms[formIndex].elements[i];
 			if(slider){
@@ -1994,7 +2010,7 @@ final class SacScene: Scene{
 				if(element.id=="eman") setElementText(*element,formTextFromTag(slider.id));
 				if(element.type==.form.ElementType.slider){
 					element.knobSteps=slider.high-slider.low;
-					(*element).setKnobPosition(float(optionSliderValue(slider.id)-slider.low)/(slider.high-slider.low));
+					(*element).setKnobPosition(float(optionSliderValue(*slider)-slider.low)/(slider.high-slider.low));
 				}
 				return;
 			}
@@ -2005,31 +2021,27 @@ final class SacScene: Scene{
 				case "xcsw": element.checked=options.windowScrollX; break;
 				case "ycsw": element.checked=options.windowScrollY; break;
 				case "mzwm": element.checked=true; break; // (always)
+				case "opit": element.checked=true; break; // (default)
+				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
+				case "ykdc": element.visible=false; break; // (CD key)
 				default: break;
 			}
 		});
-		updateGameOptionsForm(formIndex);
+		updateOptionsNumbers(formIndex);
 	}
-	void updateGameOptionsForm(int formIndex){ // (numbers of the sliders)
+	void updateOptionsNumbers(int formIndex){ // (numbers of the sliders)
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
 			auto element=&forms[formIndex].elements[i];
 			if(!slider||element.id!="bmun") return;
-			auto value=optionSliderValue(slider.id);
+			auto value=optionSliderValue(*slider);
 			import std.format: sformat;
 			char[16] buffer;
 			setElementText(*element,slider.divisor?sformat(buffer[],"%1.2f",float(value)/slider.divisor):sformat(buffer[],"%d",value));
 		});
 	}
-	void gameOptionsChanged(int formIndex,int elementIndex){
-		auto id=forms[formIndex].elements[elementIndex].id;
-		if(id=="kopo"){ // OK: back to the game menu
-			saveUserSettings();
-			forms.length=0;
-			formsReplaced();
-			disableMenu();
-			openGameMenu(true);
-			return;
-		}
+	// a setting changed (slider moved, checkbox clicked), returns whether the element is one of them
+	bool optionsElementChanged(int formIndex,int elementIndex){
+		bool result=false;
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
 			if(i!=elementIndex) return;
 			auto element=&forms[formIndex].elements[i];
@@ -2037,21 +2049,187 @@ final class SacScene: Scene{
 				if(element.type!=.form.ElementType.slider) return;
 				import std.math: round;
 				setOptionSliderValue(slider.id,slider.low+cast(int)round(element.knobPosition*(slider.high-slider.low)));
+				result=true;
 				return;
 			}
+			result=true;
 			switch(element.id){
-				case "sumd":
-					options.enableMusic=!element.checked;
-					if(audio) audio.setVolume(options.volume,options.enableMusic?options.musicVolume:0.0f,options.soundVolume);
-					break;
+				case "sumd": options.enableMusic=!element.checked; updateAudioVolume(); break;
 				case "vdan": options.advisorHelpSpeech=!element.checked; break;
 				case "xcsw": options.windowScrollX=element.checked; break;
 				case "ycsw": options.windowScrollY=element.checked; break;
-				default: break;
+				default: result=false; break;
 			}
 		});
-		updateGameOptionsForm(formIndex);
+		updateOptionsNumbers(formIndex);
+		return result;
 	}
+
+	void openGameOptions(){
+		rememberMenuFocus();
+		forms.length=0;
+		forms~=sacFormInstance!DagonBackend("pogi");
+		formsReplaced();
+		setOptionsElements(cast(int)forms.length-1);
+	}
+	void gameOptionsChanged(int formIndex,int elementIndex){
+		if(forms[formIndex].elements[elementIndex].id=="kopo"){ // OK: back to the game menu
+			saveUserSettings();
+			forms.length=0;
+			formsReplaced();
+			disableMenu();
+			openGameMenu(true);
+			return;
+		}
+		optionsElementChanged(formIndex,elementIndex);
+	}
+
+	// Options in the main menu (form opts): the buttons on the left show their subform (GOPT, SOPT, KOPT, COPT, CMPT) on the right,
+	// Defaults asks (form dflt) and sets the defaults, Main Menu goes back to the title screen; sound: Change Provider chooses the
+	// OpenAL device (form prvf, error: form prve)
+	char[4] optionsSubform="TPOS"; // (the original starts with GOPT, graphics, TODO)
+	bool optionsFormOpen(){ return mainMenuOpen&&forms.length&&forms[0].sacForm.tag=="stpo"; }
+	void openOptionsScreen(){
+		rememberMenuFocus();
+		forms.length=0;
+		forms~=sacFormInstance!DagonBackend("stpo");
+		formsReplaced();
+		setOptionsElements(0);
+		showOptionsSubform(optionsSubform);
+		foreach(i,ref element;forms[0].elements.data) // (focus: the button of the subform that is shown)
+			if(element.type==.form.ElementType.button&&element.parent==-1&&element.id==subformButton(optionsSubform)) forms[0].activeIndex=cast(int)i;
+	}
+	static char[4] subformButton(char[4] subform){ // ("TPOS": "tpos")
+		import std.ascii: toLower;
+		char[4] result;
+		foreach(i,c;subform) result[i]=toLower(c);
+		return result;
+	}
+	void showOptionsSubform(char[4] subform){
+		optionsSubform=subform;
+		foreach(i,ref element;forms[0].elements.data)
+			if(element.type==.form.ElementType.form&&element.parent==0)
+				element.visible=subformElementId(0,cast(int)i)==subform;
+		updateOptionsAudioDevice();
+	}
+	void updateOptionsAudioDevice(){
+		info.optionsAudioDeviceShown=optionsSubform=="TPOS";
+		info.optionsAudioDevice=currentAudioDevice();
+	}
+	void closeOptionsScreen(){
+		saveUserSettings();
+		openMainMenu(mainMenuActions,true);
+	}
+	void optionsScreenChanged(char[4] form,int formIndex,int elementIndex){
+		auto id=forms[formIndex].elements[elementIndex].id;
+		switch(form){
+			case "stpo":
+				if(forms[formIndex].elements[elementIndex].type==.form.ElementType.button&&forms[formIndex].elements[elementIndex].parent==-1){ // (on the left)
+					switch(id){
+						case "tpog","tpos","tpok","tpoc","tpmc": // (gopt, sopt, kopt, copt, cmpt)
+							import std.ascii: toUpper;
+							char[4] subform;
+							foreach(i,c;id) subform[i]=toUpper(c);
+							showOptionsSubform(subform);
+							break;
+						case "tlfd": // defaults? (form dflt)
+							rememberMenuFocus();
+							forms~=sacFormInstance!DagonBackend("tlfd");
+							formsReplaced();
+							break;
+						case "unem": closeOptionsScreen(); break; // main menu
+						default: break;
+					}
+					break;
+				}
+				if(id=="vrpc"){ openAudioDeviceForm(); break; } // change provider
+				optionsElementChanged(formIndex,elementIndex);
+				break;
+			case "tlfd": // defaults?
+				forms.length=1;
+				formsReplaced();
+				if(id=="kofd") setDefaultOptions();
+				break;
+			case "fvrp": // choose the OpenAL device
+				if(Renderer!DagonBackend.isListElement(id)){ // (scrollbar)
+					import std.math: round;
+					info.gameSettingsMapScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.gameSettingsMapScrollMax);
+					break;
+				}
+				if(id=="__ko") chooseAudioDevice();
+				else if(id=="lcnc") closeAudioDeviceForm();
+				break;
+			case "evrp": // the device could not be used
+				forms.length=1;
+				formsReplaced();
+				break;
+			default: break;
+		}
+	}
+	// Defaults: the settings of the Options screens get their default values, and their lines are removed from the settings file
+	void setDefaultOptions(){
+		Options defaults;
+		auto deviceChanged=options.audioDevice!=defaults.audioDevice;
+		copyUserSettings(options,defaults);
+		updateAudioVolume();
+		if(deviceChanged) reopenAudioDevice(null);
+		if(options.persistSettings){
+			try{
+				removeSettings(options.settingsFile,userSettingKeys());
+				copyUserSettings(savedOptions,defaults);
+			}catch(Exception e){
+				import std.stdio: stderr;
+				stderr.writeln("error: could not remove the settings from '",options.settingsFile,"': ",e.msg);
+			}
+		}
+		setOptionsElements(0);
+		updateOptionsAudioDevice();
+	}
+	bool audioDeviceFormOpen(){ return optionsFormOpen&&forms[$-1].sacForm.tag=="fvrp"; }
+	string[] audioDeviceNames;
+	void openAudioDeviceForm(){
+		audioDeviceNames=audioDevices();
+		if(!audioDeviceNames.length) return;
+		rememberMenuFocus();
+		gameSettingsMapPaths=audioDeviceNames; // (shown as the map list)
+		info.gameSettingsMaps.length=0;
+		foreach(i,name;audioDeviceNames){
+			if(i) info.gameSettingsMaps~='\n';
+			foreach(char c;name) info.gameSettingsMaps~=c;
+		}
+		auto current=currentAudioDevice();
+		info.gameSettingsMapSelection=0;
+		foreach(i,name;audioDeviceNames) if(name==current) info.gameSettingsMapSelection=cast(int)i;
+		info.gameSettingsMapScroll=info.gameSettingsMapSelection; // (limited by the renderer)
+		info.gameSettingsMapFilename=audioDeviceNames[info.gameSettingsMapSelection];
+		auto form=sacFormInstance!DagonBackend("fvrp");
+		foreach(i,ref element;form.elements.data) if(Renderer!DagonBackend.isListElement(element.id)) form.activeIndex=cast(int)i;
+		forms~=.move(form);
+		formsReplaced();
+	}
+	void closeAudioDeviceForm(){
+		closeGameSettingsMaps();
+		gameSettingsMapPaths=null;
+		info.gameSettingsMaps.length=0;
+		info.gameSettingsMapSelection=-1;
+		info.gameSettingsMapFilename=null;
+		forms.length=1;
+		formsReplaced();
+	}
+	void chooseAudioDevice(){
+		auto index=info.gameSettingsMapSelection;
+		auto name=0<=index&&index<audioDeviceNames.length?audioDeviceNames[index]:null;
+		closeAudioDeviceForm();
+		if(!name.length||name==currentAudioDevice()) return;
+		if(!reopenAudioDevice(name)){ // (as the original: an error message, the device stays as it was)
+			forms~=sacFormInstance!DagonBackend("evrp");
+			formsReplaced();
+			return;
+		}
+		options.audioDevice=name;
+		updateOptionsAudioDevice();
+	}
+
 	// --persist-settings: the settings of the Options screens that changed are written to the settings file (see persistSettings)
 	Options savedOptions; // (the settings when they were read or saved last)
 	void saveUserSettings(){
@@ -2201,7 +2379,7 @@ final class SacScene: Scene{
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
 	// (the list uses the map list of the game settings form, which is not open at the same time)
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
-	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen; }
+	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen; }
 	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
 	int scenarioLastClickedMap=-1;
 	MonoTime scenarioLastClickTime;
@@ -2398,6 +2576,9 @@ final class SacScene: Scene{
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
+			case "stpo","tlfd","fvrp","evrp": // Options in the main menu, defaults?, choose the OpenAL device, it could not be used
+				if(elementIndex<forms[formIndex].elements.length) optionsScreenChanged(forms[formIndex].sacForm.tag,formIndex,elementIndex);
+				break;
 			case "tuqh","toob": // host has quit, booted by the host
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
@@ -2433,6 +2614,15 @@ final class SacScene: Scene{
 		updateSliderDrag();
 		gameSettingsMapsControl(dt);
 		if(updateScenarioForm()) return; // (scenario started, the menu is closed)
+		if(audioDeviceFormOpen){
+			updateGameSettingsMapScrollbar();
+			if(keyDown[KEY_RETURN]&&Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)){ // (as OK)
+				keyDown[KEY_RETURN]=0;
+				playFormSound(FormSound.click);
+				chooseAudioDevice();
+				return;
+			}
+		}
 		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
@@ -2452,13 +2642,13 @@ final class SacScene: Scene{
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
 				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
 					pressSlider(formIndex,elementIndex);
-				if(mapListFormOpen&&formIndex+1==forms.length&&element.id=="spam"&&mouseButtonDown[MB_LEFT])
+				if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
 				if(formIndex>=forms.length) return;
 			}
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
-			if(mapListFormOpen&&formIndex+1==forms.length&&element.id=="spam")
+			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
 				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(mbUp!=0&&!scrollbarPressed){
 				if(elementIndex==form.activeIndex){

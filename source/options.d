@@ -59,6 +59,7 @@ struct Options{
 	float volume=1.0f;
 	float musicVolume=1.0f;
 	bool enableMusic=true; // (--no-music: no music, as Disable Music in the original's options)
+	string audioDevice=""; // OpenAL output device (--audio-device=name; empty: the default one)
 	bool lobbyMusic=true; // music of the original's menus in the lobby (--no-lobby-music)
 	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
@@ -244,7 +245,7 @@ string optionName(string memberName){
 }
 
 // settings that the Options screens change (saved to the settings file with --persist-settings)
-enum userSettings=["soundVolume","musicVolume","enableMusic","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime"];
+enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
@@ -264,6 +265,13 @@ string[] changedUserSettingLines(ref const Options options,ref const Options pre
 }
 void copyUserSettings(ref Options target,ref const Options source){
 	static foreach(member;userSettings) __traits(getMember,target,member)=__traits(getMember,source,member);
+}
+
+// option names of the user settings (as settingKey)
+string[] userSettingKeys(){
+	string[] result;
+	static foreach(member;userSettings) result~=optionName(member);
+	return result;
 }
 
 // name of the option that a setting sets, if any ("--music-volume=0.5": music-volume, "--no-music" and "--music": music)
@@ -335,4 +343,32 @@ void persistSettings(string filename,const(string)[] settings){
 		write(temporary,files[file].join);
 		rename(temporary,file);
 	}
+}
+
+// removes the lines that set the options with the given names (keys as settingKey) from a settings file and the files it reads
+// with --import (Options, Default: the defaults apply again unless the command line sets them); other lines stay as they are
+void removeSettings(string filename,const(string)[] keys){
+	import std.algorithm: canFind, startsWith;
+	import std.array: join;
+	import std.file: exists, readText, write, rename;
+	import std.string: indexOf, strip, splitLines, KeepTerminator;
+	bool[string] done;
+	void process(string file,int depth){
+		if(file in done||depth>16||!exists(file)) return;
+		done[file]=true;
+		auto lines=readText(file).splitLines(KeepTerminator.yes);
+		string[] kept;
+		foreach(line;lines){
+			auto comment=line.indexOf('#');
+			auto setting=(comment==-1?line:line[0..comment]).strip;
+			if(setting.startsWith("--import=")) process(setting["--import=".length..$],depth+1);
+			else if(auto key=settingKey(setting)) if(keys.canFind(key)) continue;
+			kept~=line;
+		}
+		if(kept.length==lines.length) return;
+		auto temporary=file~".tmp";
+		write(temporary,kept.join);
+		rename(temporary,file);
+	}
+	process(filename,0);
 }

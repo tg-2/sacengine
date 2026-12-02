@@ -13,11 +13,19 @@ import util,samp;
 
 __gshared ALCdevice* device;
 __gshared ALCcontext* context;
-bool loadAudio(){
+bool loadAudio(string deviceName=null){ // (deviceName: OpenAL output device, null: the default one)
 	import derelict.util.exception: DerelictException;
 	try{
 		DerelictAL.load();
-		device=alcOpenDevice(null);
+		import std.string: toStringz;
+		if(deviceName.length){
+			device=alcOpenDevice(deviceName.toStringz);
+			if(!device){
+				import std.stdio;
+				stderr.writeln("warning: could not open audio device '",deviceName,"', using the default one");
+			}
+		}
+		if(!device) device=alcOpenDevice(null);
 		if(!device) return false;
 		context=alcCreateContext(device,null);
 		auto ok=alcMakeContextCurrent(context);
@@ -45,6 +53,40 @@ void unloadAudio(){
 	alcCloseDevice(device);
 	device=null;
 	context=null;
+}
+// OpenAL output devices (Options, sound: "provider"), empty if OpenAL is not loaded
+string[] audioDevices(){
+	if(!DerelictAL.isLoaded) return [];
+	auto all=alcIsExtensionPresent(null,"ALC_ENUMERATE_ALL_EXT");
+	auto list=alcGetString(null,all?ALC_ALL_DEVICES_SPECIFIER:ALC_DEVICE_SPECIFIER);
+	string[] result;
+	if(!list) return result;
+	import core.stdc.string: strlen;
+	while(*list){ // (names separated by 0, the list ends with two)
+		auto length=strlen(list);
+		result~=list[0..length].idup;
+		list+=length+1;
+	}
+	return result;
+}
+// name of the device in use, null if there is none
+string currentAudioDevice(){
+	if(!device) return null;
+	auto all=alcIsExtensionPresent(device,"ALC_ENUMERATE_ALL_EXT");
+	auto name=alcGetString(device,all?ALC_ALL_DEVICES_SPECIFIER:ALC_DEVICE_SPECIFIER);
+	if(!name) return null;
+	import core.stdc.string: strlen;
+	return name[0..strlen(name)].idup;
+}
+// changes the output device while sounds, buffers and the context are kept (OpenAL Soft: ALC_SOFT_reopen_device),
+// returns false if that is not possible (the device stays as it was)
+bool reopenAudioDevice(string deviceName){ // (null: the default device)
+	if(!device||!alcIsExtensionPresent(device,"ALC_SOFT_reopen_device")) return false;
+	alias ReopenDevice=extern(C) ALCboolean function(ALCdevice*,const(ALCchar)*,const(ALCint)*) nothrow @nogc;
+	auto reopen=cast(ReopenDevice)alcGetProcAddress(device,"alcReopenDeviceSOFT");
+	if(!reopen) return false;
+	import std.string: toStringz;
+	return !!reopen(device,deviceName.length?deviceName.toStringz:null,null);
 }
 // gain of everything that is heard (end of the game: the volume fades out together with the screen, Sacrifice.exe 0x407d00)
 void setListenerGain(float gain){
