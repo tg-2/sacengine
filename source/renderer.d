@@ -3809,7 +3809,6 @@ struct Renderer(B){
 		// status arrows, health and mana bars: all drawn at the end with one instanced draw, in the order of the
 		// former single draws (they do not write depth, so the order matters where they overlap)
 		statInstances.length=0;
-		statEnergy=8.0f; // (energy of ShadelessBackend.bind(null,rc))
 		scope(success) B.drawShadelessInstances(sacHud.statusArrows,sacHud.statusArrowMesh,statInstances.data,rc);
 		static void renderCreatureStat(B)(ref MovingObject!B obj,Renderer!B* self,bool healthAndMana,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 			if(obj.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.dissolving,CreatureMode.firewalk)) return;
@@ -3831,8 +3830,7 @@ struct Renderer(B){
 				instance.flags=cast(float)(cast(int)instance.flags|B.MeshInstanceFlags.energy|(untextured?B.MeshInstanceFlags.untextured:0));
 				self.statInstances~=instance;
 			}
-			// the arrow has the energy of the previous draw, as before (8 after a health bar, 5 after a mana bar)
-			add(Vector3f(0.0f,0.0f,0.0f),Vector3f(1.25f,1.0f,1.0f),isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side),self.statEnergy,false);
+			add(Vector3f(0.0f,0.0f,0.0f),Vector3f(1.25f,1.0f,1.0f),isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side),5.0f,false);
 			if(healthAndMana){
 				enum width=92.0f/64.0f, height=10.0f/64.0f, gap=3.0f/64.0f;
 				if(obj.creatureStats.maxHealth!=0.0f){
@@ -3840,14 +3838,12 @@ struct Renderer(B){
 					add(offset,Vector3f(width,height,1.0f),Color4f(0.5f,0.0f,0.0f),4.0f,true);
 					auto barWidth=width*obj.creatureStats.health/obj.creatureStats.maxHealth;
 					add(offset+Vector3f(-0.5f*(width-barWidth),0.0f,0.0f),Vector3f(barWidth,height,1.0f),Color4f(1.0f,0.0f,0.0f),8.0f,true);
-					self.statEnergy=8.0f;
 				}
 				if(obj.creatureStats.maxMana!=0.0f){
 					Vector3f offset=Vector3f(0.0f,1.5f*height+gap+0.5f,0.0f);
 					add(offset,Vector3f(width,height,1.0f),Color4f(0.0f,0.25f,0.5f),2.5f,true);
 					auto barWidth=width*obj.creatureStats.mana/obj.creatureStats.maxMana;
 					add(offset+Vector3f(-0.5f*(width-barWidth),0.0f,0.0f),Vector3f(barWidth,height,1.0f),Color4f(0.0f,0.5f,1.0f),5.0f,true);
-					self.statEnergy=5.0f;
 				}
 			}
 		}
@@ -4158,7 +4154,6 @@ struct Renderer(B){
 	B.Texture whiteTexture;
 	Array!(B.MeshInstance) soulInstances; // (scratch space, renderSouls)
 	Array!(B.MeshInstance) statInstances; // (scratch space, renderCreatureStats)
-	float statEnergy;
 	Array!(B.QuadInstance) minimapInstances; // (scratch space, renderMinimap)
 	B.Texture triggerContinueIcon;
 	B.CreatureFrame border;
