@@ -756,7 +756,7 @@ final class SacScene: Scene{
 		}
 		if(auto tip=currentTriggerTip()){
 			if(keyDown[KEY_ESCAPE]){
-				keyDown[KEY_ESCAPE]=0; // eat the key press
+				keyDown[KEY_ESCAPE]=max(0,keyDown[KEY_ESCAPE]-1); // eat the key press
 				triggerDismissedTipSide=renderSide;
 				triggerDismissedTipStartTick=tip.startTick;
 				triggerDismissedTipText=tip.text;
