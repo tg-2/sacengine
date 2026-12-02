@@ -608,17 +608,17 @@ struct Renderer(B){
 		auto texture=typeof(return).loadTexture();
 		auto texture2=typeof(return).loadTexture2();
 		auto texture3=typeof(return).loadTexture3();
-		auto mat=B.makeMaterial(B.shadelessColorMaterialBackend);
+		auto mat=B.makeMaterial(B.tornadoMaterialBackend);
 		mat.blending=B.Blending.Transparent;
 		mat.energy=10.0f;
 		mat.transparency=0.9f;
 		mat.diffuse=texture;
-		auto mat2=B.makeMaterial(B.shadelessColorMaterialBackend);
+		auto mat2=B.makeMaterial(B.tornadoMaterialBackend);
 		mat2.blending=B.Blending.Transparent;
 		mat2.energy=10.0f;
 		mat2.transparency=0.9f;
 		mat2.diffuse=texture2;
-		auto mat3=B.makeMaterial(B.shadelessColorMaterialBackend);
+		auto mat3=B.makeMaterial(B.tornadoMaterialBackend);
 		mat3.depthWrite=false;
 		mat3.blending=B.Blending.Transparent;
 		mat3.energy=8.0f;
@@ -3452,21 +3452,23 @@ struct Renderer(B){
 						auto lod=depth<=10.0f?1.0f:cast(float)min(1.0,0.5^^(cast(double)(depth-10.0f)/10.0));
 						enum numSegments=128,numRings=128;
 						auto camRight=rotate(facingQuaternion(-degtorad(info.camera.turn)),Vector3f(1.0f,0.0f,0.0f));
-						self.tornado.prepare(tornado.axisPoints,tornado.radii,tornado.spinPhase,numSegments,numRings,cast(int)tornado.animPhase,info.camera.position,Vector2f(camRight.x,camRight.y));
-						void renderPart(ref B.Material mat,B.Mesh mesh){
+						self.tornado.ensureMeshes(numSegments,numRings);
+						void renderPart(ref B.Material mat,B.Mesh mesh,int part){
 							mat.bind(rc);
 							B.disableCulling();
 							scope(exit){
 								B.enableCulling();
 								mat.unbind(rc);
 							}
+							// (positions computed in the vertex shader)
+							self.tornado.setParameters(part,tornado.axisPoints,tornado.radii,tornado.spinPhase,cast(int)tornado.animPhase,info.camera.position,Vector2f(camRight.x,camRight.y));
 							mat.backend.setAlpha(alpha);
 							mat.backend.setTransformation(tornado.top,Quaternionf.identity(),rc);
 							mesh.render(rc);
 						}
-						renderPart(self.tornado.material,self.tornado.mesh);
-						renderPart(self.tornado.material3,self.tornado.mesh3);
-						renderPart(self.tornado.material2,self.tornado.mesh2);
+						renderPart(self.tornado.material,self.tornado.mesh,0);
+						renderPart(self.tornado.material3,self.tornado.mesh3,2);
+						renderPart(self.tornado.material2,self.tornado.mesh2,1);
 					}
 					foreach(ref tornadoCasting;objects.tornadoCastings.data)
 						renderTornado(tornadoCasting.tornado);

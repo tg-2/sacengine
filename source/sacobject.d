@@ -3798,7 +3798,8 @@ struct SacTornado(B){
 	B.Material material, material2, material3;
 	B.Mesh mesh, mesh2, mesh3;
 	int numSegments=0, numRings=0;
-	float[] sinTable, cosTable;
+	// static grids, the vertex shader (dagon TornadoBackend) computes the positions: va_Vertex = (segment, ring, 0)
+	// for the surfaces, (ring, corner, 0) for the edge strip
 	void ensureMeshes(int newNumSegments,int newNumRings){
 		if(newNumSegments==numSegments&&newNumRings==numRings) return;
 		numSegments=newNumSegments;
@@ -3806,8 +3807,6 @@ struct SacTornado(B){
 		mesh=B.makeColorMesh(numRings*numSegments,2*(numRings-1)*(numSegments-1));
 		mesh2=B.makeColorMesh(numRings*numSegments,2*(numRings-1)*(numSegments-1));
 		mesh3=B.makeColorMesh(4*(numRings-2),4*(numRings-3));
-		sinTable.length=numSegments;
-		cosTable.length=numSegments;
 		int idx(int r,int k){ return numSegments*r+k; }
 		int numFaces=0;
 		foreach(r;0..numRings-1){
@@ -3832,6 +3831,8 @@ struct SacTornado(B){
 			auto alpha=t*(3.0f-t)^^2/4.0f;
 			foreach(k;0..numSegments){
 				auto u=cast(float)k/(numSegments-1);
+				mesh.vertices[idx(r,k)]=Vector3f(k,r,0.0f);
+				mesh2.vertices[idx(r,k)]=Vector3f(k,r,0.0f);
 				mesh.texcoords[idx(r,k)]=Vector2f(u,t);
 				mesh2.texcoords[idx(r,k)]=Vector2f(u,1.0f-t);
 				mesh.colors[idx(r,k)]=Color4f(1.0f,1.0f,1.0f,alpha);
@@ -3840,62 +3841,20 @@ struct SacTornado(B){
 		}
 		foreach(i;0..numRings-2){
 			auto color=Color4f(1.0f,1.0f,1.0f,i==0?0.0f:1.0f);
-			mesh3.colors[4*i+0]=color;
-			mesh3.colors[4*i+1]=color;
-			mesh3.colors[4*i+2]=color;
-			mesh3.colors[4*i+3]=color;
-		}
-	}
-	void prepare(Vector3f[7] axisPoints,float[7] radii,float spinPhase,int newNumSegments,int newNumRings,int edgeFrame,Vector3f cameraPosition,Vector2f cameraRight){
-		ensureMeshes(newNumSegments,newNumRings);
-		auto origin=axisPoints[0];
-		auto spin2=spinPhase+2.0f*pi!float;
-		auto step=(spinPhase-spin2)/(numSegments-1);
-		auto theta=spinPhase;
-		foreach(k;0..numSegments){
-			sinTable[k]=sin(theta);
-			cosTable[k]=cos(theta);
-			theta+=step;
-		}
-		foreach(r;0..2*numRings-1){
-			auto i=r<=numRings-1?0:3;
-			auto t=float(r<=numRings-1?r:r-(numRings-1))/(numRings-1);
-			auto u=t,w=1.0f-t;
-			auto center=w*w*w*axisPoints[i]+3.0f*w*w*u*axisPoints[i+1]+3.0f*w*u*u*axisPoints[i+2]+u*u*u*axisPoints[i+3];
-			auto radius=w*w*w*radii[i]+3.0f*w*w*u*radii[i+1]+3.0f*w*u*u*radii[i+2]+u*u*u*radii[i+3];
-			void fill(ref B.Mesh m,int rr){
-				foreach(k;0..numSegments)
-					m.vertices[numSegments*rr+k]=center+radius*Vector3f(sinTable[k],cosTable[k],0.0f)-origin;
+			foreach(corner;0..4){
+				mesh3.vertices[4*i+corner]=Vector3f(i,corner,0.0f);
+				mesh3.texcoords[4*i+corner]=Vector2f(0.0f,0.0f); // (computed in the shader)
+				mesh3.colors[4*i+corner]=color;
 			}
-			if(r<=numRings-1) fill(mesh,r);
-			if(r>=numRings-1) fill(mesh2,r-(numRings-1));
 		}
-		auto u0=(edgeFrame+0.5f/64.0f)/4.0f, u1=(edgeFrame+1.0f-0.5f/64.0f)/4.0f;
-		auto cn=cameraRight.normalized;
-		foreach(i;0..numRings-2){
-			auto t=float(i+2)/(numRings-1);
-			auto u=t, w=1.0f-t;
-			auto center=w*w*w*axisPoints[3]+3.0f*w*w*u*axisPoints[4]+3.0f*w*u*u*axisPoints[5]+u*u*u*axisPoints[6];
-			auto radius=w*w*w*radii[3]+3.0f*w*w*u*radii[4]+3.0f*w*u*u*radii[5]+u*u*u*radii[6];
-			auto v=1.0f-t;
-			mesh3.texcoords[4*i+0]=Vector2f(u0,v);
-			mesh3.texcoords[4*i+1]=Vector2f(u1,v);
-			mesh3.texcoords[4*i+2]=Vector2f(u1,v);
-			mesh3.texcoords[4*i+3]=Vector2f(u0,v);
-			auto nd=Vector2f(center.x-cameraPosition.x,center.y-cameraPosition.y).normalized;
-			auto f=Vector2f(0.5f*(nd.y+cn.x),0.5f*(-nd.x+cn.y));
-			auto rel=center-origin;
-			mesh3.vertices[4*i+0]=rel+0.9f*radius*Vector3f(f.x,f.y,0.0f);
-			mesh3.vertices[4*i+1]=rel+2.0f*radius*Vector3f(f.x,f.y,0.0f);
-			mesh3.vertices[4*i+2]=rel-2.0f*radius*Vector3f(f.x,f.y,0.0f);
-			mesh3.vertices[4*i+3]=rel-0.9f*radius*Vector3f(f.x,f.y,0.0f);
-		}
-		mesh.generateNormals();
-		mesh2.generateNormals();
-		mesh3.generateNormals();
 		B.finalizeMesh(mesh);
 		B.finalizeMesh(mesh2);
 		B.finalizeMesh(mesh3);
+	}
+	// (the material of the part is bound) part: 0 mesh (outer surface), 1 mesh2 (inner surface), 2 mesh3 (edge strip)
+	void setParameters(int part,ref Vector3f[7] axisPoints,ref float[7] radii,float spinPhase,int edgeFrame,Vector3f cameraPosition,Vector2f cameraRight){
+		auto u0=(edgeFrame+0.5f/64.0f)/4.0f, u1=(edgeFrame+1.0f-0.5f/64.0f)/4.0f;
+		B.setTornado(part,axisPoints,radii,spinPhase,numSegments,numRings,cameraPosition,cameraRight.normalized,Vector2f(u0,u1));
 	}
 }
 
