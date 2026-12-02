@@ -670,7 +670,9 @@ int run(string[] args){
 	string firstRecordingFilename;
 	int numGames=1;
 	bool recordingSaved=false; // (main menu: the next game needs a new recording file)
-	void beginLobby(Lobby!B newLobby){
+	Options* activeOptions=&options;
+	void beginLobby(Lobby!B newLobby,ref Options options){
+		activeOptions=&options;
 		lobby=newLobby;
 		if(recordingSaved){ // (as after "Restart": --record numbers the files, --record-folder uses the start time)
 			recordingSaved=false;
@@ -694,13 +696,13 @@ int run(string[] args){
 			lobby.restart(options,next);
 		});
 	}
-	void startLobby(){ // (from the command line or from the main menu)
+	void startLobby(ref Options options){ // (from the command line or from the main menu)
 		// loadGame!B(options);
-		beginLobby(makeLobby!B(options)); // connects (incl. zerotier and --delay-start) and loads from the main loop
+		beginLobby(makeLobby!B(options),options); // connects (incl. zerotier and --delay-start) and loads from the main loop
 	}
 	// main menu, TCP/IP: Join first only connects (form Gjoi, can be aborted), the lobby is set up once connected
 	Lobby!B joiningLobby=null;
-	void abortJoining(){
+	void abortJoining(ref Options options){
 		if(!joiningLobby) return;
 		if(joiningLobby.network){
 			joiningLobby.network.abortJoin();
@@ -709,9 +711,10 @@ int run(string[] args){
 		joiningLobby=null;
 		options.joinIP="";
 	}
-	bool joinFromMainMenu(string address){
+	bool joinFromMainMenu(string address,ref Options options){
 		import dagonBackend: MainMenuJoinStatus;
 		if(joiningLobby||lobby) return false;
+		activeOptions=&options;
 		enum broadcast="255.255.255.255"; // (empty address: as --join, the game is found on the local network)
 		options.joinIP=address.length?address:broadcast;
 		auto joining=joiningLobby=makeLobby!B(options);
@@ -722,23 +725,27 @@ int run(string[] args){
 			try connected=connectLobby(joining,options);
 			catch(Exception e){ // (e.g. an address that cannot be used)
 				stderr.writeln("failed to join: ",e.msg);
-				abortJoining();
+				abortJoining(options);
 				B.setMainMenuJoinStatus(MainMenuJoinStatus.failed,e.msg);
 				return false;
 			}
 			if(!connected) return true;
 			joiningLobby=null;
 			B.setMainMenuJoinStatus(MainMenuJoinStatus.joined);
-			beginLobby(joining);
+			beginLobby(joining,options);
 			return false;
 		});
 		return true;
 	}
 	if(mainMenu){
+		// TODO: sort options out better?
+		Options tutorialOptions=options;
+		Options scenarioOptions=options;
+		Options multiplayerOptions=options;
+		multiplayerOptions.lobby=true;
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
-				options.lobby=false;
 				auto map=tutorialMap(number);
 				if(!map){
 					stderr.writefln!"error: tutorial map (TU0%s).SCP not found in maps/"(number);
@@ -746,57 +753,56 @@ int run(string[] args){
 				}
 				// as from the command line: a scenario map, started right away (with --host=0 as host that accepts observers)
 				// TODO: instead of overwriting options, create the correct gameInit directly.
-				options.map=map;
-				options.gameMode=GameMode.scenario;
+				tutorialOptions.map=map;
+				tutorialOptions.gameMode=GameMode.scenario;
 				import nttData:WizardTag;
-				options.wizard=WizardTag.shakti;
-				if(options.host) options.autoStart=true;
-				startLobby();
+				tutorialOptions.wizard=WizardTag.shakti;
+				tutorialOptions.name="";
+				if(tutorialOptions.host) tutorialOptions.autoStart=true;
+				startLobby(tutorialOptions);
 				return true;
 			},
 			// scenario screen (form g_1p): a map of maps/Scenario, started right away as the tutorials
 			startScenario: (string map){
-				options.lobby=false;
-				options.map=map;
-				options.gameMode=GameMode.scenario;
-				if(options.host) options.autoStart=true;
-				startLobby();
+				scenarioOptions.map=map;
+				scenarioOptions.gameMode=GameMode.scenario;
+				if(scenarioOptions.host) scenarioOptions.autoStart=true;
+				startLobby(scenarioOptions);
 				return true;
 			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
-				options.lobby=true; // (a local game stops in the lobby, computer players can be added)
-				options.numSlots=max(options.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
-				if(lobbyRandomGod) options.randomGod=true;
-				startLobby();
+				multiplayerOptions.lobby=true; // (a local game stops in the lobby, computer players can be added)
+				multiplayerOptions.numSlots=max(multiplayerOptions.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
+				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
+				startLobby(multiplayerOptions);
 				return true;
 			},
 			hostGame: (){
-				options.lobby=true;
-				if(!options.host){
-					options.host=true;
-					options.numSlots=2; // (as --host)
+				if(!multiplayerOptions.host){
+					multiplayerOptions.host=true;
+					multiplayerOptions.numSlots=2; // (as --host)
 				}
-				if(lobbyRandomGod) options.randomGod=true;
-				startLobby();
+				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
+				startLobby(multiplayerOptions);
 				return true;
 			},
 			joinGame: (string address){
-				if(lobbyRandomGod) options.randomGod=true;
-				return joinFromMainMenu(address);
+				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
+				return joinFromMainMenu(address,multiplayerOptions);
 			},
-			cancelJoin: (){ abortJoining(); },
+			cancelJoin: (){ abortJoining(multiplayerOptions); },
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
 			leaveGame: (){
-				abortJoining();
+				abortJoining(multiplayerOptions);
 				if(B.controller&&B.controller.recording){
 					B.controller.recording.finalize(B.state.commands);
-					writeln("saving recording to '",options.recordingFilename,"'");
-					B.controller.recording.save(options.recordingFilename,options.compressRecording);
+					writeln("saving recording to '",activeOptions.recordingFilename,"'");
+					B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
 					recordingSaved=true;
 				}
 				if(lobby&&lobby.network) lobby.network.shutdown();
-				if(lobby) lobby.data.settings.persist(options); // TODO: do not mix settings between singleplayer and multiplayer
+				if(lobby) lobby.data.settings.persist(*activeOptions);
 				lobby=null;
 				B.setRestartGame(null,null);
 				import core.memory: GC;
@@ -805,7 +811,7 @@ int run(string[] args){
 		};
 		B.openMainMenu(actions);
 	}else if(!options.noMap||options.host||options.joinIP!=""){
-		startLobby();
+		startLobby(options);
 	}else B.scene.fpview.active=true;
 
 	if(auto r=applyLateSettings!B(args,options)) return r;
@@ -817,7 +823,7 @@ int run(string[] args){
 		}
 	}+/
 	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
-	scope(exit) abortJoining(); // (quit while joining from the main menu)
+	scope(exit) abortJoining(*activeOptions); // (quit while joining from the main menu)
 	if(options.recordingFolder.length){
 		if(!options.recordingFilename.length){
 			options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
@@ -830,8 +836,8 @@ int run(string[] args){
 	scope(exit) B.releaseMouse();
 	scope(exit) if(B.controller&&B.controller.recording){
 		B.controller.recording.finalize(B.state.commands);
-		writeln("saving recording to '",options.recordingFilename,"'");
-		B.controller.recording.save(options.recordingFilename,options.compressRecording);
+		writeln("saving recording to '",activeOptions.recordingFilename,"'");
+		B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
 	}
 	GC.collect();
 	if(options.lowmem) GC.enable();
