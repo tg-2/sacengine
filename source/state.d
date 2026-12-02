@@ -34788,7 +34788,9 @@ void initMap(B)(ObjectState!B state){
 	// widgets are not part of the game state (SacMap.widgets, drawn by the renderer)
 }
 
+alias GameId=ubyte[16]; // (UUID, see lobby.newGameId)
 struct GameInit(B){
+	GameId gameId; // unique id of the game, chosen by the host (kept when a game is continued from its recording)
 	struct Slot{
 		int wizardIndex=-1;
 		SideType sideType;
