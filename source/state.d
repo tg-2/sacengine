@@ -9993,8 +9993,14 @@ bool damageStun(B)(ref MovingObject!B object, Vector3f attackDirection, ObjectSt
 	return true;
 }
 
+// original: GhostProc (0x4404f0) also sets movement flag 0x10000 (+0x1e0), which makes its creature immune to explosion pushes
+// (0x44d9a0: Air Shield, explosions, Volcano, Erupt, ...), knockback (0x44dd30: shots, Cage Pull, Gate, ...),
+// Divine Retribution (0x42dd20), tornadoes (0x423fc0) and vortex missiles (0x41d750)
+bool isImmovable(B)(ref MovingObject!B object){
+	return object.sacObject.hasGhostAbility;
+}
 bool canCatapult(B)(ref MovingObject!B object){
-	return object.creatureState.mode.canCatapult;
+	return object.creatureState.mode.canCatapult&&!object.isImmovable;
 }
 void catapult(B)(ref MovingObject!B object, int attackerSide, Vector3f velocity, ObjectState!B state,bool force=false){
 	if(!object.canCatapult&&!force) return;
@@ -10019,10 +10025,10 @@ void catapult(B)(ref MovingObject!B object, int attackerSide, Vector3f velocity,
 
 
 bool canPush(B)(ref MovingObject!B object){
-	return object.creatureState.mode.canPush;
+	return object.creatureState.mode.canPush&&!object.isImmovable;
 }
 void push(B)(ref MovingObject!B object, Vector3f velocity, ObjectState!B state){
-	if(object.creatureStats.effects.fixed) return;
+	if(object.creatureStats.effects.fixed||object.isImmovable) return;
 	auto newPosition=object.position+velocity/updateFPS;
 	if(object.creatureState.movement==CreatureMovement.onGround){
 		if(!state.isOnGround(newPosition)) return;
@@ -10328,6 +10334,7 @@ float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,V
 }
 
 float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,DamageMod damageMod,ObjectState!B state)if(is(T==MovingObject!B)||is(T==Building!B)){
+	static if(is(T==MovingObject!B)) if(object.isInvulnerable) return 0.0f;
 	if(attacker&&object.id!=attacker) state.markAsVisible(object.side,attacker);
 	static if(is(T==MovingObject!B)){
 		object.creatureAI.lastAttackerId=0;
@@ -10342,8 +10349,20 @@ float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,D
 	return dealDamage(object,actualDamage,attackingSide,damageMod,dummy,state);
 }
 
+// original: direct damage (0x454950) and accumulated damage (0x454810) both start with vfunc +0x84 (0x46ac70), which refuses
+// the damage when the creature has the "cannot damage" flag (+0x238 & 4, e.g. the ghost passive). Nothing else happens then:
+// no friendly fire check, no grudge or last attacker (0x454a10), no damage interrupts (0x44bee0, so Freeze is not broken)
+// and no hit events. The fall damage (0x45ae9f) and the altar drain go through the same functions.
+bool isInvulnerable(B)(ref MovingObject!B object){
+	return !!(object.creatureStats.flags&Flags.cannotDamage);
+}
 bool canDamage(B)(ref MovingObject!B object,ObjectState!B state){
-	if(object.creatureStats.flags&Flags.cannotDamage) return false;
+	if(object.isInvulnerable) return false;
+	return object.canDamageIgnoringFlags(state);
+}
+// original: setting a creature on fire (0x45cb90) only checks that it is alive (vfunc +0x34), so e.g. Fireform, the
+// phoenix aura, Firewall, Dragonfire and lava also set invulnerable creatures on fire, they just do not damage them
+bool canDamageIgnoringFlags(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureStats.effects.etherealForm) return false;
 	final switch(object.creatureState.mode) with(CreatureMode){
 		case idle,moving,spawning,takeoff,landing,meleeMoving,meleeAttacking,stunned,cower,casting,stationaryCasting,castingMoving,
@@ -10363,6 +10382,7 @@ float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B at
 enum grudgeDuration=2*updateFPS;
 
 float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B attacker,DamageMod damageMod,ObjectState!B state,bool checkIdle=true){
+	if(object.isInvulnerable) return 0.0f;
 	if(object.id!=attacker.id&&object.creatureStats.health==object.creatureStats.maxHealth
 	   &&!(object.side==neutralSide&&object.creatureState.mode.among(CreatureMode.thrashing,CreatureMode.convertReviving)))
 		object.creatureAI.grudgeMask|=1u<<attacker.side;
@@ -10380,6 +10400,7 @@ float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B at
 	return actualDamage;
 }
 float dealDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
+	if(object.isInvulnerable) return 0.0f;
 	auto damageMultiplier=1.0f;
 	// original (0x459890): damage × current resistance of its class (melee: also ×0.4)
 	if(damageMod&DamageMod.melee) damageMultiplier*=0.4f*object.creatureStats.currentMeleeResistance;
@@ -10457,6 +10478,7 @@ bool randomGib(B)(ref MovingObject!B object,float damage,float healthBefore,Obje
 }
 
 float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
+	if(object.isInvulnerable) return 0.0f; // (also fall damage, see isInvulnerable)
 	float actualDamage;
 	if(!(damageMod&DamageMod.fall)||object.isSacDoctor){ // TODO: do sac doctors take fall damage at all?
 		if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; }
@@ -10471,9 +10493,7 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 						actualDamage*=0.25f;
 					}
 					break;
-				case SpellTag.ghost:
-					actualDamage=0.0f;
-					break;
+				// (ghost: Flags.cannotDamage, see runGhostPassive)
 				default:
 					break;
 			}
@@ -10493,7 +10513,8 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 		object.creatureStats.health=max(object.health,1.0f);
 	recordDamage(object,attackingSide,actualDamage,state);
 	if(object.health==0.0f){
-		bool gib=!object.isWizard&&(state.alwaysGib||!(damageMod&DamageMod.continuous)&&randomGib(object,hitDamage,healthBefore,state));
+		// original (0x453820): the "cannot gib" flag is checked first, before the random number
+		bool gib=!object.isWizard&&!(object.creatureStats.flags&Flags.cannotGib)&&(state.alwaysGib||!(damageMod&DamageMod.continuous)&&randomGib(object,hitDamage,healthBefore,state));
 		if(!gib){
 			recordKill(object,attackingSide,state);
 			object.kill(state);
@@ -10862,6 +10883,7 @@ float dealSplashRangedDamageAt(alias callback=(id)=>true,B,T...)(int directTarge
 }
 
 float dealDesecrationDamage(B)(ref MovingObject!B object,float damage,int caster,int attackingSide,ObjectState!B state){
+	if(object.isInvulnerable) return 0.0f;
 	if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; } // TODO: does it actually unfreeze?
 	bool killed=false;
 	// original: the altar drain adds accumulated damage of type 1 (0x448217), i.e. with direct spell resistance
@@ -16393,7 +16415,15 @@ void runPhoenixPassive(B)(ref MovingObject!B object,SacSpell!B passive,ObjectSta
 	}
 }
 
+// original: GhostProc (0x4404f0) sets these creature flags (+0x238 |= 7) every tick while it runs, i.e. for the whole life
+// of a creature with the ghost passive (Ghost, Zyzyx). Triggers that clear them are overridden in the next tick, as in the original.
+//   0x4 cannot damage: direct (0x454950) and accumulated (0x454810) damage both start with vfunc +0x84 = 0x46ac70
+//   0x2 cannot kill: the health update (0x459a60) leaves at least 1 HP, Death (DeathPortalEffect, 0x42fc5c/0x42fd4f) skips it
+//   0x1 cannot gib: no random gib (0x453820)
+// It also sets movement flag 0x10000 (+0x1e0), see isImmovable.
+enum ghostPassiveFlags=Flags.cannotGib|Flags.cannotDestroyKill|Flags.cannotDamage;
 void runGhostPassive(B)(ref MovingObject!B object,ObjectState!B state){
+	object.creatureStats.flags|=ghostPassiveFlags;
 	auto effects=&object.creatureStats.effects;
 	effects.ghostPhase+=2.0f*pi!float/(2*updateFPS);
 	auto target=0.75f+0.1f*sin(effects.ghostPhase);
@@ -16933,7 +16963,7 @@ DamageMod damageModOfType(int type){
 void updateTerrainDamage(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureState.movement!=CreatureMovement.onGround) return;
 	auto properties=state.map.terrainDamageAt(object.position);
-	if(!(properties.flags&0x30)||!object.canDamage(state)) return;
+	if(!(properties.flags&0x30)||!object.canDamageIgnoringFlags(state)) return; // (the damage itself respects the flags)
 	if(properties.flags&0x10&&properties.rate)
 		object.dealDamage(float(properties.rate)/updateFPS,0,-1,damageModOfType(properties.type)|DamageMod.continuous,state);
 	if(properties.flags&0x20)
@@ -17097,7 +17127,8 @@ Vector3f positionAfterCollision(B)(ref MovingObject!B object, Vector3f newPositi
 		object.creatureAI.isColliding=isColliding;
 		hitbox=[relativeHitbox[0]+newPosition-0.5f*blockSlack,relativeHitbox[1]+newPosition+0.5f*blockSlack];
 		proximity.collide!(handleCollision!true)(hitbox,state,hitbox);
-		if(needsFixup){
+		// original: the collision push (push_from 0x44dc00, from the movement integrator 0x469bb6) does nothing for movement flag 0x10000
+		if(needsFixup&&!object.isImmovable){
 			auto fixupSpeed=object.creatureStats.collisionFixupSpeed/updateFPS;
 			if(fixupDirection.length>fixupSpeed)
 				fixupDirection=fixupDirection.normalized*object.creatureStats.collisionFixupSpeed/updateFPS;
@@ -20125,7 +20156,7 @@ bool updateFireformCasting(B)(ref FireformCasting!B fireformCast,ObjectState!B s
 }
 
 bool ignite(B)(ref MovingObject!B obj,float damage,int attacker,int side,ObjectState!B state,DamageMod damageMod=DamageMod.none){
-	if(!obj.canDamage(state)) return false; // e.g., wizards in ghost form do not burn
+	if(!obj.canDamageIgnoringFlags(state)) return false; // e.g., wizards in ghost form do not burn (invulnerable creatures do, see canDamageIgnoringFlags)
 	enum numParticles=3;
 	// original: Fireform (callback 0x4272c0), Firewall (0x428030) and the Dragonfire pass (0x425c30) burn through the
 	// accumulated-damage path (vfunc +0x78)
@@ -25159,6 +25190,8 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 					if(frame==attackFrame){
 						if(target&&ableToHit){
 							if(state.movingObjectById!((ref obj,death,state){
+								// original: checked again when Death strikes (0x42fd4f)
+								if(obj.creatureStats.flags&Flags.cannotDestroyKill) return false;
 								deathEffects(obj,*death,state);
 								recordKill(obj,death.side,state);
 								kill(obj,state);
@@ -25460,7 +25493,8 @@ float meanstalkAccelerate(ref Meanstalk vine){
 }
 bool meanstalkCanGrab(B)(int target,ObjectState!B state){
 	// the original only grabs and holds living creatures
-	return state.movingObjectById!((ref obj)=>obj.creatureState.mode.canCC&&obj.creatureState.mode.isAlive,()=>false)(target);
+	// original: the Meanstalks target check (DivineRetribution 0x42dd20) also rejects movement flag 0x10000 (e.g. the ghost passive)
+	return state.movingObjectById!((ref obj)=>obj.creatureState.mode.canCC&&obj.creatureState.mode.isAlive&&!obj.isImmovable,()=>false)(target);
 }
 bool meanstalkCheckTarget(B)(ref Meanstalk vine,Vector3f position,int target,ref Meanstalks!B meanstalks,ObjectState!B state){
 	if(target){
@@ -25702,7 +25736,7 @@ void tornadoLift(B)(ref Tornado!B tornado,ObjectState!B state){
 				enum θ=5.0f*360.0f/(2.0f*pi!float);
 				enum c=cos(θ), s=sin(θ);
 				auto target=Vector3f(axisPoint.x+c*dx-s*dy,axisPoint.y+s*dx+c*dy,obj.position.z+2.0f);
-				if(obj.creatureStats.effects.fixed) return;
+				if(obj.creatureStats.effects.fixed||obj.isImmovable) return; // original: tornadoes (0x423fc0) skip movement flag 0x10000
 				auto delta=target-obj.position;
 				auto len=delta.length;
 				enum maxDelta=3.0f/updateFPS;
@@ -28406,6 +28440,9 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 				}
 				radius=min(radius,(tobj.center-(*obj).center).length);
 				if(pullNow){
+					// original: when the cage reaches its target, CagePullRun (0x41dbee) ends without pulling or knocking down
+					// if the target has movement flag 0x10000 (e.g. the ghost passive)
+					if(tobj.isImmovable) return false;
 					numPulls++;
 					velocity.z+=5.0f*tobj.creatureStats.fallingAcceleration/updateFPS;
 					//velocity.z+=0.7f*thread.length/pullSpeed*tobj.creatureStats.fallingAcceleration;
@@ -28420,7 +28457,7 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 				}else if(--pullFrames>0){
 					//tobj.creatureState.fallingVelocity=-pullSpeed*threadDir+Vector3f(0.0f,0.0f,1.5f*tobj.creatureStats.fallingAcceleration/updateFPS);
 					//tobj.creatureState.fallingVelocity.z+=tobj.creatureStats.fallingAcceleration/updateFPS;
-					if(tobj.creatureState.movement==CreatureMovement.tumbling) tobj.creatureState.fallingVelocity=velocity;
+					if(tobj.creatureState.movement==CreatureMovement.tumbling){ if(!tobj.isImmovable) tobj.creatureState.fallingVelocity=velocity; }
 					else tobj.push(velocity,state);
 				}
 				if(numPulls>=4 && (*obj).frame+1>=obj.sacObject.numFrames(obj.animationState)*updateAnimFactor)
@@ -31842,6 +31879,9 @@ final class Proximity(B){
 				if(!isOfType(entry,type,state,maxHeight))
 					return false;
 				if(state.movingObjectById!(isWizard,()=>true)(entry.id))
+					return false;
+				// original: Death (DeathPortalEffect, 0x42fc5c) only looks for creatures without the "cannot kill" flag (mask 0x200000)
+				if(state.movingObjectById!((ref obj)=>!!(obj.creatureStats.flags&Flags.cannotDestroyKill),()=>true)(entry.id))
 					return false;
 				return true;
 			})(version_,position,range,EnemyType.creature,state,maxHeight).id;
