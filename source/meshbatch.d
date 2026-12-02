@@ -64,6 +64,50 @@ struct MeshBatch(B){
 	}
 }
 
+// Morphing effects (as mesh1.morph(mesh2) with the morph backends): one instanced draw per pair of meshes, with the
+// progress (and optionally alpha, energy, information) of each instance.
+struct MorphBatch(B){
+	static struct Group{
+		B.Mesh mesh1,mesh2;
+		Array!(B.MeshInstance) instances;
+	}
+	Array!Group groups;
+	size_t numGroups=0;
+
+	// alpha, energy, information: NaN to keep those of the material
+	void add(B.Mesh mesh1,B.Mesh mesh2,float progress,Matrix4f model,float alpha=float.nan,float energy=float.nan,Vector4f information=Vector4f(float.nan,0.0f,0.0f,0.0f)){
+		auto instance=B.MeshInstance(model);
+		int flags=0;
+		if(alpha==alpha){ instance.alpha=alpha; flags|=B.MeshInstanceFlags.alpha; }
+		if(energy==energy){ instance.energy=energy; flags|=B.MeshInstanceFlags.energy; }
+		if(information.x==information.x){ instance.information=information; flags|=B.MeshInstanceFlags.information; }
+		instance.flags=flags;
+		instance.morphProgress=progress;
+		foreach(ref group;groups.data[0..numGroups]){
+			if(group.mesh1 is mesh1&&group.mesh2 is mesh2){
+				group.instances~=instance;
+				return;
+			}
+		}
+		if(numGroups==groups.length) groups~=Group.init;
+		auto group=&groups[numGroups++];
+		group.mesh1=mesh1;
+		group.mesh2=mesh2;
+		group.instances.length=0;
+		group.instances~=instance;
+	}
+
+	// draw what was added: shadeless (ShadelessMorphBackend) or lit (MorphBackend) with the material; afterBind sets
+	// the state the loops used to set after binding the backend (e.g. B.enableTransparency)
+	void flush(B.Material material,B.RenderContext rc,bool shadeless,scope void delegate() afterBind=null){
+		foreach(ref group;groups.data[0..numGroups]){
+			B.drawMorphInstances(material,group.mesh1,group.mesh2,group.instances.data,rc,shadeless,afterBind);
+			group.instances.length=0;
+		}
+		numGroups=0;
+	}
+}
+
 // Effects with bone meshes whose pose is computed per object (lightning, vines, tethers, spirits, walls, ...): each
 // object adds its pose, multiplied by the model matrix it used to set for a single draw, to a pose table; the batch
 // draws each mesh once with all its objects, with the instanced creature backends.

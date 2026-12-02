@@ -223,6 +223,7 @@ struct Renderer(B){
 	CreatureRenderer!B creatureRenderer; // creatures, instanced
 	MeshBatch!B meshBatch; // effects, instanced
 	BoneBatch!B boneBatch; // effects with bone meshes, instanced
+	MorphBatch!B morphBatch; // morphing effects, instanced
 	SacSky!B sacSky;
 	void createSky(){
 		sacSky=new SacSky!B();
@@ -1995,17 +1996,13 @@ struct Renderer(B){
 						B.enableDepthMask();
 					}
 					auto material=self.cloud2.blueMaterial;
-					B.shadelessMorphMaterialBackend.bind(material,rc);
-					B.enableTransparency();
-					scope(success) B.shadelessMorphMaterialBackend.unbind(material,rc);
+					scope(success) self.morphBatch.flush(material,rc,true,(){ B.enableTransparency(); });
 					void renderCloud2(Vector3f position,float radius,float scale,int frame){
-						B.shadelessMorphMaterialBackend.setAlpha(0.15f*scale);
+						auto alpha=0.15f*scale;
 						foreach(v;0..20){
 							auto mesh1Mesh2Progress=self.cloud2.getFrame(frame+4*updateFPS*v,frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),radius*(0.5f+0.5f*scale)*(1.0f-0.3f/20*v)*Vector3f(1.3f,1.3f,0.5f),rc);
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,modelTransformationScaled(position,Quaternionf.identity(),radius*(0.5f+0.5f*scale)*(1.0f-0.3f/20*v)*Vector3f(1.3f,1.3f,0.5f)),alpha);
 						}
 					}
 					foreach(ref cloudkillCasting;objects.cloudkillCastings.data)
@@ -2280,9 +2277,6 @@ struct Renderer(B){
 					auto material=self.airShield.material;
 					auto effectMaterial=self.airShieldEffect.material;
 					void renderAirShield(ref AirShield!B airShield){
-						B.shadelessMorphMaterialBackend.bind(material,rc);
-						B.enableTransparency();
-						B.disableDepthMask();
 						auto target=airShield.target;
 						auto positionRotationBoxSize=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.positions[i],objects.rotations[i],boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor))), function Tuple!(Vector3f,Vector3f,Quaternionf,Vector3f)(){ return typeof(return).init; })(target);
 						auto position=positionRotationBoxSize[0], rawPosition=positionRotationBoxSize[1], rotation=positionRotationBoxSize[2], boxSize=positionRotationBoxSize[3];
@@ -2290,14 +2284,13 @@ struct Renderer(B){
 						auto scale=airShield.scale+0.05f*(1.0f*sin(2.0f*pi!float*2.0f*airShield.frame/updateFPS));
 						boxSize.x=boxSize.y=sqrt(0.5f*(boxSize.x^^2+boxSize.y^^2));
 						auto dimensions=Vector3f(2.0f,2.0f,1.5f)*boxSize;
-						B.shadelessMorphMaterialBackend.setTransformationScaled(position,rotation,scale*dimensions,rc);
+						auto model=modelTransformationScaled(position,rotation,scale*dimensions);
 						foreach(v;0..3){
 							auto mesh1Mesh2Progress=self.airShield.getFrame(airShield.frame+20*v,airShield.frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,model);
 						}
-						B.shadelessMorphMaterialBackend.unbind(material,rc);
+						self.morphBatch.flush(material,rc,true,(){ B.enableTransparency(); B.disableDepthMask(); });
 						foreach(ref particle;airShield.particles.data){
 							auto location=Vector3f(particle.radius*cos(particle.θ),particle.radius*sin(particle.θ),particle.height)*airShield.scale;
 							auto pposition=rawPosition+rotate(rotation,location);
@@ -2493,18 +2486,14 @@ struct Renderer(B){
 						B.enableDepthMask();
 					}
 					foreach(i,mat;self.dragonfire.obj.materials){
-						B.shadelessMorphMaterialBackend.bind(mat,rc);
-						B.enableTransparency();
-						scope(success) B.shadelessMorphMaterialBackend.unbind(mat,rc);
+						scope(success) self.morphBatch.flush(mat,rc,true,(){ B.enableTransparency(); });
 						void renderDragonfire(Vector3f position,Vector3f direction,int frame,float scale){
 							auto mesh1Mesh2Progress=self.dragonfire.getFrame(frame%self.dragonfire.numFrames);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
 							assert(mesh1.length==mesh2.length&&mesh1.length==self.dragonfire.obj.materials.length);
 							auto intermediate=Vector3f(direction.x,direction.y,0.0f).normalized;
 							auto rotation=rotationBetween(intermediate,direction)*rotationBetween(Vector3f(0.0f,1.0f,0.0f),intermediate);
-							B.shadelessMorphMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1[i].morph(mesh2[i],rc);
+							self.morphBatch.add(mesh1[i],mesh2[i],progress,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(ref dragonfireCasting;objects.dragonfireCastings.data) with(dragonfireCasting) renderDragonfire(dragonfire.position,dragonfire.direction,dragonfire.frame,scale);
 						foreach(ref dragonfire;objects.dragonfires.data) renderDragonfire(dragonfire.position,dragonfire.direction,dragonfire.frame,dragonfire.scale);
@@ -2537,23 +2526,20 @@ struct Renderer(B){
 						B.enableDepthMask();
 					}
 					auto material=self.explosionEffect.material;
-					B.shadelessMorphMaterialBackend.bind(material,rc);
-					B.enableAdditive(); // original: material flags 0x12012008 (src alpha, one), 0x426760
-					scope(success) B.shadelessMorphMaterialBackend.unbind(material,rc);
+					scope(success) self.morphBatch.flush(material,rc,true,(){ B.enableAdditive(); }); // original: material flags 0x12012008 (src alpha, one), 0x426760
 					void renderExplosionEffect(ref ExplosionEffect effect){
 						auto frame=effect.frame;
 						// original: alpha min(512·sqrt(size),255), so the ball fades in while it is small (PyroExplosionRun 0x426c99)
-						B.shadelessMorphMaterialBackend.setAlpha(SacExplosionEffect!B.alpha*min(1.0f,sqrt(effect.scale)*512.0f/255.0f));
+						auto alpha=SacExplosionEffect!B.alpha*min(1.0f,sqrt(effect.scale)*512.0f/255.0f);
 						auto rotation=facingQuaternion(effect.rotationSpeed*frame/updateFPS);
 						auto scale=effect.scale;
 						auto radius=scale*effect.maxRadius;
 						auto position=effect.position+Vector3f(0.0f,0.0f,radius);
-						B.shadelessMorphMaterialBackend.setTransformationScaled(position,rotation,radius*Vector3f(1.1f,1.1f,0.9f),rc);
+						auto model=modelTransformationScaled(position,rotation,radius*Vector3f(1.1f,1.1f,0.9f));
 						foreach(v;0..SacExplosionEffect!B.numLayers){ // TODO
 							auto mesh1Mesh2Progress=self.explosionEffect.getFrame(frame+20*v,frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,model,alpha);
 						}
 					}
 					foreach(ref explosionCasting;objects.explosionCastings.data)
@@ -2575,17 +2561,13 @@ struct Renderer(B){
 						B.enableDepthMask();
 					}
 					auto material=self.cloud.material;
-					B.shadelessMorphMaterialBackend.bind(material,rc);
-					B.enableTransparency();
-					scope(success) B.shadelessMorphMaterialBackend.unbind(material,rc);
+					scope(success) self.morphBatch.flush(material,rc,true,(){ B.enableTransparency(); });
 					void renderCloud(Vector3f position,float radius,float scale,int frame){
-						B.shadelessMorphMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),radius*(0.5f+0.5f*scale)*Vector3f(1.3f,1.3f,0.4f),rc);
-						B.shadelessMorphMaterialBackend.setAlpha(scale);
+						auto model=modelTransformationScaled(position,Quaternionf.identity(),radius*(0.5f+0.5f*scale)*Vector3f(1.3f,1.3f,0.4f));
 						foreach(v;0..20){
 							auto mesh1Mesh2Progress=self.cloud.getFrame(frame+4*updateFPS*v);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,model,scale);
 						}
 					}
 					foreach(ref rainOfFrogsCasting;objects.rainOfFrogsCastings.data)
@@ -2688,11 +2670,9 @@ struct Renderer(B){
 					B.disableDepthMask();
 					B.enableCulling();
 					auto material=self.healingAura.material;
-					B.shadelessMorphMaterialBackend.bind(material,rc);
-					B.enableAdditive();
 					scope(success){
+						self.morphBatch.flush(material,rc,true,(){ B.enableAdditive(); });
 						B.enableDepthMask();
-						B.shadelessMorphMaterialBackend.unbind(material,rc);
 					}
 					void renderHealingAura(ref HealingAura!B healingAura){
 						auto target=healingAura.target;
@@ -2702,12 +2682,11 @@ struct Renderer(B){
 						auto scale=healingAura.scale;//+0.05f*(1.0f*sin(2.0f*pi!float*2.0f*healingAura.frame/updateFPS));
 						boxSize.x=boxSize.y=sqrt(0.5f*(boxSize.x^^2+boxSize.y^^2));
 						auto dimensions=Vector3f(1.9f,1.9f,1.45f)*boxSize;
-						B.shadelessMorphMaterialBackend.setTransformationScaled(position,rotation,-scale*dimensions,rc);
+						auto model=modelTransformationScaled(position,rotation,-scale*dimensions);
 						foreach(v;0..3){
 							auto mesh1Mesh2Progress=self.healingAura.getFrame(healingAura.frame+20*v,healingAura.frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,model);
 						}
 					}
 					foreach(ref healingAura;objects.healingAuras.data) renderHealingAura(healingAura);
@@ -2893,8 +2872,7 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.opaque) if(objects.blindRageCastings.length||objects.blindRages.length){
 					foreach(i,mat;self.blindRage.obj.materials){
-						B.morphMaterialBackend.bind(mat,rc);
-						scope(success) B.morphMaterialBackend.unbind(mat,rc);
+						scope(success) self.morphBatch.flush(mat,rc,false);
 						void renderBlindRage(Vector3f position,Vector3f direction,BlindRageStatus status,int frame,float scale){
 							final switch(status) with(BlindRageStatus){
 								case casting: frame=self.blindRage.castFrame(frame); break;
@@ -2907,9 +2885,7 @@ struct Renderer(B){
 							assert(mesh1.length==mesh2.length&&mesh1.length==self.blindRage.obj.materials.length);
 							auto intermediate=Vector3f(direction.x,direction.y,0.0f).normalized;
 							auto rotation=rotationBetween(intermediate,direction)*rotationBetween(Vector3f(0.0f,1.0f,0.0f),intermediate);
-							B.morphMaterialBackend.setTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f),rc);
-							B.morphMaterialBackend.setMorphProgress(progress);
-							mesh1[i].morph(mesh2[i],rc);
+							self.morphBatch.add(mesh1[i],mesh2[i],progress,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(ref blindRageCasting;objects.blindRageCastings.data) with(blindRageCasting) renderBlindRage(blindRage.position,blindRage.direction,blindRage.status,blindRage.frame,blindRage.scale);
 						foreach(ref blindRage;objects.blindRages.data) renderBlindRage(blindRage.position,blindRage.direction,blindRage.status,blindRage.frame,blindRage.scale);
@@ -2962,15 +2938,12 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.opaque) if(objects.bovineInterventions.length){
 					foreach(i,mat;self.cow.obj.materials){
-						B.morphMaterialBackend.bind(mat,rc);
-						scope(success) B.morphMaterialBackend.unbind(mat,rc);
+						scope(success) self.morphBatch.flush(mat,rc,false);
 						void renderCow(Vector3f position,Quaternionf rotation,int frame){
 							auto mesh1Mesh2Progress=self.cow.getFrame(frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
 							assert(mesh1.length==mesh2.length&&mesh1.length==self.cow.obj.materials.length);
-							B.morphMaterialBackend.setTransformationScaled(position,rotation,4.0f*Vector3f(1.0f,1.0f,1.0f),rc);
-							B.morphMaterialBackend.setMorphProgress(progress);
-							mesh1[i].morph(mesh2[i],rc);
+							self.morphBatch.add(mesh1[i],mesh2[i],progress,modelTransformationScaled(position,rotation,4.0f*Vector3f(1.0f,1.0f,1.0f)));
 						}
 						foreach(ref cow;objects.bovineInterventions.data) renderCow(cow.position,cow.rotation,cow.frame);
 					}
@@ -3026,8 +2999,7 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.opaque) if(objects.deathCastings.length||objects.deaths.length){
 					foreach(i,mat;self.death.obj.materials){
-						B.morphMaterialBackend.bind(mat,rc);
-						scope(success) B.morphMaterialBackend.unbind(mat,rc);
+						scope(success) self.morphBatch.flush(mat,rc,false);
 						void renderDeath(Vector3f position,float facing,DeathStatus status,int frame){
 							if(status==DeathStatus.emerging) return;
 							final switch(status) with(DeathStatus){
@@ -3041,9 +3013,7 @@ struct Renderer(B){
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
 							assert(mesh1.length==mesh2.length&&mesh1.length==self.death.obj.materials.length);
 							auto rotation=facingQuaternion(facing);
-							B.morphMaterialBackend.setTransformation(position+Vector3f(0.0f,0.0f,Death!B.hoverHeight),rotation,rc);
-							B.morphMaterialBackend.setMorphProgress(progress);
-							mesh1[i].morph(mesh2[i],rc);
+							self.morphBatch.add(mesh1[i],mesh2[i],progress,modelTransformation(position+Vector3f(0.0f,0.0f,Death!B.hoverHeight),rotation));
 						}
 						foreach(ref deathCasting;objects.deathCastings.data) with(deathCasting) renderDeath(death.position,death.facing,death.status,death.frame);
 						foreach(ref death;objects.deaths.data) renderDeath(death.position,death.facing,death.status,death.frame);
@@ -3053,23 +3023,20 @@ struct Renderer(B){
 					B.disableDepthMask();
 					B.enableCulling();
 					auto material=self.deathAura.material;
-					B.shadelessMorphMaterialBackend.bind(material,rc);
-					B.enableAdditive();
 					scope(success){
+						self.morphBatch.flush(material,rc,true,(){ B.enableAdditive(); });
 						B.enableDepthMask();
-						B.shadelessMorphMaterialBackend.unbind(material,rc);
 					}
 					void renderDeathAura(ref Death!B death){
 						auto position=death.position+Vector3f(0.0f,0.0f,0.5f*death.height);
 						auto scale=float(death.auraFrame%death.numAuraFrames)/death.numAuraFrames;
 						auto dimensions=Vector3f(2.4f,2.4f,1.9f)*death.height;
-						B.shadelessMorphMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),-scale*dimensions,rc);
-						B.shadelessMorphMaterialBackend.setEnergy(-0.25f/3.0f*(1.0f-scale)^^2);
+						auto model=modelTransformationScaled(position,Quaternionf.identity(),-scale*dimensions);
+						auto energy=-0.25f/3.0f*(1.0f-scale)^^2;
 						foreach(v;0..3){
 							auto mesh1Mesh2Progress=self.deathAura.getFrame(death.auraFrame+20*v,death.auraFrame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							B.shadelessMorphMaterialBackend.setMorphProgress(progress);
-							mesh1.morph(mesh2,rc);
+							self.morphBatch.add(mesh1,mesh2,progress,model,float.nan,energy);
 						}
 					}
 					foreach(ref deathCasting;objects.deathCastings.data) renderDeathAura(deathCasting.death);
@@ -3661,9 +3628,8 @@ struct Renderer(B){
 					auto sacParticle=objects.sacParticle;
 					if(!sacParticle) return; // TODO: get rid of this?
 					auto material=sacParticle.material;
-					material.bind(rc);
-					material.backend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-					scope(success) material.unbind(rc);
+					// one instanced draw per mesh (animation frame), with the alpha of each particle
+					scope(success) self.meshBatch.flush(material,rc);
 					foreach(j;0..objects.length){
 						static if(sideFiltered){
 							if(objects.sideFilters[j]!=info.renderSide)
@@ -3687,10 +3653,9 @@ struct Renderer(B){
 							static assert(kind==ParticleKind.standard||kind==ParticleKind.decaying);
 							auto position=objects.positions[j];
 						}
-						material.backend.setSpriteTransformationScaled(position,objects.scales[j]*sacParticle.getScale(objects.lifetimes[j]),rc);
-						static if(kind==ParticleKind.decaying) material.backend.setAlpha(max(0.0f,float(objects.lifetimes[j])/totalLifetime));
-						else material.backend.setAlpha(sacParticle.getAlpha(objects.lifetimes[j]));
-						mesh.render(rc);
+						static if(kind==ParticleKind.decaying) auto alpha=max(0.0f,float(objects.lifetimes[j])/totalLifetime);
+						else auto alpha=sacParticle.getAlpha(objects.lifetimes[j]);
+						self.meshBatch.add(mesh,modelSpriteTransformationScaled(position,objects.scales[j]*sacParticle.getScale(objects.lifetimes[j]),rc),alpha,float.nan,Vector4f(0.0f,0.0f,0.0f,0.0f));
 					}
 				}
 			}else static if(is(T==ParticleEmitters!B)){
