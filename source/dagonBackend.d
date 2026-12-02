@@ -5301,6 +5301,10 @@ static:
 		rc.overrideMaterialBackend=previous;
 	}
 	@property ShadelessColorBackend shadelessColorMaterialBackend(){ return scene.shadelessColorMaterialBackend; }
+	@property TornadoBackend tornadoMaterialBackend(){ return scene.tornadoMaterialBackend; }
+	void setTornado(int part,ref Vector3f[7] axisPoints,ref float[7] radii,float spinPhase,int numSegments,int numRings,Vector3f cameraPosition,Vector2f cameraRight,Vector2f edgeU){
+		scene.tornadoMaterialBackend.setTornado(part,axisPoints,radii,spinPhase,numSegments,numRings,cameraPosition,cameraRight,edgeU);
+	}
 	@property ShadelessMorphBackend shadelessMorphMaterialBackend(){ return scene.shadelessMorphMaterialBackend; }
 
 	@property BoneBackend boneMaterialBackend(){ return scene.boneMaterialBackend; }
