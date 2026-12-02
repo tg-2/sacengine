@@ -190,6 +190,8 @@ struct RenderInfo(B){
 	string[6] missionObjectives; // (game menu, form mobj: text elements obj1 to obj6)
 	bool[6] missionObjectivesCompleted; // (greyed)
 	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
+	string optionsAudioDevice; // (Options, sound: textbox prov)
+	bool optionsAudioDeviceShown;
 	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
 	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
@@ -5974,6 +5976,8 @@ struct Renderer(B){
 				if(elements[i].type!=ElementType.form){
 					enforce(sacForm.sacElements[elements[i].sacFormIndex].subForms.length==0);
 					renderElement(sacForm.sacElements[elements[i].sacFormIndex],to!ushort(i),i==activeElement,i==targetElement);
+				}else if(!elements[i].visible){ // (hidden subform, e.g. Options: those of the other buttons)
+					i+=elements[i].numChildren;
 				}else{
 					enforce(sacForm.sacElements[elements[i].sacFormIndex].subForms.length==1);
 					enforce(sacForm.sacElements[elements[i].sacFormIndex].parts.length==0);
@@ -6067,6 +6071,7 @@ struct Renderer(B){
 		auto sacForm=form.sacForm;
 		if(sacForm.tag=="iojG") renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
+		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives
 			static immutable char[4][6] objectiveIds=["1jbo","2jbo","3jbo","4jbo","5jbo","6jbo"];
 			foreach(i,id;objectiveIds){
@@ -6105,11 +6110,30 @@ struct Renderer(B){
 			unbindFont(font,rc);
 		}
 	}
+	// element of the form or of its subforms (the first one found), with its offset in the form
+	static SacFormElement!B* findFormElement(SacForm!B sacForm,char[4] elementId,out Vector2f offset){
+		foreach(ref sacElement;sacForm.sacElements[1..$]){ // (the first one is the form)
+			if(sacElement.type!=ElementType.form){
+				if(sacElement.id!=elementId) continue;
+				offset=sacElement.offset;
+				return &sacElement;
+			}
+			foreach(ref subForm;sacElement.subForms){
+				Vector2f subOffset;
+				if(auto found=findFormElement(subForm.form,elementId,subOffset)){
+					offset=subForm.offset+subOffset;
+					return found;
+				}
+			}
+		}
+		return null;
+	}
 	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc){
 		if(!text.length) return;
-		foreach(ref sacElement;sacForm.sacElements){
-			if(sacElement.id!=elementId) continue;
-			auto position=sacElement.offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
+		Vector2f elementOffset;
+		if(auto found=findFormElement(sacForm,elementId,elementOffset)){
+			auto sacElement=found;
+			auto position=elementOffset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
 			auto size=sacElement.size-Vector2f(2.0f*lobbyTextBorder,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
 			auto font=formSacFont!B(FormFont.standard);
 			auto maxRows=lobbyConfigurationRows(size);
@@ -6219,9 +6243,11 @@ struct Renderer(B){
 		unbindFont(font,rc);
 	}
 	// game settings form: the maps that the host can choose, in the textbox spam (below its title, as the game configuration)
+	// textboxes that show the list of maps (game settings, scenario screen), or another list in the same way (Options: OpenAL devices)
+	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"; }
 	static bool gameSettingsMapBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
 		foreach(ref sacElement;sacForm.sacElements){
-			if(sacElement.id!="spam") continue;
+			if(!isListElement(sacElement.id)) continue;
 			position=sacElement.offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
 			size=sacElement.size-Vector2f(2.0f*lobbyTextBorder+lobbyTextScrollbarWidth,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
 			return true;
@@ -6231,7 +6257,7 @@ struct Renderer(B){
 	void renderGameSettingsMaps(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
 		Vector2f position,size;
-		if(!sacForm.tag.among("magc","p1_g")||!gameSettingsMapBox(sacForm,position,size)) return;
+		if(!sacForm.tag.among("magc","p1_g","fvrp")||!gameSettingsMapBox(sacForm,position,size)) return;
 		auto font=formSacFont!B(FormFont.standard);
 		auto numRows=lobbyConfigurationLines(info.gameSettingsMaps.data,size,0,null);
 		auto maxRows=lobbyConfigurationRows(size);

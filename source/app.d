@@ -396,6 +396,8 @@ int applySettings(string[] args,ref Options options){
 			options.numSlots=to!int(opt["--host=".length..$]);
 		}else if(opt.startsWith("--num-slots=")){
 			options.numSlots=to!int(opt["--num-slots=".length..$]);
+		}else if(opt.startsWith("--audio-device=")){
+			options.audioDevice=opt["--audio-device=".length..$];
 		}else if(opt.startsWith("--settings-file=")){
 			options.settingsFile=opt["--settings-file=".length..$];
 		}else LoptSwitch: switch(opt){
@@ -634,7 +636,7 @@ int run(string[] args){
 	if(auto r=finalizeSettings(options,mainMenu)) return r;
 	writeln("SacEngine build ",__DATE__," ",__TIME__,commit.length?text(", commit ",commit):"");
 	import audio;
-	if(!loadAudio()){
+	if(!loadAudio(options.audioDevice)){
 		stderr.writeln("failed to initialize audio");
 		options.volume=0.0f;
 	}

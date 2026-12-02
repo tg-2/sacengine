@@ -1182,9 +1182,23 @@ bool isTabbable(ElementType type){
 			return true;
 	}
 }
+// index of the (sub)form element that contains the element, -1 for the form itself (the parent of an element that is not a form is
+// that of the form that contains it)
+int containingForm(B)(ref SacFormState!B form,int index){
+	for(int i=index-1;i>=0;i--)
+		if(form.elements[i].type==ElementType.form&&i+form.elements[i].numChildren>=index) return i;
+	return -1;
+}
+// the element and the subforms that contain it are visible
+bool isShown(B)(ref SacFormState!B form,int index){
+	for(int i=index;i!=-1;i=form.containingForm(i))
+		if(!form.elements[i].visible) return false;
+	return true;
+}
+
 void tabActive(B)(ref SacFormState!B form){
 	foreach(i;chain(iota(form.activeIndex+1,to!int(form.elements.length)),iota(0,form.activeIndex))){
-		if(form.elements[i].type.isTabbable&&form.elements[i].enabled){
+		if(form.elements[i].type.isTabbable&&form.elements[i].enabled&&form.isShown(i)){
 			form.activeIndex=i;
 			break;
 		}
