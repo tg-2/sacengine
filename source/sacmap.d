@@ -1196,6 +1196,11 @@ final class SacMap(B){
 	Tuple!(int,"j",int,"i") getTile(Vector3f pos)@nogc{
 		return tuple!("j","i")(cast(int)(pos.y/10),cast(int)(pos.x/10));
 	}
+	// tile cost of the original pathfinder (byte 3 of the tile properties) of the tile (i,j), 0 outside the map
+	ubyte tileCost(int i,int j){
+		if(i<0||j<0||j>=tiles.length||i>=tiles[j].length) return 0;
+		return terrainDamage.pathCost[tiles[j][i]];
+	}
 	// LAND::GetTileProperties (game3d.dll 0x160420d0), only the bytes used for terrain damage
 	TileDamage terrainDamageAt(Vector3f pos){
 		if(!terrainDamage.any) return TileDamage.init;
@@ -1680,6 +1685,9 @@ struct TerrainDamage{
 	TileDamage[256] joinA,joinB; // properties of the two joined groups
 	ubyte[] joinMasks; // 12 masks of 16x16
 	bool any; // some tile has flag 0x10 or 0x20
+	// byte 3 of the merged tile properties, for every tile: the original pathfinder's tile cost (0x470260 copies it into
+	// the base of its cost map). Lava (MG04) 250, lava shore (MG12, the average of both groups, no join mask) 125, others 0.
+	ubyte[256] pathCost;
 }
 TerrainDamage loadTerrainDamage(string directory){
 	TerrainDamage result;
@@ -1717,6 +1725,7 @@ TerrainDamage loadTerrainDamage(string directory){
 		}
 	}
 	static TileDamage damage(const(ubyte)[] properties){ return TileDamage(properties[0],properties[2],properties[3]); }
+	foreach(tile;0..256) result.pathCost[tile]=tileProperties[tile][3];
 	foreach(tile;0..256){
 		auto g=tileGroup[tile];
 		auto group=g<groups.length?groups[g]:null;
