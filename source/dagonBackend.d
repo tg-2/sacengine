@@ -5154,6 +5154,21 @@ static:
 	}
 	// effects drawn with instancing (renderer.d, MeshBatch): instances of a mesh with a material; materials whose
 	// backend has no instanced version are drawn once per instance, as before
+	// morphing meshes (MorphBatch): binds the instanced morph backend with the material as the loops bound the morph
+	// backends (backend.bind(material), without the state of GenericMaterial.bind); in the shadow pass the morph
+	// shadow backend
+	void drawMorphInstances(Material material,Mesh mesh1,Mesh mesh2,MeshInstance[] instances,RenderContext rc,bool shadeless,scope void delegate() afterBind){
+		if(!instances.length) return;
+		GenericMaterialBackend backend;
+		if(rc.shadowMode){
+			if(!castsShadow(material)) return;
+			backend=scene.instancedMorphShadowBackend;
+		}else backend=shadeless?scene.instancedShadelessMorphBackend:scene.instancedMorphBackend;
+		backend.bind(material,rc);
+		if(afterBind) afterBind();
+		scene.meshInstanceBuffer.drawMorph(mesh1,mesh2,instances);
+		backend.unbind(material,rc);
+	}
 	// does the material cast a shadow (the shadow pass draws any material with a dedicated shadow backend, as
 	// createShadowMaterials: no shadow for additive materials)
 	bool castsShadow(Material material){ return blending(material)!=Blending.Additive; }
