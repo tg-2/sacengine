@@ -4754,10 +4754,16 @@ static:
 	}
 	// effects drawn with instancing (renderer.d, MeshBatch): instances of a mesh with a material; materials whose
 	// backend has no instanced version are drawn once per instance, as before
+	// does the material cast a shadow (the shadow pass draws any material with a dedicated shadow backend, as
+	// createShadowMaterials: no shadow for additive materials)
+	bool castsShadow(Material material){ return blending(material)!=Blending.Additive; }
 	void drawMeshInstances(Material material,Mesh mesh,MeshInstance[] instances,RenderContext rc,bool culling=true){
 		if(!instances.length) return;
 		GenericMaterialBackend backend=null;
-		if(material.backend is scene.defaultMaterialBackend) backend=scene.instancedGeometryBackend;
+		if(rc.shadowMode){
+			if(!castsShadow(material)) return;
+			backend=scene.instancedShadowBackend;
+		}else if(material.backend is scene.defaultMaterialBackend) backend=scene.instancedGeometryBackend;
 		else if(material.backend is scene.shadelessMaterialBackend) backend=scene.instancedShadelessBackend;
 		if(!backend){
 			material.bind(rc);
@@ -4842,7 +4848,10 @@ static:
 	float materialEnergy(Material material){ return ("energy" in material.inputs).asFloat; }
 	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc,bool culling=true){
 		GenericMaterialBackend backend;
-		if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
+		if(rc.shadowMode){
+			if(!castsShadow(material)) return;
+			backend=scene.instancedBoneShadowBackend;
+		}else if(material.backend is scene.boneMaterialBackend) backend=scene.instancedBoneMaterialBackend;
 		else if(material.backend is scene.shadelessBoneMaterialBackend) backend=scene.instancedShadelessBoneMaterialBackend;
 		else if(material.backend is scene.shadowMap.bsb) backend=scene.instancedBoneShadowBackend;
 		else return;

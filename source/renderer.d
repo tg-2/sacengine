@@ -2339,7 +2339,7 @@ struct Renderer(B){
 					foreach(ref slime;objects.slimeCastings.data) renderSlime(slime);
 				}
 				static if(mode==RenderMode.opaque) if(objects.graspingViness.length||objects.vinewallCastings.length||objects.vinewalls.length){
-					auto material=self.vine.material; // TODO: shadowMaterial?
+					auto material=self.vine.material; // (the shadow pass uses the bone shadow backend, see B.drawCreatures)
 					auto mesh=self.vine.mesh;
 					auto bones=&self.boneBatch;
 					scope(success) bones.flush(material,rc);
@@ -2366,7 +2366,7 @@ struct Renderer(B){
 							renderVine(vine,vinewall.lengthFactors[vinewall.numDespawned+i]);
 				}
 				static if(mode==RenderMode.opaque) if(objects.meanstalksCastings.length||objects.meanstalkss.length){
-					auto material=self.meanstalk.material; // TODO: shadowMaterial?
+					auto material=self.meanstalk.material; // (the shadow pass uses the bone shadow backend, see B.drawCreatures)
 					auto mesh=self.meanstalk.mesh;
 					auto bones=&self.boneBatch;
 					scope(success) bones.flush(material,rc);
