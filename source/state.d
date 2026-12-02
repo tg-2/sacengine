@@ -190,8 +190,11 @@ bool canBeInfectedByFrogs(CreatureMode mode){ return canBePoisoned(mode); }
 bool canBeImmobilized(CreatureMode mode){
 	final switch(mode) with(CreatureMode){
 		case idle,moving,spawning,takeoff,landing,meleeMoving,meleeAttacking,stunned,cower,casting,stationaryCasting,castingMoving,
-			shooting,usingAbility,pulling,pumping,torturing,pretendingToDie,playingDead,pretendingToRevive,rockForm: return true;
+			shooting,usingAbility,pulling,pumping,torturing: return true;
 		case dying,dead,dissolving,preSpawning,reviving,fastReviving,convertReviving,thrashing,firewalk: return false;
+		// original: every state of the FSM group PDED (Play Dead init/play/abrt, Rock Form hide) rejects paralysis
+		// (FSM event 24), which Freeze and Turn to Stone need to hold their target (0x421630).
+		case pretendingToDie,playingDead,pretendingToRevive,rockForm: return false;
 		case deadToGhost,idleGhost,movingGhost,ghostToIdle: return false;
 	}
 }
@@ -10038,7 +10041,9 @@ void catapult(B)(ref MovingObject!B object, int attackerSide, Vector3f velocity,
 	// original: the wizard spirit (FSM group RESP) has no fall or stun events, it only falls physically.
 	// It stays a spirit, so its mode, animation and respawn progress must not change.
 	bool spirit=!!object.creatureState.mode.among(CreatureMode.deadToGhost,CreatureMode.idleGhost,CreatureMode.movingGhost,CreatureMode.ghostToIdle);
-	if(!spirit&&!object.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.rockForm))
+	// original: the FSM group PDED (Play Dead, Rock Form) rejects falling and knock-down (FSM events 8 and 10), but has no
+	// immovable flag, so the creature is thrown physically and keeps playing dead.
+	if(!spirit&&!object.creatureState.mode.among(CreatureMode.dying,CreatureMode.dead,CreatureMode.rockForm,CreatureMode.pretendingToDie,CreatureMode.playingDead))
 		object.creatureState.mode=CreatureMode.stunned;
 	if(object.creatureState.movement!=CreatureMovement.tumbling){
 		object.creatureState.movement=CreatureMovement.tumbling;
@@ -10393,6 +10398,10 @@ bool canDamage(B)(ref MovingObject!B object,ObjectState!B state){
 // phoenix aura, Firewall, Dragonfire and lava also set invulnerable creatures on fire, they just do not damage them
 bool canDamageIgnoringFlags(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureStats.effects.etherealForm) return false;
+	// deviation: in the original, a creature that lies down to play dead (FSM PDED init, flags 0x2010000, without
+	// the no-damage flag 0x1000) takes direct and continuous damage. A lethal hit there sets HP to 0 and sends the death
+	// event once (0x45a7c0); PDED init rejects it, so the creature keeps playing dead with 0 HP until the next damage.
+	// Here pretendingToDie is invulnerable instead.
 	final switch(object.creatureState.mode) with(CreatureMode){
 		case idle,moving,spawning,takeoff,landing,meleeMoving,meleeAttacking,stunned,cower,casting,stationaryCasting,castingMoving,
 			shooting,usingAbility,pulling,pumping,torturing,playingDead,pretendingToRevive,rockForm: return true;
@@ -12555,7 +12564,11 @@ enum freezeGain=4.0f;
 bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	// original: sac doctors in a ritual reject paralysis (FSM event 24), so the ice shatters at once
 	// (FreezeSpellRun 0x4217c0 with 0x421630). updateFreeze shatters it on the next frame.
-	if(isRitualSacDoctor(target,state)){
+	// The same holds for creatures playing dead or in Rock Form (FSM group PDED).
+	static bool rejectsParalysis(ref MovingObject!B obj){
+		with(CreatureMode) return !!obj.creatureState.mode.among(pretendingToDie,playingDead,pretendingToRevive,rockForm);
+	}
+	if(isRitualSacDoctor(target,state)||state.movingObjectById!(rejectsParalysis,()=>false)(target)){
 		state.addEffect(Freeze!B(target,spell,wizard,side,0));
 		return true;
 	}
@@ -13508,6 +13521,9 @@ bool petrify(B)(ref MovingObject!B obj,int lifetime,int attackingSide,Vector3f a
 	if(isRitualSacDoctor(obj,state)) return obj.kill(state);
 	if(obj.creatureStats.effects.ccProtected) return false;
 	assert(!obj.creatureStats.effects.petrified);
+	// original: creatures playing dead or in Rock Form (FSM group PDED) reject paralysis too, so the stone ends at once
+	// with FSM events 25 and 7 (canBeImmobilized). Here they are simply not petrified.
+	// deviation: in the original, event 7 (heavy hit) makes a creature playing dead get up and ends Rock Form.
 	if(!obj.creatureState.mode.canBePetrified) return false;
 	obj.creatureStats.effects.petrified=true;
 	obj.creatureState.mode=CreatureMode.stunned;
@@ -15692,6 +15708,10 @@ bool useAbility(B)(ref MovingObject!B object,SacSpell!B ability,OrderTarget targ
 		case SpellTag.runAway:
 			if(object.runAway(ability,state)) apply();
 			return false;
+		// deviation: in the original, Play Dead and Rock Form start only from standing, moving, character animations or
+		// a light hit (FSM events 46 and 47 are accepted only by STAN main, CHAR char, MOVE init and LDMG main). The
+		// order runs at once (SPEL flags2 0x80000, 0x46e359), so during a melee attack (ATTK main) the event is rejected
+		// and the ability does nothing. Here they start from almost any mode.
 		case SpellTag.playDead:
 			if(object.playDead(state)) apply();
 			return false;
@@ -16628,8 +16648,11 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			with(AnimationState) assert(object.animationState.among(hitFloor,death0,death1,death2));
 			assert(object.frame==sacObject.numFrames(object.animationState)*updateAnimFactor-1);
 			if(object.creatureState.movement==CreatureMovement.tumbling&&object.creatureState.fallingVelocity.z<=0.0f){
-				if(state.isOnGround(object.position)&&object.position.z+object.creatureState.fallingVelocity.z/updateFPS<=state.getGroundHeight(object.position))
+				if(state.isOnGround(object.position)&&object.position.z+object.creatureState.fallingVelocity.z/updateFPS<=state.getGroundHeight(object.position)){
 					object.creatureState.movement=CreatureMovement.onGround;
+					// original: landing damage does not depend on the FSM state (0x45ae9f)
+					if(object.creatureState.mode==CreatureMode.playingDead) object.dealFallDamage(state);
+				}
 			}
 			if(object.creatureState.mode==CreatureMode.playingDead&&object.isGuardian)
 				object.pretendToRevive(state);
@@ -28033,8 +28056,8 @@ bool updateRockForm(B)(ref RockForm!B rockForm,ObjectState!B state){
 				return obj.creatureState.mode==CreatureMode.rockForm;
 			}
 			if(!state.movingObjectById!(check,()=>false)(target,state)){
+				// original: RockFormRun 0x41aa00 plays the sound only when the rock appears
 				status=RockFormStatus.shrinking;
-				playSoundAt("tlep",target,state,2.0f);
 			}
 		}
 		final switch(status){
