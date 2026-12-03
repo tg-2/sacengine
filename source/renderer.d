@@ -1352,7 +1352,7 @@ struct Renderer(B){
 		auto map=state.map;
 		state.applyEdgeChanges();
 		map.updateEdgeMeshes(state.obj.opaqueObjects.edgeChanges);
-		map.updateScars(state.scars,state.settings.maxScarTextures,options.committedFrame,options.enableBloodStains,options.enableScars);
+		map.updateScars(state.scars,options.maxScarTextures,options.committedFrame,options.enableBloodStains,options.enableScars);
 		rc.layer=1;
 		rc.modelMatrix=Matrix4x4f.identity();
 		rc.invModelMatrix=Matrix4x4f.identity();
@@ -1496,6 +1496,7 @@ struct Renderer(B){
 		bool enableWidgets;
 		bool enableBloodStains=true;
 		bool enableScars=true;
+		int maxScarTextures=256; // (client option)
 		int committedFrame=-1; // scars of later frames may still be rolled back
 	}
 

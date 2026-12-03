@@ -689,7 +689,6 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	gameInit.fasterStandupTimes=options.fasterStandupTimes;
 	gameInit.fasterCastingTimes=options.fasterCastingTimes;
 	gameInit.terrainScars=options.terrainScars;
-	gameInit.maxScarTextures=options.maxScarTextures;
 	gameInit.alwaysOnMinimap=options.alwaysOnMinimap;
 	gameInit.betaPatchBots=options.betaPatchBots;
 	gameInit.aiSides=options.aiSides;

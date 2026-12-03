@@ -481,6 +481,34 @@ struct ScarPool{
 		}
 	}
 
+	// another number of slots (the limit is a client option, a snapshot from another player may have another one): the slots
+	// that are kept are chosen as when slots are replaced (highest priority, then most recently used), in the order of used
+	void resize(int newLimit){
+		newLimit=max(1,newLimit);
+		if(newLimit==limit) return;
+		auto oldSlots=slots.data.dup;
+		auto oldUsed=used.data.dup;
+		auto kept=oldUsed.dup;
+		if(kept.length>newLimit){
+			import std.algorithm: sort, SwapStrategy;
+			sort!((a,b)=>oldSlots[a].priority>oldSlots[b].priority||oldSlots[a].priority==oldSlots[b].priority&&cast(int)(oldSlots[a].lastUse-oldSlots[b].lastUse)>0,SwapStrategy.stable)(kept);
+			kept=kept[0..newLimit];
+		}
+		auto savedTime=time;
+		initialize(terrain,newLimit);
+		time=savedTime;
+		free.length=0;
+		foreach(oldSlot;oldUsed){ // (keeps the order of used)
+			if(!kept.canFind(oldSlot)) continue;
+			auto slot=cast(int)used.length;
+			slots[slot]=oldSlots[oldSlot];
+			cellSlots[slots[slot].cell]=slot+1;
+			used~=slot;
+		}
+		foreach_reverse(slot;cast(int)used.length..limit) free~=slot;
+		foreach(slot;0..limit) markChanged(slot);
+	}
+
 	// Snapshot: the state of the pool, with the pixels as differences to the tiles. Its size depends on the number of
 	// scar textures, but not on the number of scars.
 	void writeSnapshot(ref Array!ubyte data){
@@ -591,6 +619,7 @@ struct ScarView{
 		auto root=scars.root;
 		if(root&&root.snapshot.length){ // joined a running game
 			pool.readSnapshot(root.snapshot.data);
+			pool.resize(limit); // (the snapshot has the limit of the player who sent it)
 			applied=ScarLog.retain(root);
 		}else{
 			pool.applyMapScars(mapScars);
@@ -837,7 +866,9 @@ final class SacMap(B){
 		B.updateTexture(scarTextures[slot],true);
 	}
 	// shows the scars of the game state (original: 0x44cb90)
+	int maxScarTextures=256; // (client option, also the size of snapshots for players who join; see updateScars)
 	void updateScars(ref ScarLog scars,int maxScarTextures,int committedFrame,bool enableBloodStains,bool enableScars){
+		this.maxScarTextures=max(1,maxScarTextures);
 		if(scarView.update(&scarTerrain,ntts.scars,scars,maxScarTextures,committedFrame,enableBloodStains,enableScars)){
 			foreach(slot;0..cast(int)scarMeshCells.length) if(scarMeshCells[slot]!=-1) detachScarMesh(slot);
 			scarTextures.length=scarPool.limit;

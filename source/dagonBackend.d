@@ -41,6 +41,36 @@ enum MainMenuJoinStatus{
 	failed,
 }
 
+// gamma correction (Options, graphics: Gamma Correction): the original sets the display's gamma to the slider value (Sacrifice.exe
+// 0x40ca25: 0.001*value), with 1.3 as the default; the image of sacengine corresponds to that default, so the colors (after the
+// other filters) are raised to the power 1.3/gamma
+final class GammaFilter: PostFilter{
+	float exponent=1.0f;
+	GLint exponentLoc;
+	this(Owner o){
+		super(null,null,o);
+		exponentLoc=glGetUniformLocation(shaderProgram,"exponent");
+	}
+	override string fragmentShader(){
+		return q{
+			#version 330 core
+			precision highp float;
+			uniform sampler2D fbColor;
+			uniform float exponent;
+			in vec2 texCoord;
+			out vec4 frag_color;
+			void main(){
+				vec3 color=texture(fbColor,texCoord).rgb;
+				frag_color=vec4(pow(max(color,vec3(0.0)),vec3(exponent)),1.0);
+			}
+		};
+	}
+	override void bind(RenderingContext* rc){
+		super.bind(rc);
+		glUniform1f(exponentLoc,exponent);
+	}
+}
+
 final class SacScene: Scene{
 	//OBJAsset aOBJ;
 	//Texture txta;
@@ -240,7 +270,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("shadow");
 		super.renderShadowCastingEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
 		renderer.renderShadowCastingEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawShadowCasters(this,rc);
 	}
@@ -257,7 +287,7 @@ final class SacScene: Scene{
 		}
 		super.renderOpaqueEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
 		renderer.renderOpaqueEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawOpaque(this,rc);
 	}
@@ -265,7 +295,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("transparent");
 		super.renderTransparentEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
 		renderer.renderTransparentEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawTransparent(this,rc);
 	}
@@ -359,6 +389,9 @@ final class SacScene: Scene{
 		glow.enabled=options.enableGlow;
 		glow.brightness=options.glowBrightness;
 		antiAliasing.enabled=options.enableAntialiasing;
+		gammaFilter=New!GammaFilter(assetManager);
+		addFilter(gammaFilter);
+		updateGamma();
 
 		//view = New!Freeview(eventManager, assetManager);
 		auto eCamera=createEntity3D();
@@ -1976,6 +2009,7 @@ final class SacScene: Scene{
 		int low,high; // (as in the original)
 		int defaultValue; // (shown if the setting is not supported)
 		int divisor; // (shown as value/divisor with two decimals, 0: as an integer)
+		int step=1; // (values are low plus multiples of it)
 	}
 	static immutable OptionSlider[] optionSliders=[
 		{"vpms",0,100,100,0}, // sound effects volume (percent)
@@ -1986,9 +2020,9 @@ final class SacScene: Scene{
 		{"tsrk",0,100,50,0}, // key repeat start (TODO)
 		{"ldrk",5,20,10,0}, // key repeat delay (TODO)
 		{"!rtc",5,9,7,0}, // character texture resolution (TODO)
-		{"rcsm",32,256,256,0}, // number of scars (a game setting in sacengine: --max-scar-textures)
+		{"rcsm",32,4096,256,0,32}, // number of scarred terrain cells (original: up to 256)
 		{"etar",10,30,20,0}, // desired frame rate (TODO)
-		{"amag",1000,2000,1300,0}, // gamma (TODO)
+		{"amag",1000,2000,1300,0,10}, // gamma (thousandths)
 	];
 	int optionSliderValue(ref const(OptionSlider) slider){
 		import std.math: round;
@@ -1997,6 +2031,8 @@ final class SacScene: Scene{
 			case "vrts": return cast(int)round(100.0f*options.musicVolume);
 			case "clbd": return options.doubleClickSpeed;
 			case "unmx": return options.xmenuTime;
+			case "rcsm": return options.maxScarTextures;
+			case "amag": return cast(int)round(1000.0f*options.gamma);
 			default: return slider.defaultValue;
 		}
 	}
@@ -2006,6 +2042,8 @@ final class SacScene: Scene{
 			case "vrts": options.musicVolume=0.01f*value; break;
 			case "clbd": options.doubleClickSpeed=value; break;
 			case "unmx": options.xmenuTime=value; break;
+			case "rcsm": options.maxScarTextures=value; break;
+			case "amag": options.gamma=0.001f*value; updateGamma(); break;
 			default: return;
 		}
 		updateAudioVolume();
@@ -2015,7 +2053,7 @@ final class SacScene: Scene{
 	}
 	static bool optionSupported(char[4] id){
 		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
-		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","rcsm","etar","amag", // (graphics, not in sacengine)
+		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","etar", // (graphics, not in sacengine)
 		                 "lift","LIFT","sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
 		                 "poki","tpok","tpmc"); // (keyboard, compatibility: TODO)
 	}
@@ -2054,8 +2092,8 @@ final class SacScene: Scene{
 				element.enabled=optionSupported(slider.id);
 				if(element.id=="eman") setElementText(*element,formTextFromTag(slider.id));
 				if(element.type==.form.ElementType.slider){
-					element.knobSteps=slider.high-slider.low;
-					(*element).setKnobPosition(float(optionSliderValue(*slider)-slider.low)/(slider.high-slider.low));
+					element.knobSteps=(slider.high-slider.low)/slider.step;
+					(*element).setKnobPosition(float(min(max(optionSliderValue(*slider),slider.low),slider.high)-slider.low)/(slider.high-slider.low));
 				}
 				return;
 			}
@@ -2098,7 +2136,7 @@ final class SacScene: Scene{
 			if(slider){
 				if(element.type!=.form.ElementType.slider) return;
 				import std.math: round;
-				setOptionSliderValue(slider.id,slider.low+cast(int)round(element.knobPosition*(slider.high-slider.low)));
+				setOptionSliderValue(slider.id,slider.low+slider.step*cast(int)round(element.knobPosition*(slider.high-slider.low)/slider.step));
 				result=true;
 				return;
 			}
@@ -3301,7 +3339,13 @@ final class SacScene: Scene{
 						enableMenu();
 					}
 					break;
-				case gammaCorrectionPlus,gammaCorrectionMinus,screenShot: unsupported(); break;
+				case gammaCorrectionPlus,gammaCorrectionMinus: // (Sacrifice.exe 0x462bb2: steps of 0.1)
+					import std.math: round;
+					auto value=cast(int)round(1000.0f*options.gamma)+(command==gammaCorrectionPlus?100:-100);
+					options.gamma=0.001f*min(max(value,1000),2000);
+					updateGamma();
+					break;
+				case screenShot: unsupported(); break;
 				// formations
 				case semicircleFormation:
 					controller.addCommand(Command!DagonBackend(renderSide,camera.target,Formation.semicircle));
@@ -4419,7 +4463,16 @@ final class SacScene: Scene{
 		restartGameCallback();
 	}
 
+	GammaFilter gammaFilter;
+	enum defaultGamma=1.3f; // (the original's default, as the image without correction)
+	void updateGamma(){
+		if(!gammaFilter) return;
+		gammaFilter.exponent=defaultGamma/max(0.1f,options.gamma);
+		import std.math: abs;
+		gammaFilter.enabled=abs(gammaFilter.exponent-1.0f)>1e-4f;
+	}
 	override void onUpdate(Duration dt){
+		if(gammaFilter) gammaFilter.inputBuffer=null; // (the filter before it can change, e.g. antialiasing; it is set again when it renders)
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
 		if(leaveGamePending){
