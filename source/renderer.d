@@ -4110,14 +4110,41 @@ struct Renderer(B){
 		auto right=xmnux.next[Xmnl.Dir.right];
 		if(right!=-1) renderIcon(transformTag(sacXmenu.entries[right].xmnu.tag),Vector2f(scale,0.0f));
 	}
+	// the X-menu and the cursor are drawn pixel-perfectly (renderHudPart) at the mouse position, so they still move smoothly
+	enum xmenuPartSize=104, cursorPartWidth=32, cursorPartHeight=36; // (icons of 32 and sparkles of 40 around the center; cursor icon 4 lower)
 	void renderCursor(int size,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
-		if(info.mouse.xmenuVisible) renderXmenu(info,rc);
-		float scale=size==-1?32*info.hudScaling:size;
+		if(info.mouse.xmenuVisible){
+			auto position=Vector2f(info.mouse.xmenuOffsetX,info.mouse.xmenuOffsetY)-0.5f*info.hudScaling*Vector2f(xmenuPartSize,xmenuPartSize);
+			renderHudPart(position,xmenuPartSize,xmenuPartSize,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderXmenu(info,rc); });
+		}
 		if(state&&info.mouse.target.location.among(TargetLocation.minimap,TargetLocation.scene)&&
 		   info.mouse.target.id&&!state.isValidTarget(info.mouse.target.id,info.mouse.target.type))
 			info.mouse.target=Target.init;
+		auto cursorScale=size==-1?info.hudScaling:size/32.0f;
+		auto cursorPosition=Vector2f(info.mouse.x-0.5f*cursorScale*cursorPartWidth,info.mouse.y);
+		if(info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging) cursorPosition.y-=1.0f;
+		renderHudPart(cursorPosition,cursorPartWidth,cursorPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+			renderCursorIcons(hudPart.active?-1:size,info,rc);
+		},cursorScale);
+		if(info.mouseSparkles.length){
+			float scale=size==-1?32*info.hudScaling:size;
+			auto mat=sacCursor.sparkleMaterial;
+			mat.bind(rc);
+			scope(exit) mat.unbind(rc);
+			foreach(ref sparkle;info.mouseSparkles.data){
+				auto spposition=Vector3f(sparkle.x,sparkle.y,0);
+				auto spscaling=Vector3f(scale,-scale,1.0f);
+				mat.backend.setTransformationScaled(spposition, Quaternionf.identity(), spscaling, rc);
+				auto mesh=sacCursor.getSparkleMesh(sparkle.frame);
+				mesh.render(rc);
+			}
+		}
+	}
+	// the cursor and the icon below it (in the coordinates of its HUD part: the mouse at the top center)
+	void renderCursorIcons(int size,ref RenderInfo!B info,B.RenderContext rc){
+		float scale=size==-1?32*info.hudScaling:size;
 		auto position=Vector3f(info.mouse.x-0.5f*scale,info.mouse.y,0);
-		if(info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging) position.y-=1.0f;
+		if(!hudPart.active&&info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging) position.y-=1.0f;
 		auto scaling=Vector3f(scale,scale,1.0f);
 		if(info.mouse.status==Mouse!B.Status.icon&&!info.mouse.dragging){
 			auto iconPosition=position+Vector3f(0.0f,4.0f/32.0f*scale,0.0f);
@@ -4151,18 +4178,6 @@ struct Renderer(B){
 		material.backend.setTransformationScaled(position, Quaternionf.identity(), scaling, rc);
 		quad.render(rc);
 		material.unbind(rc);
-		if(info.mouseSparkles.length){
-			auto mat=sacCursor.sparkleMaterial;
-			mat.bind(rc);
-			scope(exit) mat.unbind(rc);
-			foreach(ref sparkle;info.mouseSparkles.data){
-				auto spposition=Vector3f(sparkle.x,sparkle.y,0);
-				auto spscaling=Vector3f(scale,-scale,1.0f);
-				mat.backend.setTransformationScaled(spposition, Quaternionf.identity(), spscaling, rc);
-				auto mesh=sacCursor.getSparkleMesh(sparkle.frame);
-				mesh.render(rc);
-			}
-		}
 	}
 
 	SacCursor!B sacCursor;
@@ -4201,22 +4216,26 @@ struct Renderer(B){
 		triggerContinueIcon=B.makeInterfaceTexture(loadTXTR("extracted/main/MAIN.WAD!/icon.FLDR/Mnxt.ICON"));
 		border=B.makeCreatureFrame();
 		sacHud=new SacHud!B();
-		selectionRoster=B.makeSubQuad(-63.5f/128.0f,0.0f,63.5f/128.0f,2.0f);
+		// (the HUD drawn pixel-perfectly, see renderHudPart: whole texels, without the insets against the neighboring texels that
+		// linear filtering at the screen's scale shows)
+		auto pixelPerfect=pixelPerfectForms;
+		selectionRoster=pixelPerfect?B.makeSubQuad(-64.0f/128.0f,0.0f,64.0f/128.0f,2.0f):B.makeSubQuad(-63.5f/128.0f,0.0f,63.5f/128.0f,2.0f);
 		healthColorTexture=B.makeInterfaceTexture(makeOnePixelImage(healthColor));
 		manaColorTexture=B.makeInterfaceTexture(makeOnePixelImage(manaColor));
 		minimapFrame=B.makeSubQuad(0.5f,0.5f,1.5f,1.5f);
 		minimapCompass=B.makeSubQuad(101.0f/128.0f,24.0f/128.0f,122.0f/128.0f,3.0f/128.0f);
 		statsFrame=B.makeStatsFrame();
-		creatureTab=B.makeSubQuad(1.0f/128.0f,0.0f,47.0f/128,48.0f/128.0f);
-		spellTab=B.makeSubQuad(49.0f/128.0f,0.0f,95.0f/128.0f,48.0f/128.0f);
-		structureTab=B.makeSubQuad(1.0f/128.0f,48.0f/128.0f,47.0f/128,96.0f/128.0f);
-		tabSelector=B.makeSubQuad(49.0f/128.0f,48.0f/128.0f,95.0f/128,96.0f/128.0f);
+		auto tabInset=pixelPerfect?0.0f:1.0f/128.0f; // (48×48 texels each)
+		creatureTab=B.makeSubQuad(tabInset,0.0f,48.0f/128-tabInset,48.0f/128.0f);
+		spellTab=B.makeSubQuad(48.0f/128.0f+tabInset,0.0f,96.0f/128.0f-tabInset,48.0f/128.0f);
+		structureTab=B.makeSubQuad(tabInset,48.0f/128.0f,48.0f/128-tabInset,96.0f/128.0f);
+		tabSelector=B.makeSubQuad(48.0f/128.0f+tabInset,48.0f/128.0f,96.0f/128-tabInset,96.0f/128.0f);
 		creaturePage=B.makeSubQuad(0.0f,0.0f,0.5f,0.5f);
 		spellPage=B.makeSubQuad(0.5f,0.0f,1.0f,0.5f);
 		structurePage=B.makeSubQuad(0.0f,0.5f,0.5f,1.0f);
 		cooldown=B.makeCooldown();
 		spellbookFrame1=B.makeSubQuad(0.5f,40.0f/128.0f,0.625f,48.0f/128.0f);
-		spellbookFrame2=B.makeSubQuad(80.5f/128.0f,32.5f/128.0f,1.0f,48.0f/128.0f);
+		spellbookFrame2=pixelPerfect?B.makeSubQuad(80.0f/128.0f,32.0f/128.0f,1.0f,48.0f/128.0f):B.makeSubQuad(80.5f/128.0f,32.5f/128.0f,1.0f,48.0f/128.0f);
 		assert(!!sacSoul.texture);
 		hudSoulMaterial=B.makeMaterial(B.hudMaterialBackend2);
 		hudSoulMaterial.blending=B.Blending.Transparent;
@@ -4287,9 +4306,11 @@ struct Renderer(B){
 	}
 	void setFontColor(SacFont!B font,Color4f color){
 		auto type=font.type;
+		fontColors[type]=color; // (for text drawn later, see deferHudText)
 		if(fonts[type]) fonts[type].setColor(color);
 		else B.colorHUDMaterialBackend.setColor(color);
 	}
+	Color4f[FontType.max+1] fontColors;
 	static Vector2f getFreetypeOffset(SacFont!B font){
 		auto type=font.type;
 		final switch(type)with(FontType){
@@ -4305,11 +4326,13 @@ struct Renderer(B){
 	}
 	void drawText(SacFont!B font,const(char)[] text,float left,float top,FormatSettings settings,ref RenderInfo!B info,B.RenderContext rc){
 		auto type=font.type;
+		if(hudPart.active&&fonts[type]){ deferHudText(font,text,left,top,settings); return; } // (at screen resolution)
 		void drawLetter1(dchar c,B.SubQuad mesh,float x,float y,float width,float height){
 			B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(x,y,0.0f),Quaternionf.identity(),Vector3f(width,height,0.0f),rc);
 			mesh.render(rc);
 		}
 		if(!fonts[type]){
+			if(hudPart.active) left=floor(left), top=floor(top); // (whole pixels of the HUD texture)
 			font.write!drawLetter1(text,left,top,settings);
 		}else{
 			/+unbindFont(font,rc);
@@ -4370,6 +4393,83 @@ struct Renderer(B){
 				}
 				font.write!drawLetter3(text,left+ftOffset.x,top+ftOffset.y,settings);
 			}
+		}
+	}
+
+	// HUD drawn pixel-perfectly (with the forms, pixelPerfectForms): a part of the HUD is drawn at its native size (480 lines,
+	// hudScaling 1) into the form texture, which is then drawn scaled to the screen with the form filter (--form-filter), as the
+	// forms (renderForm). Text of fonts with a high-resolution version is drawn afterwards at screen resolution (deferHudText).
+	// draw gets the coordinates of the part: info.width and info.height are its native size, the mouse is relative to it
+	static struct HudPart{
+		bool active=false;
+		Vector2f position; // of the part on the screen
+		float scale; // screen pixels per native pixel
+	}
+	HudPart hudPart;
+	static struct DeferredHudText{
+		SacFont!B font;
+		size_t start,end; // in deferredHudTextData
+		Vector2f position;
+		FormatSettings settings;
+		Color4f color;
+	}
+	Array!DeferredHudText deferredHudTexts;
+	Array!char deferredHudTextData;
+	void deferHudText(SacFont!B font,const(char)[] text,float left,float top,FormatSettings settings){
+		auto start=deferredHudTextData.length;
+		foreach(c;text) deferredHudTextData~=c;
+		settings.scale*=hudPart.scale;
+		settings.maxWidth*=hudPart.scale;
+		auto position=hudPart.position+hudPart.scale*Vector2f(left,top);
+		deferredHudTexts~=DeferredHudText(font,start,deferredHudTextData.length,position,settings,fontColors[font.type]);
+	}
+	static struct SavedHudCoordinates{
+		int cameraWidth,cameraHeight;
+		float hudScaling,mouseX,mouseY,xmenuOffsetX,xmenuOffsetY;
+		int windowWidth,windowHeight;
+		float screenScaling;
+	}
+	void renderHudPart(Vector2f position,int width,int height,ref RenderInfo!B info,B.RenderContext rc,scope void delegate(ref RenderInfo!B,B.RenderContext) draw,float scale=float.nan){
+		import std.math: isNaN;
+		if(!pixelPerfectForms||hudPart.active||width<=0||height<=0){ draw(info,rc); return; }
+		if(isNaN(scale)) scale=info.hudScaling;
+		auto saved=SavedHudCoordinates(info.camera.width,info.camera.height,info.hudScaling,info.mouse.x,info.mouse.y,info.mouse.xmenuOffsetX,
+		                               info.mouse.xmenuOffsetY,info.windowWidth,info.windowHeight,info.screenScaling);
+		info.camera.width=width;
+		info.camera.height=height;
+		info.hudScaling=1.0f;
+		info.mouse.x=(info.mouse.x-position.x)/scale;
+		info.mouse.y=(info.mouse.y-position.y)/scale;
+		info.mouse.xmenuOffsetX=(info.mouse.xmenuOffsetX-position.x)/scale;
+		info.mouse.xmenuOffsetY=(info.mouse.xmenuOffsetY-position.y)/scale;
+		info.windowWidth=width; // (scissor rectangles in the texture)
+		info.windowHeight=height;
+		info.screenScaling=1.0f;
+		hudPart=HudPart(true,position,scale);
+		deferredHudTexts.length=0;
+		deferredHudTextData.length=0;
+		auto partRc=B.beginHudTexture(width,height,rc);
+		draw(info,partRc);
+		B.endHudTexture();
+		hudPart=HudPart.init;
+		with(saved){
+			info.camera.width=cameraWidth;
+			info.camera.height=cameraHeight;
+			info.hudScaling=hudScaling;
+			info.mouse.x=mouseX;
+			info.mouse.y=mouseY;
+			info.mouse.xmenuOffsetX=xmenuOffsetX;
+			info.mouse.xmenuOffsetY=xmenuOffsetY;
+			info.windowWidth=windowWidth;
+			info.windowHeight=windowHeight;
+			info.screenScaling=screenScaling;
+		}
+		B.drawFormTexture(position,scale*Vector2f(width,height),rc);
+		foreach(ref text;deferredHudTexts.data){
+			bindFont(text.font,rc);
+			setFontColor(text.font,text.color);
+			drawText(text.font,deferredHudTextData.data[text.start..text.end],text.position.x,text.position.y,text.settings,info,rc);
+			unbindFont(text.font,rc);
 		}
 	}
 
@@ -4770,14 +4870,21 @@ struct Renderer(B){
 		triggerBeaconIndices.length=0;
 		B.drawMinimapInstances(sacHud.minimapIcons,minimapInstances.data,rc);
 		material.unbind(rc);
-		material=sacHud.frameMaterial;
+		B.scissor(0+xOffset,0+yOffset,cast(int)(info.width*info.screenScaling),cast(int)(info.height*info.screenScaling));
+	}
+	// the frame and the compass of the minimap (drawn pixel-perfectly as a HUD part, the map itself is drawn at screen resolution,
+	// see renderHUD); mapCenter and radius are in the coordinates of info
+	void renderMinimapFrame(Vector3f mapCenter,float radius,ref RenderInfo!B info,B.RenderContext rc){
+		auto mapRotation=facingQuaternion(-degtorad(info.camera.turn));
+		auto scaling=Vector3f(2.0f*radius,2.0f*radius,0f);
+		auto position=mapCenter-0.5f*scaling;
+		auto material=sacHud.frameMaterial;
 		material.bind(rc);
 		material.backend.setTransformationScaled(position, Quaternionf.identity(), scaling, rc);
 		minimapFrame.render(rc);
 		auto compassScaling=0.8f*info.hudScaling*Vector3f(21.0f,21.0f,0.0f);
 		auto compassPosition=mapCenter+rotate(mapRotation,Vector3f(0.0f,radius-3.0f*info.hudScaling,0.0f)-0.5f*compassScaling);
 		material.backend.setTransformationScaled(compassPosition, mapRotation, compassScaling, rc);
-		B.scissor(0+xOffset,0+yOffset,cast(int)(info.width*info.screenScaling),cast(int)(info.height*info.screenScaling));
 		minimapCompass.render(rc);
 		material.unbind(rc);
 	}
@@ -4986,7 +5093,11 @@ struct Renderer(B){
 		material=sacHud.spellReadyMaterial;
 		foreach(i,entry;enumerate(spells)){
 			if(entry.readyFrame>=16*updateAnimFactor) continue;
-			if(!bound){ material.bind(rc); bound=true; }
+			if(!bound){
+				material.bind(rc);
+				if(hudPart.active) B.enableAdditive(); // (keeps the coverage of the HUD texture)
+				bound=true;
+			}
 			auto flarePosition=Vector3f((i+0.5f)*pageScaling.x,info.height-0.5f*pageScaling.y,0.0f);
 			auto flareScaling=hudScaling*Vector3f(48.0f,48.0f,0.0f);
 			flareScaling.y*=-1.0f;
@@ -5004,21 +5115,80 @@ struct Renderer(B){
 		if(!info.camera.target) return false;
 		return .spellbookVisible(info.camera.target,state);
 	}
+	// the parts of the HUD, drawn pixel-perfectly with renderHudPart: their native size and where they are on the screen
+	// (the minimap, the stats and the spellbook are at the edges of the screen, the selection roster is centered vertically)
+	enum minimapPartSize=160, minimapPartMargin=8, statsPartWidth=128, statsPartHeight=96, rosterPartWidth=140, rosterPartHeight=256, spellbookPartHeight=80;
+	// number of souls, in the soul counter of the stats (renderHUD)
+	void renderSoulCount(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		if(info.renderSide!=-1&&statsVisible(state,info)&&!(state.trig.hiddenInterfaceElements&TriggerInterfaceBit.soulCounter)){
+			if(auto wizard=state.getWizard(info.camera.target)){
+				auto font=SacFont!B.get(FontType.fn10);
+				char[32] buffer='\0';
+				import std.format: formattedWrite;
+				buffer[].formattedWrite!"%d"(wizard.souls);
+				import std.algorithm;
+				auto text=buffer[0..buffer[].countUntil('\0')];
+				FormatSettings settings = {flowType:FlowType.left, scale:info.hudScaling};
+				auto size=font.getSize(text,settings);
+				// TODO: get rid of code duplication
+				auto scaling0=Vector2f(64.0f,96.0f);
+				scaling0*=info.hudScaling;
+				auto scaling1=Vector3f(32.0f,96.0f);
+				scaling1*=info.hudScaling;
+				auto position0=Vector2f(info.width-2*scaling1.x-0.5f*scaling0.x,0.5f*scaling0.y);
+				auto soulPositionDark=position0-0.5f*size;
+				if(hudPart.active) soulPositionDark=Vector2f(floor(soulPositionDark.x),floor(soulPositionDark.y)); // (whole pixels, the light text one up and left)
+				bindFont(font,rc);
+				//B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,1.0f));
+				//font.write!drawLetter(text,soulPositionDark.x,soulPositionDark.y,settings);
+				setFontColor(font,Color4f(0.0f,0.0f,0.0f,1.0f));
+				drawText(font,text,soulPositionDark.x,soulPositionDark.y,settings,info,rc);
+				auto soulPosition=position0-0.5f*(size+info.hudScaling);
+				//B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
+				//font.write!drawLetter(text,soulPosition.x,soulPosition.y,settings);
+				setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+				drawText(font,text,soulPosition.x,soulPosition.y,settings,info,rc);
+				unbindFont(font,rc);
+			}
+		}
+	}
 	void renderHUD(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		auto hidden=state.trig.hiddenInterfaceElements;
-		if(!(hidden&TriggerInterfaceBit.minimap)) renderMinimap(state,info,rc);
-		else minimapTarget=Target.init;
+		auto hudScaling=info.hudScaling;
+		if(!(hidden&TriggerInterfaceBit.minimap)){
+			renderMinimap(state,info,rc);
+			if(info.minimapVisible){
+				// (the compass reaches out of the square of the minimap)
+				enum size=minimapPartSize+2*minimapPartMargin, nativeRadius=0.5f*minimapPartSize, center=minimapPartMargin+nativeRadius;
+				auto position=Vector2f(info.width,info.height)-hudScaling*Vector2f(minimapPartSize+minimapPartMargin,minimapPartSize+minimapPartMargin);
+				auto mapCenter=Vector3f(info.width,info.height,0.0f)-minimapRadius(info)*Vector3f(1.0f,1.0f,0.0f);
+				renderHudPart(position,size,size,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+					if(hudPart.active) renderMinimapFrame(Vector3f(center,center,0.0f),nativeRadius,info,rc);
+					else renderMinimapFrame(mapCenter,minimapRadius(info),info,rc);
+				});
+			}
+		}else minimapTarget=Target.init;
 		if(!info.hudVisible) return;
 		if(info.renderSide!=-1){
-			if(statsVisible(state,info)&&(hidden&(TriggerInterfaceBit.statusBar|TriggerInterfaceBit.soulCounter))!=(TriggerInterfaceBit.statusBar|TriggerInterfaceBit.soulCounter))
-				renderStats(state,info,rc);
-			if(!(hidden&TriggerInterfaceBit.selectionList)) renderSelectionRoster(state,info,rc);
-			else{
+			if(statsVisible(state,info)&&(hidden&(TriggerInterfaceBit.statusBar|TriggerInterfaceBit.soulCounter))!=(TriggerInterfaceBit.statusBar|TriggerInterfaceBit.soulCounter)){
+				auto position=Vector2f(info.width-hudScaling*statsPartWidth,0.0f);
+				renderHudPart(position,statsPartWidth,statsPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+					renderStats(state,info,rc);
+					renderSoulCount(state,info,rc);
+				});
+			}
+			if(!(hidden&TriggerInterfaceBit.selectionList)){
+				auto position=Vector2f(0.0f,0.5f*(info.height-hudScaling*rosterPartHeight));
+				renderHudPart(position,rosterPartWidth,rosterPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderSelectionRoster(state,info,rc); });
+			}else{
 				selectionRosterTarget=Target.init;
 				selectionRosterTargetAbility=null;
 			}
-			if(!(hidden&TriggerInterfaceBit.spellList)&&spellbookVisible(state,info)) renderSpellbook(state,info,rc);
-			else{
+			if(!(hidden&TriggerInterfaceBit.spellList)&&spellbookVisible(state,info)){
+				auto position=Vector2f(0.0f,info.height-hudScaling*spellbookPartHeight);
+				auto width=cast(int)ceil(info.width/hudScaling);
+				renderHudPart(position,width,spellbookPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderSpellbook(state,info,rc); });
+			}else{
 				spellbookTarget=Target.init;
 				spellbookTargetSpell=null;
 			}
@@ -5029,45 +5199,47 @@ struct Renderer(B){
 		auto font=SacFont!B.get(FontType.fnwt);
 		auto hudScaling=info.hudScaling;
 		auto cursor=Vector3f(info.mouse.x, info.mouse.y, 0.0f);
-		FormatSettings settings = {flowType:FlowType.left, scale:hudScaling};
-		auto size=font.getSize(text,settings)+Vector2f((3.0f+3.0f)*hudScaling,(2.0f+4.0f)*hudScaling);
-		auto boxScale=Vector3f(size.x,size.y, 0.0f);
+		FormatSettings nativeSettings = {flowType:FlowType.left, scale:1.0f};
+		auto nativeSize=font.getSize(text,nativeSettings)+Vector2f(3.0f+3.0f,2.0f+4.0f);
+		auto boxScale=hudScaling*Vector3f(nativeSize.x,nativeSize.y,0.0f);
 		auto offset=Vector3f(cursorSize==-1?16*hudScaling:0.5f*cursorSize,yoffset*hudScaling, 0.0f);
 		if(info.mouse.x+offset.x+boxScale.x>info.width) offset.x=-boxScale.x;
 		auto upperLeft=cursor+offset;
 		upperLeft.y=min(upperLeft.y,info.height-boxScale.y);
 		upperLeft.y=max(upperLeft.y,0.0f);
-		B.colorHUDMaterialBackend.bind(null,rc);
-		B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
-		B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,0.68f));
-		B.colorHUDMaterialBackend.setTransformationScaled(upperLeft,Quaternionf.identity(),boxScale,rc);
-		quad.render(rc);
-		B.colorHUDMaterialBackend.unbind(null,rc);
-		/+B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
-		B.colorHUDMaterialBackend.bindDiffuse(font.texture);
-		void drawLetter(dchar c,B.SubQuad mesh,float x,float y,float width,float height){
-			B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(x,y,0.0f),Quaternionf.identity(),Vector3f(width,height,0.0f),rc);
-			mesh.render(rc);
-		}+/
-		auto textPos=upperLeft+Vector3f(3.0f*hudScaling,2.0f*hudScaling);
-		bindFont(font,rc);
-		if(lineColors){
-			foreach(i,line;enumerate(text.splitter('\n'))){
-				//B.colorHUDMaterialBackend.setColor(lineColors[i]);
-				//font.write!drawLetter(line,textPos.x,textPos.y+i*hudScaling*font.lineHeight,settings);
-				setFontColor(font,lineColors[i]);
-				drawText(font,line,textPos.x,textPos.y+i*hudScaling*font.lineHeight,settings,info,rc);
+		// (a HUD part, renderHudPart: the box at the top left)
+		renderHudPart(upperLeft.xy,cast(int)ceil(nativeSize.x),cast(int)ceil(nativeSize.y),info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+			auto hudScaling=info.hudScaling;
+			auto boxPosition=hudPart.active?Vector3f(0.0f,0.0f,0.0f):upperLeft;
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
+			B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,0.68f));
+			B.colorHUDMaterialBackend.setTransformationScaled(boxPosition,Quaternionf.identity(),hudScaling*Vector3f(nativeSize.x,nativeSize.y,0.0f),rc);
+			quad.render(rc);
+			B.colorHUDMaterialBackend.unbind(null,rc);
+			FormatSettings settings = {flowType:FlowType.left, scale:hudScaling};
+			auto textPos=boxPosition+Vector3f(3.0f*hudScaling,2.0f*hudScaling);
+			bindFont(font,rc);
+			if(lineColors){
+				foreach(i,line;enumerate(text.splitter('\n'))){
+					setFontColor(font,lineColors[i]);
+					drawText(font,line,textPos.x,textPos.y+i*hudScaling*font.lineHeight,settings,info,rc);
+				}
+			}else{
+				setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+				drawText(font,text,textPos.x,textPos.y,settings,info,rc);
 			}
-		}else{
-			//font.write!drawLetter(text,textPos.x,textPos.y,settings);
-			setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
-			drawText(font,text,textPos.x,textPos.y,settings,info,rc);
-		}
-		unbindFont(font,rc);
+			unbindFont(font,rc);
+		});
 	}
 
+	enum topLeftPartHeight=36; // (the FPS box and the status label below it, renderHudPart)
 	void renderFPS(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.fpsVisible) return;
+		if(pixelPerfectForms&&!hudPart.active){
+			renderHudPart(Vector2f(0.0f,0.0f),cast(int)ceil(info.width/info.hudScaling),topLeftPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderFPS(info,rc); });
+			return;
+		}
 		import std.format: sformat;
 		char[32] buffer;
 		auto text=sformat(buffer[],"%s fps",info.fps);
@@ -5093,6 +5265,10 @@ struct Renderer(B){
 
 	void renderStatusLabel(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.statusLabel.length) return;
+		if(pixelPerfectForms&&!hudPart.active){
+			renderHudPart(Vector2f(0.0f,0.0f),cast(int)ceil(info.width/info.hudScaling),topLeftPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderStatusLabel(info,rc); });
+			return;
+		}
 		auto font=SacFont!B.get(FontType.fndb);
 		auto hudScaling=info.hudScaling;
 		FormatSettings settings={flowType:FlowType.left, scale:hudScaling};
@@ -5595,37 +5771,7 @@ struct Renderer(B){
 		}+/
 		/*FormatSettings testSettings = {flowType: FlowType.left, scale: 2.0f*info.hudScaling, maxWidth: 0.5f*info.width};
 		font.write!drawLetter("Test.",0.0f,0.0f,testSettings);*/
-		// number of souls
-		if(info.renderSide!=-1&&statsVisible(state,info)&&!(state.trig.hiddenInterfaceElements&TriggerInterfaceBit.soulCounter)){
-			if(auto wizard=state.getWizard(info.camera.target)){
-				auto font=SacFont!B.get(FontType.fn10);
-				char[32] buffer='\0';
-				import std.format: formattedWrite;
-				buffer[].formattedWrite!"%d"(wizard.souls);
-				import std.algorithm;
-				auto text=buffer[0..buffer[].countUntil('\0')];
-				FormatSettings settings = {flowType:FlowType.left, scale:info.hudScaling};
-				auto size=font.getSize(text,settings);
-				// TODO: get rid of code duplication
-				auto scaling0=Vector2f(64.0f,96.0f);
-				scaling0*=info.hudScaling;
-				auto scaling1=Vector3f(32.0f,96.0f);
-				scaling1*=info.hudScaling;
-				auto position0=Vector2f(info.width-2*scaling1.x-0.5f*scaling0.x,0.5f*scaling0.y);
-				auto soulPositionDark=position0-0.5f*size;
-				bindFont(font,rc);
-				//B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,1.0f));
-				//font.write!drawLetter(text,soulPositionDark.x,soulPositionDark.y,settings);
-				setFontColor(font,Color4f(0.0f,0.0f,0.0f,1.0f));
-				drawText(font,text,soulPositionDark.x,soulPositionDark.y,settings,info,rc);
-				auto soulPosition=position0-0.5f*(size+info.hudScaling);
-				//B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
-				//font.write!drawLetter(text,soulPosition.x,soulPosition.y,settings);
-				setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
-				drawText(font,text,soulPosition.x,soulPosition.y,settings,info,rc);
-				unbindFont(font,rc);
-			}
-		}
+		// (the number of souls: renderSoulCount, drawn with the stats)
 		static Array!char triggerBuffer;
 		if(state&&B.scene){
 			auto controller=B.scene.controller; // TODO: pass this in some other way?
