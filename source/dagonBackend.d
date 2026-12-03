@@ -949,6 +949,10 @@ final class SacScene: Scene{
 		return -1;
 	}
 	// slot elements: god (button), team (icon), ready or not (icon), taking the slot (its number icon), computer players (type icon)
+	// as the original, the pictures of a slot (number, type, team, ready) react when the mouse button is pressed,
+	// the buttons (name, god) when it is released
+	static bool isLobbyPressPicture(char[4] id){ return !!id.among("munp","epyt","maet","yder"); }
+	bool lobbyPressHandled=false; // (its release is ignored)
 	static bool lobbySlotAction(char[4] id,int slot,out LobbyAction action){
 		switch(id){
 			case "_dog": action=LobbyAction(LobbyActionType.nextGod,slot); return true;
@@ -1315,6 +1319,7 @@ final class SacScene: Scene{
 		if(mouse.x<position.x||mouse.y<position.y||mouse.y>=position.y+size.y) return;
 		auto map=Renderer!DagonBackend.lobbyConfigurationLineAt(info.gameSettingsMaps.data,size,info.gameSettingsMapScroll,mouse.y-position.y);
 		if(map==-1||map>=gameSettingsMapPaths.length) return;
+		playMenuActionSound(); // (as the original)
 		info.gameSettingsMapSelection=map;
 		info.gameSettingsMapFilename=gameSettingsMapPaths[map];
 		if(scenarioFormOpen) scenarioMapClicked(map);
@@ -1350,9 +1355,20 @@ final class SacScene: Scene{
 				}
 				return;
 			}
+			if(element.id=="pam_") element.picture="PRVS"; // (the chosen map)
+		});
+		showGameSettings(true);
+		gameSettingsLobby=lobbyView.data.settings;
+		gameSettingsLobbyMap.assign(lobbyView.data.map.data);
+	}
+	// checkboxes and the parameter of the game type from gameSettings (the parameter only with setParameter, as it is entered as text)
+	void showGameSettings(bool setParameter){
+		forEachGameSettingsElement((int i,int slider){
+			if(slider!=-1) return;
+			auto element=&forms[$-1].elements[i];
 			with(gameSettings) switch(element.id){
-				case "pam_": element.picture="PRVS"; break; // (the chosen map)
 				case "##TG":
+					if(!setParameter) break;
 					import std.format: sformat;
 					char[16] buffer;
 					setElementText(*element,sformat(buffer[],"%d",gameModeParam));
@@ -1371,7 +1387,26 @@ final class SacScene: Scene{
 				default: break;
 			}
 		});
+		syncGameSettingsSliders();
 		updateGameSettingsForm();
+	}
+	// settings changed in the lobby while the form is open (by chat commands) are shown in it, other changes made in the form are kept
+	LobbySettings gameSettingsLobby; // (the lobby's settings when the form was opened or last followed)
+	util.Array!char gameSettingsLobbyMap;
+	void followLobbySettings(){
+		if(!gameSettingsFormOpen||!lobbyView.data) return;
+		auto data=lobbyView.data;
+		bool mapChanged=gameSettingsLobbyMap.data!=data.map.data;
+		if(data.settings is gameSettingsLobby&&!mapChanged) return;
+		bool parameterChanged=data.settings.gameModeParam!=gameSettingsLobby.gameModeParam;
+		foreach(i,ref field;gameSettings.tupleof)
+			if(!(data.settings.tupleof[i] is gameSettingsLobby.tupleof[i])) field=data.settings.tupleof[i];
+		gameSettingsLobby=data.settings;
+		if(mapChanged){
+			gameSettingsLobbyMap.assign(data.map.data);
+			selectCurrentGameSettingsMap();
+		}
+		showGameSettings(parameterChanged);
 	}
 	// shows the game type, its parameter and the values of the sliders
 	void updateGameSettingsForm(){
@@ -1480,6 +1515,7 @@ final class SacScene: Scene{
 			return;
 		}
 		updateLobbyConfiguration();
+		followLobbySettings();
 		updateGameSettingsMapScrollbar();
 		if(lobbyBootSlot!=-1&&data.slotOf(lobbyBootPlayer)!=lobbyBootSlot) closeLobbyBootForm(); // (the player left or moved)
 		auto numSlots=to!int(data.slots.length);
@@ -2665,6 +2701,9 @@ final class SacScene: Scene{
 		ref activeElement(){ return form.activeElement; }
 		mouse.target=renderer.formTarget; // (found by the last drawing of the forms; the cursor update may be a frame older, see deferClicksOnMovedMouse)
 		if(!formTargetValid()) mouse.target=Target.init;
+		auto anyUp=mouseButtonUp[MB_LEFT]+mouseButtonUp[MB_MIDDLE]+mouseButtonUp[MB_RIGHT];
+		bool skipRelease=lobbyPressHandled&&anyUp!=0; // (the release of a press that was already handled)
+		if(anyUp!=0) lobbyPressHandled=false;
 		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
 			auto elementIndex=mouse.target.elementIndex;
@@ -2681,13 +2720,18 @@ final class SacScene: Scene{
 					pressSlider(formIndex,elementIndex);
 				if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
+				if(form.sacForm.tag=="ybol"&&element.type==.form.ElementType.picture&&isLobbyPressPicture(element.id)){
+					if(lobbyElementClicked(elementIndex)) playMenuActionSound();
+					lobbyPressHandled=anyUp==0;
+					skipRelease=true;
+				}
 				if(formIndex>=forms.length) return;
 			}
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
 			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
 				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
-			if(mbUp!=0&&!scrollbarPressed){
+			if(mbUp!=0&&!scrollbarPressed&&!skipRelease){
 				if(elementIndex==form.activeIndex){
 					if(element.activate()){
 						playFormElementSound(formIndex,form.activeIndex);
