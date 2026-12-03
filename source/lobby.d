@@ -58,6 +58,7 @@ enum LobbyActionType{
 	setSettings, // host: the settings of the game (game settings form, chat commands /souls, /level, /randomgods)
 	shuffle, // host: shuffles the players and computer players among the slots of the game (chat command /shuffle)
 	setMap, // host: changes the map (chat command /map name)
+	propose, // other players: a setting command for the host to accept (/accept)
 }
 struct LobbyAction{
 	LobbyActionType type;
@@ -283,6 +284,7 @@ struct LobbyData{
 			case start: return host;
 			case setSettings,shuffle: return host;
 			case setMap: return host&&action.text.length&&action.text.length<=chatMessageLimit;
+			case propose: return !host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case whisper:
 				if(action.slot<0||action.slot>=slots.length) return false;
 				if(slots[action.slot].type!=LobbySlotType.human||slots[action.slot].player==player) return false;
@@ -1453,10 +1455,10 @@ class Lobby(B){
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
-	// and the host's settings: "/souls n", "/level n" (starting souls and level of all wizards), "/randomgods" (on or off), "/shuffle" (the slots),
-	// "/map name"
+	// the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
-	bool chatCommand(ref LobbyAction action){
+	Array!char proposal; // (host: the last proposal of another player)
+	bool chatCommand(ref LobbyAction action,ref Options options){
 		import std.uni: icmp;
 		if(action.type!=LobbyActionType.chat) return true;
 		auto command=action.text.data.findSplit(" ");
@@ -1495,56 +1497,170 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
-		if(isCommand("/map")){
+		if(isCommand("/help","/?")){
+			B.lobbyChat("Commands: /me text, /kick name, /whisper name text.");
+			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
+			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
+			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");
+			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
+			B.lobbyChat("switches (on, off, or nothing to switch): /randomaltar, /randomgods,");
+			B.lobbyChat("/friendlyfire, /alliedsouls, /alliedvision, /bluesouls, /alwaysgib,");
+			B.lobbyChat("/creatures, /mapsouls, /observers, /observerchat, /spellbooks.");
+			return false;
+		}
+		if(isCommand("/accept")){
 			if(!isHost){
-				B.lobbyChat("Only the host can change the map.");
+				B.lobbyChat("Only the host can accept a proposal.");
 				return false;
 			}
-			if(!rest.length){
-				B.lobbyChat("Usage: /map name");
+			if(!proposal.length){
+				B.lobbyChat("There is no proposal.");
 				return false;
 			}
-			action=LobbyAction(LobbyActionType.setMap,-1,Array!char(rest));
+			action=LobbyAction(LobbyActionType.chat,-1,move(proposal));
+			proposal=Array!char.init;
+			auto accepted=Array!char(action.text.data);
+			if(settingCommand(action)!=1) return false;
+			say(playerName(me,options)," accepts ",accepted.data,".");
 			return true;
 		}
-		if(isCommand("/shuffle")){
-			if(!isHost){
-				B.lobbyChat("Only the host can shuffle the slots.");
-				return false;
-			}
-			action=LobbyAction(LobbyActionType.shuffle);
-			return true;
-		}
-		if(isCommand("/souls","/level","/randomgods")){
-			if(!isHost){
-				B.lobbyChat("Only the host can change the settings.");
-				return false;
-			}
-			auto settings=data.settings;
-			if(isCommand("/randomgods")) settings.randomGods=!settings.randomGods;
-			else{
-				int value;
-				try value=to!int(rest);
-				catch(Exception e){
-					B.lobbyChat("Usage: ",command[0]," number");
-					return false;
-				}
-				if(isCommand("/souls")) settings.souls=max(0,value);
-				else{ // (within the level bounds)
-					settings.level=max(1,value);
-					if(settings.minLevel!=-1&&settings.minLevel>value) settings.minLevel=max(1,value);
-					if(settings.maxLevel!=-1&&settings.maxLevel<value) settings.maxLevel=value;
-				}
-			}
-			action=LobbyAction(LobbyActionType.setSettings);
-			action.settings=settings;
-			return true;
+		auto original=Array!char(action.text.data);
+		final switch(settingCommand(action)){
+			case 0: break;
+			case 1:
+				if(action.type==LobbyActionType.setSettings) say(playerName(me,options)," sets ",original.data,"."); // (the others see what changed)
+				return true;
+			case -1: return false;
 		}
 		if(command[0].startsWith("/")){
-			B.lobbyChat("Unknown command ",command[0]," (commands: /me, /kick, /whisper, host: /map, /shuffle, /souls, /level, /randomgods)");
+			B.lobbyChat("Unknown command ",command[0]," (/help: list of commands)");
 			return false;
 		}
 		return true;
+	}
+	// the settings of the game: "/map name", "/shuffle" (the slots), "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
+	// "/xp x" (experience rate), "/aidamage x", "/friendlydamage x", "/gibchance x", and switches (no argument: the other value), the other
+	// players propose the command to the host instead (the command is checked here, the map only by the host)
+	// returns 0: not a setting command, 1: action to send, -1: not sent (the line saying why is shown)
+	int settingCommand(ref LobbyAction action){
+		import std.uni: icmp, toLower;
+		auto text=action.text.data;
+		auto command=text.findSplit(" ");
+		auto rest=command[2].strip;
+		bool isCommand(scope string[] names...){
+			foreach(name;names) if(icmp(command[0],name)==0) return true;
+			return false;
+		}
+		int propose(){
+			action=LobbyAction(LobbyActionType.propose,-1,Array!char(text));
+			return 1;
+		}
+		if(isCommand("/map")){
+			if(!rest.length){
+				B.lobbyChat("Usage: /map name");
+				return -1;
+			}
+			if(!isHost) return propose();
+			action=LobbyAction(LobbyActionType.setMap,-1,Array!char(rest));
+			return 1;
+		}
+		if(isCommand("/shuffle")){
+			if(!isHost) return propose();
+			action=LobbyAction(LobbyActionType.shuffle);
+			return 1;
+		}
+		auto settings=data.settings;
+		bool* flag=null;
+		switch(toLower(command[0])){
+			case "/randomaltar": flag=&settings.shuffleSides; break;
+			case "/randomgods": flag=&settings.randomGods; break;
+			case "/friendlyfire": flag=&settings.friendlyFire; break;
+			case "/alliedsouls": flag=&settings.collectAlliedSouls; break;
+			case "/alliedvision": flag=&settings.alliedVision; break;
+			case "/bluesouls": flag=&settings.revealBlueSouls; break;
+			case "/alwaysgib": flag=&settings.alwaysGib; break;
+			case "/creatures": flag=&settings.mapCreatures; break;
+			case "/mapsouls": flag=&settings.mapSouls; break;
+			case "/observers": flag=&settings.observers; break;
+			case "/observerchat": flag=&settings.observerChat; break;
+			case "/spellbooks": flag=&settings.customSpellbooks; break;
+			default: break;
+		}
+		if(flag){
+			switch(toLower(rest)){
+				case "": *flag=!*flag; break;
+				case "on","yes","1": *flag=true; break;
+				case "off","no","0": *flag=false; break;
+				default:
+					B.lobbyChat("Usage: ",command[0]," [on|off]");
+					return -1;
+			}
+		}else if(isCommand("/mode")){
+			auto words=rest.findSplit(" ");
+			GameMode mode;
+			switch(toLower(words[0])){
+				case "skirmish": mode=GameMode.skirmish; break;
+				case "slaughter": mode=GameMode.slaughter; break;
+				case "domination": mode=GameMode.domination; break;
+				case "harvest","soulharvest": mode=GameMode.soulHarvest; break;
+				default:
+					B.lobbyChat("Usage: /mode skirmish|slaughter n|domination n|harvest n");
+					return -1;
+			}
+			if(settings.gameMode==GameMode.scenario){
+				B.lobbyChat("The game type of a scenario cannot be changed.");
+				return -1;
+			}
+			settings.gameMode=mode;
+			if(words[2].strip.length){
+				try settings.gameModeParam=to!int(words[2].strip);
+				catch(Exception e){
+					B.lobbyChat("Usage: /mode skirmish|slaughter n|domination n|harvest n");
+					return -1;
+				}
+			}
+		}else if(isCommand("/souls","/level","/minlevel","/maxlevel")){
+			int value;
+			try value=to!int(rest);
+			catch(Exception e){
+				B.lobbyChat("Usage: ",command[0]," number");
+				return -1;
+			}
+			if(isCommand("/souls")) settings.souls=max(0,value);
+			else if(isCommand("/level")){ // (within the level bounds)
+				settings.level=max(1,value);
+				if(settings.minLevel!=-1&&settings.minLevel>value) settings.minLevel=max(1,value);
+				if(settings.maxLevel!=-1&&settings.maxLevel<value) settings.maxLevel=value;
+			}else if(isCommand("/minlevel")){ // (the bounds snap to each other, as in the game settings form)
+				settings.minLevel=clamp(value,1,LobbySettings.maxLevelSetting);
+				if(settings.maxLevel!=-1&&settings.maxLevel<settings.minLevel) settings.maxLevel=settings.minLevel;
+				if(settings.level!=-1&&settings.level<settings.minLevel) settings.level=settings.minLevel;
+			}else{
+				settings.maxLevel=clamp(value,1,LobbySettings.maxLevelSetting);
+				if(settings.minLevel!=-1&&settings.minLevel>settings.maxLevel) settings.minLevel=settings.maxLevel;
+				if(settings.level!=-1&&settings.level>settings.maxLevel) settings.level=settings.maxLevel;
+			}
+		}else if(isCommand("/xp","/aidamage","/friendlydamage","/gibchance")){
+			import std.math: isNaN;
+			float value;
+			try value=to!float(rest);
+			catch(Exception e){
+				B.lobbyChat("Usage: ",command[0]," number");
+				return -1;
+			}
+			if(isNaN(value)||value<0.0f){
+				B.lobbyChat("Usage: ",command[0]," number");
+				return -1;
+			}
+			if(isCommand("/xp")) settings.xpRate=value;
+			else if(isCommand("/aidamage")) settings.botDamageFactor=value;
+			else if(isCommand("/friendlydamage")) settings.friendlyDamageFactor=value;
+			else settings.gibChance=value;
+		}else return 0;
+		if(!isHost) return propose();
+		action=LobbyAction(LobbyActionType.setSettings);
+		action.settings=settings;
+		return 1;
 	}
 	// slot of the other human player with this name (case insensitive), or whose name starts the text (followed by a space), -1: none
 	// (the longest name that matches, so that names may have spaces)
@@ -1630,6 +1746,12 @@ class Lobby(B){
 				data.apply(player,host,action);
 				say(playerName(player,options)," shuffles the slots.");
 				break;
+			case LobbyActionType.propose:
+				import std.utf: validate;
+				validate(action.text.data);
+				say(playerName(player,options)," proposes ",action.text.data," (host: /accept).");
+				proposal.assign(action.text.data);
+				break;
 			default: data.apply(player,host,action); break;
 		}
 	}
@@ -1663,7 +1785,7 @@ class Lobby(B){
 		if(!lobbyInitialized) initializeLobby(options);
 		updatePlayers(options);
 		foreach(ref action;B.lobbyActions.data){
-			if(!chatCommand(action)) continue;
+			if(!chatCommand(action,options)) continue;
 			try perform(me,action,options);
 			catch(Exception e){}
 		}
@@ -1723,7 +1845,7 @@ class Lobby(B){
 		}
 		network.lobbyMessages.length=0;
 		foreach(ref action;B.lobbyActions.data)
-			if(chatCommand(action)&&data.allowed(me,false,action)) action.serialized(&network.sendLobbyAction);
+			if(chatCommand(action,options)&&data.allowed(me,false,action)) action.serialized(&network.sendLobbyAction);
 		B.lobbyActions.length=0;
 		import std.path: baseName;
 		auto mapFilename=baseName(options.map)==baseName(data.map.data)?options.map:null; // (preview: only once this player has the map)
