@@ -4197,13 +4197,13 @@ struct Renderer(B){
 		sacCursor=new SacCursor!B();
 		sacXmenu=new SacXmenu!B();
 		quad=B.makeQuad();
-		whiteTexture=B.makeTexture(makeOnePixelImage(Color4f(1.0f,1.0f,1.0f)));
-		triggerContinueIcon=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/icon.FLDR/Mnxt.ICON"));
+		whiteTexture=B.makeInterfaceTexture(makeOnePixelImage(Color4f(1.0f,1.0f,1.0f)));
+		triggerContinueIcon=B.makeInterfaceTexture(loadTXTR("extracted/main/MAIN.WAD!/icon.FLDR/Mnxt.ICON"));
 		border=B.makeCreatureFrame();
 		sacHud=new SacHud!B();
 		selectionRoster=B.makeSubQuad(-63.5f/128.0f,0.0f,63.5f/128.0f,2.0f);
-		healthColorTexture=B.makeTexture(makeOnePixelImage(healthColor));
-		manaColorTexture=B.makeTexture(makeOnePixelImage(manaColor));
+		healthColorTexture=B.makeInterfaceTexture(makeOnePixelImage(healthColor));
+		manaColorTexture=B.makeInterfaceTexture(makeOnePixelImage(manaColor));
 		minimapFrame=B.makeSubQuad(0.5f,0.5f,1.5f,1.5f);
 		minimapCompass=B.makeSubQuad(101.0f/128.0f,24.0f/128.0f,122.0f/128.0f,3.0f/128.0f);
 		statsFrame=B.makeStatsFrame();
@@ -4229,7 +4229,7 @@ struct Renderer(B){
 		import dlib.core.memory: New;
 		auto img=New!UnmanagedImageRGBA8(visionGridSize,visionGridSize);
 		img.data[]=0;
-		minimapFogTexture=B.makeTexture(img);
+		minimapFogTexture=B.makeInterfaceTexture(img);
 		minimapFogTexture.useMipmapFiltering=false;
 		minimapFogQuad=B.makeMinimapMesh(4,2);
 		minimapFogQuad.vertices[0]=Vector2f(0.0f,0.0f);
@@ -5183,7 +5183,7 @@ struct Renderer(B){
 			if(rgb){
 				auto picture=image(width,height,3);
 				picture.data[]=rgb[];
-				loadingScreenPicture=B.makeTexture(picture,false);
+				loadingScreenPicture=B.makeInterfaceTexture(picture,false);
 			}
 		}catch(Exception e){
 			stderr.writeln("warning: failed to load loading screen picture (",e.msg,")");
@@ -5215,7 +5215,7 @@ struct Renderer(B){
 		if(!menuTunnelRenderer){
 			import txtr: loadTXTR;
 			menuTunnelRenderer=B.makeMenuTunnelRenderer();
-			menuTunnelTexture=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/titl.FLDR/tunl.TXTR"),false);
+			menuTunnelTexture=B.makeInterfaceTexture(loadTXTR("extracted/main/MAIN.WAD!/titl.FLDR/tunl.TXTR"),false);
 		}
 		auto now=MonoTime.currTime;
 		if(menuTunnelTime!=MonoTime.init) menuTunnel.advance((now-menuTunnelTime).total!"hnsecs"*1e-7f);
