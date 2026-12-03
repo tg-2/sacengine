@@ -5303,6 +5303,25 @@ static:
 		return &formContext;
 	}
 	void endFormTexture(){ formTarget.end(); }
+	// a part of the HUD drawn pixel-perfectly (renderer.d, renderHudPart): as a form, but drawn by the HUD's material backends,
+	// which blend the colors as usual (into the cleared texture, this accumulates premultiplied colors); the coverage (alpha) is the
+	// maximum of the alphas drawn (exact for opaque parts, without blending factors that each backend would have to change),
+	// additive drawing keeps it (enableAdditive)
+	bool drawingHudTexture=false;
+	GLint[4] savedScissorBox; // (the HUD sets scissor rectangles, e.g. the minimap, in the coordinates of the texture)
+	RenderContext beginHudTexture(int w,int h,RenderContext rc){
+		glGetIntegerv(GL_SCISSOR_BOX,savedScissorBox.ptr);
+		auto result=beginFormTexture(w,h,rc);
+		drawingHudTexture=true;
+		glBlendEquationSeparate(GL_FUNC_ADD,GL_MAX);
+		return result;
+	}
+	void endHudTexture(){
+		glBlendEquation(GL_FUNC_ADD);
+		drawingHudTexture=false;
+		endFormTexture();
+		glScissor(savedScissorBox[0],savedScissorBox[1],savedScissorBox[2],savedScissorBox[3]);
+	}
 	// draw the form at the screen rectangle (position, size)
 	void drawFormTexture(Vector2f position,Vector2f size,RenderContext rc){
 		if(!formComposite) formComposite=New!FormCompositeBackend(scene.assetManager);
@@ -5565,11 +5584,17 @@ static:
 			glBlendFunci(0, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 			glBlendFunci(1, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		}else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		if(drawingHudTexture) glBlendEquationSeparate(GL_FUNC_ADD,GL_MAX);
 	}
 
 	void enableAdditive(){
 		glEnablei(GL_BLEND, 0);
 		glEnablei(GL_BLEND, 1);
+		if(drawingHudTexture){ // (adds light, the coverage stays as it is)
+			glBlendEquationSeparate(GL_FUNC_ADD,GL_FUNC_ADD);
+			glBlendFuncSeparate(GL_SRC_ALPHA,GL_ONE,GL_ZERO,GL_ONE);
+			return;
+		}
 		if(glBlendFunci){
 			glBlendFunci(0, GL_SRC_ALPHA, GL_ONE);
 			glBlendFunci(1, GL_SRC_ALPHA, GL_ONE);
