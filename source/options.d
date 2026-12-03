@@ -42,6 +42,7 @@ struct Options{
 	bool enableBloodStains=true; // blood on the ground (--no-blood-stains)
 	bool enableScars=true; // scorch marks, cracks, ... of spells on the ground (--no-scars)
 	bool enableFog=false;
+	float gamma=1.3f; // gamma correction as the original's option (1.0 to 2.0; 1.3, its default, leaves the image as it is)
 	bool enableSSAO=false;
 	bool enableNttLighting=false;
 	bool enableGlow=true;
@@ -140,7 +141,7 @@ struct Options{
 	bool fasterStandupTimes=true;
 	bool fasterCastingTimes=true;
 	bool terrainScars=true; // scars on the terrain in the game state (--no-terrain-scars disables them for everyone)
-	int maxScarTextures=256; // number of scarred terrain cells (original: 'mscr', 32 to 256, default 256)
+	int maxScarTextures=256; // number of scarred terrain cells shown (client option; original: 'mscr', 32 to 256, default 256)
 	bool alwaysOnMinimap=false;
 	bool betaPatchBots=false;
 	bool aiSides=true;
@@ -246,7 +247,7 @@ string optionName(string memberName){
 
 // settings that the Options screens change (saved to the settings file with --persist-settings)
 enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
-                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog"];
+                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){

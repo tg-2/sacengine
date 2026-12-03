@@ -32682,7 +32682,6 @@ final class ObjectState(B){ // (update logic)
 		bool fasterCastingTimes=true;
 		bool alwaysOnMinimap=false;
 		bool terrainScars=true;
-		int maxScarTextures=256;
 	}
 	Settings settings;
 	ScarLog scars; // scars on the terrain, see sacmap.ScarLog
@@ -32726,7 +32725,6 @@ final class ObjectState(B){ // (update logic)
 	void disableFasterStandupTimes(){ settings.fasterStandupTimes=false; }
 	void disableFasterCastingTimes(){ settings.fasterCastingTimes=false; }
 	void disableTerrainScars(){ settings.terrainScars=false; }
-	void setMaxScarTextures(int maxScarTextures){ settings.maxScarTextures=max(1,maxScarTextures); }
 	void enableAlwaysOnMinimap(){ settings.alwaysOnMinimap=true; }
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B)){
 		static if(is(T==Building!B)) auto hasPortal=object.sacBuilding.hasPortal;
@@ -34949,7 +34947,6 @@ struct GameInit(B){
 	bool fasterCastingTimes=true;
 	bool alwaysOnMinimap=false;
 	bool terrainScars=true;
-	int maxScarTextures=256;
 	bool betaPatchBots=false;
 	bool aiSides=true;
 }
@@ -35033,7 +35030,6 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	if(!gameInit.fasterStandupTimes) state.disableFasterStandupTimes();
 	if(!gameInit.fasterCastingTimes) state.disableFasterCastingTimes();
 	if(!gameInit.terrainScars) state.disableTerrainScars();
-	state.setMaxScarTextures(gameInit.maxScarTextures);
 	if(gameInit.aiSides){
 		foreach(i,ref side;state.sides)
 			state.sid.sides[i].setSideType(side.assignment&PlayerAssignment.aiSide?SideType.shinyBot:SideType.neutral,gameInit.betaPatchBots);

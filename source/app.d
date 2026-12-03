@@ -155,6 +155,8 @@ int applySettings(string[] args,ref Options options){
 			options.ambientFactor=to!float(opt["--ambient-factor=".length..$]);
 		}else if(opt.startsWith("--shadow-map-resolution=")){
 			options.shadowMapResolution=to!int(opt["--shadow-map-resolution=".length..$]);
+		}else if(opt.startsWith("--gamma=")){
+			options.gamma=to!float(opt["--gamma=".length..$]);
 		}else if(opt.startsWith("--glow-brightness=")){
 			options.glowBrightness=to!float(opt["--glow-brightness=".length..$]);
 		}else if(opt.startsWith("--replicate-creatures=")){

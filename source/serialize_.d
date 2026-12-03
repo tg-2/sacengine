@@ -1159,7 +1159,7 @@ void serializeScars(alias sink,B)(ObjectState!B state){
 	serialize!sink(hasScars);
 	if(!hasScars) return;
 	Array!ubyte snapshot;
-	writeScarSnapshot(&state.map.scarTerrain,state.map.ntts.scars,state.scars,state.settings.maxScarTextures,snapshot);
+	writeScarSnapshot(&state.map.scarTerrain,state.map.ntts.scars,state.scars,state.map.maxScarTextures,snapshot);
 	serialize!sink(snapshot);
 }
 void deserializeScars(R,B)(ObjectState!B state,ref R data){
