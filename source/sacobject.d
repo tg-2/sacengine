@@ -2829,7 +2829,8 @@ struct SacSoulWind(B){
 	B.Mesh[2] meshes;
 	enum columns=16;
 	enum surfaceRows=32;
-	static B.Mesh[2] createMeshes(){
+	// static grids (va_Vertex = (column, row, 0)); the vertex shader (dagon SoulWindBackend) computes the positions
+	static B.Mesh[2] createMeshes(Vector2f uvScale){
 		B.Mesh[2] result;
 		foreach(layer;0..2){
 			result[layer]=B.makeColorMesh(surfaceRows*(columns+1),2*(surfaceRows-1)*columns);
@@ -2844,71 +2845,26 @@ struct SacSoulWind(B){
 					mesh.indices[2*face+1]=[a+1,b,b+1];
 				}
 			}
+			foreach(row;0..rows){
+				auto t=float(row)/(rows-1);
+				auto fade=layer==0?1.0f:1.0f-t*t*(3.0f-2.0f*t);
+				foreach(column;0..columns+1){
+					auto u=float(column)/columns;
+					auto idx=row*(columns+1)+column;
+					mesh.vertices[idx]=Vector3f(column,row,0.0f);
+					mesh.texcoords[idx]=Vector2f(u*uvScale.x,t*uvScale.y);
+					mesh.colors[idx]=Color4f(0.73f,0.74f,0.75f,0.90f*fade);
+				}
+			}
+			B.finalizeMesh(mesh);
 		}
 		return result;
 	}
 
-	void prepare(int frame,Vector3f position,Vector3f cameraPosition){
-		float cubic(float a,float b,float c,float d,float t){
-			auto q=1.0f-t;
-			return q*q*q*a+3.0f*q*q*t*b+3.0f*q*t*t*c+t*t*t*d;
-		}
-		auto mesh=meshes[0];
-		auto time=frame*0.045f;
-		foreach(row;0..surfaceRows){
-			auto t=float(row)/(surfaceRows-1);
-			auto height=cubic(0.10f,0.35f,1.10f,1.50f,t);
-			auto radius=cubic(0.15f,0.18f,0.80f,1.00f,t);
-			auto v=0.5f*t;
-			auto cx=cubic(0.0f,
-			                0.85f*sin(time*0.72f+0.3f),
-			               -1.25f*sin(time*0.72f+0.9f),
-			                0.80f*sin(time*0.72f+1.8f),v);
-			auto cy=cubic(0.0f,
-			                0.85f*cos(time*0.64f+0.3f),
-			               -1.25f*cos(time*0.64f+0.9f),
-			                0.80f*cos(time*0.64f+1.8f),v);
-			foreach(column;0..columns+1){
-				auto u=float(column)/columns;
-				// Twist each horizontal ring independently, not as a rigid cone.
-				auto angle=2.0f*pi!float*u+time*6.0f+2.2f*t;
-				auto idx=row*(columns+1)+column;
-				mesh.vertices[idx]=Vector3f(cx+sin(angle)*radius,cy+cos(angle)*radius,height);
-				mesh.texcoords[idx]=Vector2f(u*uvScale.x,t*uvScale.y);
-				mesh.colors[idx]=Color4f(0.73f,0.74f,0.75f,0.90f);
-			}
-		}
-		mesh.generateNormals();
-		B.finalizeMesh(mesh);
-
-		auto upper=meshes[1];
-		foreach(row;0..surfaceRows){
-			auto t=float(row)/(surfaceRows-1);
-			auto height=cubic(1.50f,1.95f,2.55f,3.00f,t);
-			auto radius=cubic(1.00f,1.18f,1.65f,2.00f,t);
-			auto v=0.5f+0.5f*t;
-			auto cx=cubic(0.0f,
-			                0.85f*sin(time*0.72f+0.3f),
-			               -1.25f*sin(time*0.72f+0.9f),
-			                0.80f*sin(time*0.72f+1.8f),v);
-			auto cy=cubic(0.0f,
-			                0.85f*cos(time*0.64f+0.3f),
-			               -1.25f*cos(time*0.64f+0.9f),
-			                0.80f*cos(time*0.64f+1.8f),v);
-			auto fade=1.0f-t*t*(3.0f-2.0f*t);
-			foreach(column;0..columns+1){
-				auto u=float(column)/columns;
-				auto angle=2.0f*pi!float*u+time*6.0f+2.2f*(1.0f+t);
-				auto idx=row*(columns+1)+column;
-				upper.vertices[idx]=Vector3f(cx+sin(angle)*radius,cy+cos(angle)*radius,height);
-				upper.texcoords[idx]=Vector2f(u*uvScale.x,t*uvScale.y);
-				upper.colors[idx]=Color4f(0.73f,0.74f,0.75f,0.90f*fade);
-			}
-		}
-		upper.generateNormals();
-		B.finalizeMesh(upper);
+	// (the material of the layer is bound)
+	void setParameters(int layer,int frame){
+		B.setSoulWind(layer,frame*0.045f,columns,surfaceRows);
 	}
-
 }
 
 struct SacExplosionEffect(B){

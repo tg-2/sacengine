@@ -524,7 +524,7 @@ struct Renderer(B){
 		auto textures=typeof(return).loadTextures(uvScale);
 		B.Material[2] materials;
 		foreach(i;0..2){
-			auto mat=B.makeMaterial(B.shadelessColorMaterialBackend);
+			auto mat=B.makeMaterial(B.soulWindMaterialBackend);
 			mat.depthWrite=false;
 			mat.blending=B.Blending.Transparent;
 			mat.energy=6.0f;
@@ -532,7 +532,7 @@ struct Renderer(B){
 			mat.diffuse=textures[i];
 			materials[i]=mat;
 		}
-		auto meshes=typeof(return).createMeshes;
+		auto meshes=typeof(return).createMeshes(uvScale);
 		return SacSoulWind!B(textures,uvScale,materials,meshes);
 	}
 	SacExplosionEffect!B explosionEffect;
@@ -2513,12 +2513,12 @@ struct Renderer(B){
 					scope(success) B.enableCulling();
 					void renderSoulWind(ref SoulWind!B soulWind){
 						auto position=soulWind.position;
-						self.soulWind.prepare(soulWind.frame,position,info.camera.position);
 						foreach(layer;0..2){
 							auto material=self.soulWind.materials[layer];
 							material.bind(rc);
 							scope(exit) material.unbind(rc);
-							B.shadelessColorMaterialBackend.setTransformation(position,Quaternionf.identity(),rc);
+							self.soulWind.setParameters(layer,soulWind.frame); // (positions computed in the vertex shader)
+							B.soulWindMaterialBackend.setTransformation(position,Quaternionf.identity(),rc);
 							self.soulWind.meshes[layer].render(rc);
 						}
 					}

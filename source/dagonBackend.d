@@ -5305,6 +5305,8 @@ static:
 	void setTornado(int part,ref Vector3f[7] axisPoints,ref float[7] radii,float spinPhase,int numSegments,int numRings,Vector3f cameraPosition,Vector2f cameraRight,Vector2f edgeU){
 		scene.tornadoMaterialBackend.setTornado(part,axisPoints,radii,spinPhase,numSegments,numRings,cameraPosition,cameraRight,edgeU);
 	}
+	@property SoulWindBackend soulWindMaterialBackend(){ return scene.soulWindMaterialBackend; }
+	void setSoulWind(int layer,float time,int columns,int rows){ scene.soulWindMaterialBackend.setSoulWind(layer,time,columns,rows); }
 	@property ShadelessMorphBackend shadelessMorphMaterialBackend(){ return scene.shadelessMorphMaterialBackend; }
 
 	@property BoneBackend boneMaterialBackend(){ return scene.boneMaterialBackend; }
