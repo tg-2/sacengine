@@ -4927,6 +4927,7 @@ static:
 	void showLobby(LobbyView view){ scene.showLobby(view); }
 	void lobbyChat(scope const(char)[][] parts...){ scene.lobbyChat(parts); }
 	void hideLobby(){ scene.hideLobby(); }
+	void closeMainMenu(bool stopMusic=true){ scene.closeMainMenu(stopMusic); }
 	// "Restart" in the defeat form: the application starts a new game from the same game initialization
 	void setRestartGame(bool delegate() canRestart,void delegate() restart){
 		scene.canRestartGame=canRestart;

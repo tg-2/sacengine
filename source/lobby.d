@@ -1279,6 +1279,7 @@ class Lobby(B){
 				if(!gameStarting) followLobby(options);
 				return false; // (game not started yet)
 			}
+			B.closeMainMenu();
 			B.hideLobby();
 			gameStarting=true;
 		}
