@@ -71,6 +71,33 @@ final class GammaFilter: PostFilter{
 	}
 }
 
+// texture filtering (Options, graphics: Texture Filtering Mode; point, bilinear or trilinear as in the original) of the textures of
+// the world (terrain, sky, models, widgets, effects), not of the interface (forms, fonts, HUD, icons, see makeInterfaceTexture).
+// It is set when the texture is bound (as dagon's Texture.bind sets its minification filter), so a change applies at once
+final class WorldTexture: Texture{
+	static TextureFilterMode filter=TextureFilterMode.trilinear;
+	this(Owner o){ super(o); }
+	override void bind(){
+		if(glIsTexture(tex)) glBindTexture(GL_TEXTURE_2D,tex);
+		// (useMipmapFiltering=false: only the first level, as with dagon's Texture)
+		final switch(filter){
+			case TextureFilterMode.point:
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,useMipmapFiltering?GL_NEAREST_MIPMAP_NEAREST:GL_NEAREST);
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+				break;
+			case TextureFilterMode.bilinear:
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,useMipmapFiltering?GL_LINEAR_MIPMAP_NEAREST:GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+				break;
+			case TextureFilterMode.trilinear:
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,useMipmapFiltering?GL_LINEAR_MIPMAP_LINEAR:GL_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+				break;
+		}
+	}
+	override void unbind(){ glBindTexture(GL_TEXTURE_2D,0); }
+}
+
 final class SacScene: Scene{
 	//OBJAsset aOBJ;
 	//Texture txta;
@@ -443,6 +470,7 @@ final class SacScene: Scene{
 			pixelPerfectForms: options.pixelPerfectForms,
 		};
 		DagonBackend.formFilter=cast(.FormFilter)options.formFilter;
+		WorldTexture.filter=options.textureFilter;
 		renderer.initialize(initOpt);
 	}
 
@@ -2054,7 +2082,7 @@ final class SacScene: Scene{
 	static bool optionSupported(char[4] id){
 		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
 		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","etar", // (graphics, not in sacengine)
-		                 "lift","LIFT","sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
+		                 "sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
 		                 "poki","tpok","tpmc"); // (keyboard, compatibility: TODO)
 	}
 	// the SacForm of a subform element of an options form
@@ -2109,6 +2137,7 @@ final class SacScene: Scene{
 				case "rcsb": element.checked=options.enableBloodStains; break;
 				case "rcsx": element.checked=options.enableScars; break;
 				case "gof-": element.checked=!options.enableFog; break;
+				case "lift": setElementText(*element,textureFilterText(options.textureFilter)); break;
 				case "opit": element.checked=true; break; // (default)
 				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
 				case "ykdc": element.visible=false; break; // (CD key)
@@ -2116,6 +2145,13 @@ final class SacScene: Scene{
 			}
 		});
 		updateOptionsNumbers(formIndex);
+	}
+	// text of the texture filtering button (as the original: tf_0, tf_1, tf_2)
+	static string textureFilterText(TextureFilterMode filter){
+		static immutable char[4][3] tags=["0_ft","1_ft","2_ft"];
+		static immutable string[3] fallbacks=["Point","Bilinear","Trilinear"];
+		auto text=formTextFromTag(tags[filter]);
+		return text.length?text:fallbacks[filter];
 	}
 	void updateOptionsNumbers(int formIndex){ // (numbers of the sliders)
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
@@ -2151,6 +2187,11 @@ final class SacScene: Scene{
 				case "rcsb": options.enableBloodStains=element.checked; break;
 				case "rcsx": options.enableScars=element.checked; break;
 				case "gof-": options.enableFog=!element.checked; if(state) renderer.setFog(options.enableFog); break;
+				case "lift": // texture filtering: cycles point, bilinear, trilinear (Sacrifice.exe 0x40d913)
+					options.textureFilter=cast(TextureFilterMode)((options.textureFilter+1)%(TextureFilterMode.max+1));
+					WorldTexture.filter=options.textureFilter;
+					setElementText(*element,textureFilterText(options.textureFilter));
+					break;
 				default: result=false; break;
 			}
 		});
@@ -2283,6 +2324,7 @@ final class SacScene: Scene{
 		auto deviceChanged=options.audioDevice!=defaults.audioDevice;
 		copyUserSettings(options,defaults);
 		updateAudioVolume();
+		applyGraphicsOptions();
 		if(deviceChanged) reopenAudioDevice(null);
 		if(options.persistSettings){
 			try{
@@ -4465,6 +4507,13 @@ final class SacScene: Scene{
 
 	GammaFilter gammaFilter;
 	enum defaultGamma=1.3f; // (the original's default, as the image without correction)
+	// apply the graphics settings that the Options screens change (Defaults)
+	void applyGraphicsOptions(){
+		antiAliasing.enabled=options.enableAntialiasing;
+		if(state) renderer.setFog(options.enableFog);
+		WorldTexture.filter=options.textureFilter;
+		updateGamma();
+	}
 	void updateGamma(){
 		if(!gammaFilter) return;
 		gammaFilter.exponent=defaultGamma/max(0.1f,options.gamma);
@@ -5031,7 +5080,16 @@ static:
 	alias MinimapMesh=.Mesh2D;
 	alias GroundPatch=.GroundPatch;
 
+	// a texture of the world, filtered with the texture filtering option (see WorldTexture)
 	Texture makeTexture(SuperImage i,bool mirroredRepeat=true){
+		auto repeat=mirroredRepeat?GL_MIRRORED_REPEAT:GL_REPEAT;
+		auto texture=New!WorldTexture(scene.assetManager);
+		texture.image=i;
+		texture.createFromImage(texture.image,true,repeat);
+		return texture;
+	}
+	// a texture of the interface (forms, fonts, HUD, icons), not affected by the texture filtering option
+	Texture makeInterfaceTexture(SuperImage i,bool mirroredRepeat=true){
 		auto repeat=mirroredRepeat?GL_MIRRORED_REPEAT:GL_REPEAT;
 		auto texture=New!Texture(scene.assetManager);
 		texture.image=i;

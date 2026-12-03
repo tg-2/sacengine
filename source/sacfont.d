@@ -28,7 +28,7 @@ class SacFont(B){
 	this(FontType type){
 		this.type=type;
 		auto image=loadTXTR(text("extracted/main/MAIN.WAD!/font.FLDR/",type,".TXTR"));
-		texture=B.makeTexture(image,false);
+		texture=B.makeInterfaceTexture(image,false);
 		const width=image.width, height=image.height, channels=image.channels, data=image.data;
 		enforce(width%16==0 && height%16==0 && channels==4);
 		const letterWidth=image.width/16, letterHeight=image.height/16;

@@ -186,7 +186,7 @@ class SacSpell(B){
 		else type=SpellType.spell;
 		auto iconTag=cre8?cre8.icon:spel?spel.icon:strc.icon;
 		if(iconTag!="\0\0\0\0" && iconTag in icons){
-			icon=B.makeTexture(loadTXTR(icons[iconTag]));
+			icon=B.makeInterfaceTexture(loadTXTR(icons[iconTag]));
 		}
 		void setStats(T)(T arg){
 			name=texts.get(arg.name,"");

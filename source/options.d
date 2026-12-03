@@ -22,6 +22,13 @@ enum FormFilterMode{
 	linear,
 }
 
+// texture filtering of the world (Options, graphics: Texture Filtering Mode, --texture-filter=point|bilinear|trilinear)
+enum TextureFilterMode{
+	point,
+	bilinear,
+	trilinear,
+}
+
 struct Options{
 	// graphics options
 	int width=1280, height=720;
@@ -42,6 +49,7 @@ struct Options{
 	bool enableBloodStains=true; // blood on the ground (--no-blood-stains)
 	bool enableScars=true; // scorch marks, cracks, ... of spells on the ground (--no-scars)
 	bool enableFog=false;
+	TextureFilterMode textureFilter=TextureFilterMode.trilinear;
 	float gamma=1.3f; // gamma correction as the original's option (1.0 to 2.0; 1.3, its default, leaves the image as it is)
 	bool enableSSAO=false;
 	bool enableNttLighting=false;
@@ -247,7 +255,7 @@ string optionName(string memberName){
 
 // settings that the Options screens change (saved to the settings file with --persist-settings)
 enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
-                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma"];
+                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){

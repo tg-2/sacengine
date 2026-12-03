@@ -170,6 +170,13 @@ int applySettings(string[] args,ref Options options){
 				case "linear": options.formFilter=FormFilterMode.linear; break;
 				default: stderr.writeln("unknown form filter (sharp, nearest, linear): ",opt["--form-filter=".length..$]); break;
 			}
+		}else if(opt.startsWith("--texture-filter=")){
+			switch(opt["--texture-filter=".length..$]){
+				case "point": options.textureFilter=TextureFilterMode.point; break;
+				case "bilinear": options.textureFilter=TextureFilterMode.bilinear; break;
+				case "trilinear": options.textureFilter=TextureFilterMode.trilinear; break;
+				default: stderr.writeln("unknown texture filter (point, bilinear, trilinear): ",opt["--texture-filter=".length..$]); break;
+			}
 		}else if(opt.startsWith("--cursor-size=")){
 			options.cursorSize=to!int(opt["--cursor-size=".length..$]);
 		}else if(opt.startsWith("--max-scar-textures=")){

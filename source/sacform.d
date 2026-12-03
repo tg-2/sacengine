@@ -616,7 +616,7 @@ enum menuLogoTexturePath="extracted/main/MAIN.WAD!/titl.FLDR/LOGO.TXTR";
 // the waving logo of the main menu: one mesh with a quad per grid cell, the vertices are moved by setMenuLogoMesh
 auto makeMenuLogo(B)(Vector2f offset,char[4] id,Vector2f size,string mouseoverText,int formIndex){
 	static B.Texture texture;
-	if(!texture) texture=B.makeTexture(loadTXTR(menuLogoTexturePath));
+	if(!texture) texture=B.makeInterfaceTexture(loadTXTR(menuLogoTexturePath));
 	auto mesh=B.makeMesh2D(MenuLogo.numVertices,MenuLogo.numFaces);
 	foreach(j;0..MenuLogo.numRows){
 		foreach(i;0..MenuLogo.numColumns){
@@ -700,7 +700,7 @@ auto makeSacFormElement(B)(Vector2f globalOffset,Vector2f backgroundSize,Element
 			auto filename=formPicturePath(element);
 			auto mouseoverText=mouseoverTextFromTag(element.mouseover);
 			if(filename){
-				auto texture=B.makeTexture(loadTXTR(filename));
+				auto texture=B.makeInterfaceTexture(loadTXTR(filename));
 				return makePicture!B(offset,element.id,size,texture,mouseoverText,formIndex);
 			}else{
 				// TODO: fix
@@ -814,7 +814,7 @@ final class SacForm(B){
 	static B.Texture[FormTexture.max+1] textures;
 	static B.Texture getTexture(FormTexture formTexture){
 		if(textures[formTexture]) return textures[formTexture];
-		return textures[formTexture]=B.makeTexture(loadTXTR(formTexturePaths[formTexture]),false);
+		return textures[formTexture]=B.makeInterfaceTexture(loadTXTR(formTexturePaths[formTexture]),false);
 	}
 
 	char[4] tag;
@@ -961,14 +961,14 @@ final class SacFormPicture(B){
 		if(auto r=tag in pictures) return *r;
 		B.Texture texture=null;
 		import dlib.image.color: Color4f;
-		if(tag=="\x01non") texture=B.makeTexture(makeOnePixelImage(Color4f(0.0f,0.0f,0.0f,0.0f)));
-		else if(auto filename=tag in formIcons) texture=B.makeTexture(loadTXTR(*filename));
+		if(tag=="\x01non") texture=B.makeInterfaceTexture(makeOnePixelImage(Color4f(0.0f,0.0f,0.0f,0.0f)));
+		else if(auto filename=tag in formIcons) texture=B.makeInterfaceTexture(loadTXTR(*filename));
 		else{
 			import std.file: exists;
 			import std.stdio: stderr;
 			import dlib.image.io.png: loadPNG;
 			string filename="icons/"~[tag[3],tag[2],tag[1],tag[0]]~".png";
-			try if(exists(filename)) texture=B.makeTexture(loadPNG(filename));
+			try if(exists(filename)) texture=B.makeInterfaceTexture(loadPNG(filename));
 			catch(Exception e) stderr.writeln("warning: failed to load '",filename,"' (",e.msg,")");
 		}
 		return pictures[tag]=texture;
@@ -983,7 +983,7 @@ final class SacFormPicture(B){
 				import dlib.image: image;
 				auto picture=image(mapPreviewSize,mapPreviewSize,3);
 				picture.data[]=rgb[];
-				texture=B.makeTexture(picture,false);
+				texture=B.makeInterfaceTexture(picture,false);
 			}
 		}catch(Exception e){
 			import std.stdio: stderr;
