@@ -324,7 +324,7 @@ struct CreatureState{
 	auto rotationSpeedCurrent=0.0f; // signed, in radians _per frame_
 	auto pitchingSpeedLimit=float.infinity; // _in radians _per frame_
 	int timer; // used for: constraining revive time to be at least 5s, time until casting finished
-	int timer2; // used for: time until incantation finished
+	int timer2; // used for: time until incantation finished, corpse particle emitter handle
 	int tumbleAttackerSide=-1; // side that caused tumbling state
 }
 
@@ -2825,6 +2825,7 @@ alias particleFunctions=AliasSeq!(
 	explosionParticles,
 	firewalkFlameParticles,
 	fireformParticles,
+	corpseFadeParticles,
 );
 
 // random numbers for the particles of an emission (not part of the game state)
@@ -9293,6 +9294,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case CreatureMode.dissolving:
 			object.creatureState.timer=0;
+			object.creatureState.timer2=0;
 			break;
 		case CreatureMode.deadToGhost:
 			object.creatureStats.mana=0.0f;
@@ -9810,6 +9812,20 @@ bool gib(B)(ref MovingObject!B object, ObjectState!B state,int giveSoulsTo=-1){ 
 	state.botDeath(object);
 	state.removeLater(object.id);
 	return true;
+}
+
+// Corpse fade: preset 128, with larger and denser sprites for the additive cloud.
+@particleLifetime(120) @particleType(ParticleType.corpseFire) void corpseFadeParticles(B)(Vector3f position,Vector3f[2] box,ParticleContext!B state){
+	auto particle=SacParticle!B.get(ParticleType.corpseFire);
+	auto extent=box[1]-box[0];
+	auto size=min(2.0f,max(0.3f,0.3f*sqrt(extent.x*extent.x+extent.y*extent.y)));
+	foreach(i;0..6){
+		int lifetime=cast(int)(state.uniform(1.5f,2.0f)*updateFPS);
+		auto scale=2.0f*1.5f*size*state.uniform(0.7f,1.4f);
+		auto scaleRate=(state.uniform(0.4f,0.6f)-1.0f)*scale/lifetime;
+		auto velocity=Vector3f(0.0f,0.0f,state.uniform(extent.z/2.0f,extent.z/1.5f)*0.5f);
+		state.addParticle(Particle!(B,ParticleKind.decaying)(particle,scaleRate,lifetime,false,position+state.uniform(box),velocity,scale,lifetime,0));
+	}
 }
 
 enum dissolutionTime=cast(int)(2.5f*updateFPS);
@@ -16661,8 +16677,9 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			object.creatureState.timer+=1;
 			if(object.creatureState.timer==dissolutionDelay){
 				playSoundAt("1ngi",object.id,state);
-				// TODO: add particle effect
 			}
+			if(state.enableParticles&&object.creatureState.timer>=dissolutionDelay&&object.creatureState.timer<dissolutionTime)
+				state.continueParticles!corpseFadeParticles(object.creatureState.timer2,object.position,object.relativeHitbox);
 			if(object.creatureState.timer>=dissolutionTime)
 				state.removeLater(object.id);
 			break;
