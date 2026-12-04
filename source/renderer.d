@@ -5003,38 +5003,59 @@ struct Renderer(B){
 		//auto spells=state.getSpells(wizard).filter!(x=>x.spell.type==info.spellbookTab);
 		auto spells=state.getSpells(wizard).filterf(closure!((x,info)=>x.spell.type==info.spellbookTab)(&info));
 		numSpells=cast(int)spells.walkLength;
+		// Draw each icon at its native size, then scale that icon to the screen. In particular, the mana-dependent scaling of
+		// spell icons happens in the final draw, not in the native texture. Cooldowns are drawn at screen resolution below.
+		void renderIcon(Vector3f position,Vector3f scaling,int width,int height,scope void delegate(Vector3f,Vector3f,B.RenderContext) draw){
+			renderHudPart(position.xy,width,height,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+				auto native=hudPart.active;
+				draw(native?Vector3f(0.0f,0.0f,0.0f):position,native?Vector3f(width,height,0.0f):scaling,rc);
+			},scaling.x/width);
+		}
 		auto material=sacHud.frameMaterial; // TODO: share material binding with other drawing commands (or at least the backend binding)
-		material.bind(rc);
 		auto position=Vector3f(0.0f,info.height-hudScaling*32.0f,0.0f);
 		auto numFrameSegments=max(10,2*numSpells);
 		auto scaling=hudScaling*Vector3f(16.0f,8.0f,0.0f);
 		auto scaling2=hudScaling*Vector3f(48.0f,16.0f,0.0f);
 		auto position2=Vector3f(hudScaling*16.0f*numFrameSegments-4.0f+scaling2.y,info.height-hudScaling*48.0f,0.0f);
-		material.backend.setTransformationScaled(position2,facingQuaternion(pi!float/2),scaling2,rc);
-		spellbookFrame2.render(rc);
+		auto frame2Position=position2+hudScaling*Vector3f(-16.0f,0.0f,0.0f);
+		renderHudPart(frame2Position.xy,16,48,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+			material.bind(rc);
+			auto native=hudPart.active;
+			material.backend.setTransformationScaled(native?Vector3f(16.0f,0.0f,0.0f):position2,facingQuaternion(pi!float/2),native?Vector3f(48.0f,16.0f,0.0f):scaling2,rc);
+			spellbookFrame2.render(rc);
+			material.unbind(rc);
+		},hudScaling);
 		foreach(i;0..numFrameSegments){
 			auto positioni=position+hudScaling*Vector3f(16.0f*i,-8.0f,0.0f);
-			material.backend.setTransformationScaled(positioni,Quaternionf.identity(),scaling,rc);
-			spellbookFrame1.render(rc);
+			renderIcon(positioni,scaling,16,8,(position,scaling,rc){
+				material.bind(rc);
+				material.backend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+				spellbookFrame1.render(rc);
+				material.unbind(rc);
+			});
 		}
-		material.unbind(rc);
 		auto tabsPosition=Vector3f(0.0f,info.height-hudScaling*80.0f,0.0f);
 		auto tabScaling=hudScaling*Vector3f(48.0f,48.0f,0.0f);
 		auto tabs=tuple(creatureTab,spellTab,structureTab);
 		material=sacHud.tabsMaterial;
-		material.bind(rc);
 		foreach(i,tab;tabs){
 			auto tabPosition=tabsPosition+hudScaling*Vector3f(48.0f,0.0f,0.0f)*i;
 			auto target=Target(cast(TargetType)(TargetType.creatureTab+i),0,Vector3f.init,TargetLocation.spellbook);
 			updateSpellbookTarget(target,null,tabPosition.xy,tabScaling.xy,info);
-			material.backend.setTransformationScaled(tabPosition,Quaternionf.identity(),tabScaling,rc);
-			tab.render(rc);
+			renderIcon(tabPosition,tabScaling,48,48,(position,scaling,rc){
+				material.bind(rc);
+				material.backend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+				tab.render(rc);
+				material.unbind(rc);
+			});
 		}
-		material.backend.setTransformationScaled(tabsPosition+hudScaling*Vector3f(48.0f,0.0f,0.0f)*info.spellbookTab,Quaternionf.identity(),tabScaling,rc);
-		tabSelector.render(rc);
-		material.unbind(rc);
-		B.hudMaterialBackend.bind(null,rc);
-		B.hudMaterialBackend.bindDiffuse(sacHud.pages);
+		auto selectorPosition=tabsPosition+hudScaling*Vector3f(48.0f,0.0f,0.0f)*info.spellbookTab;
+		renderIcon(selectorPosition,tabScaling,48,48,(position,scaling,rc){
+			material.bind(rc);
+			material.backend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+			tabSelector.render(rc);
+			material.unbind(rc);
+		});
 		B.SubQuad[3] pages=[creaturePage,spellPage,structurePage];
 		auto page=pages[info.spellbookTab];
 		auto pageScaling=hudScaling*Vector3f(32.0f,32.0f,0.0f);
@@ -5042,8 +5063,13 @@ struct Renderer(B){
 			auto pagePosition=Vector3f(i*pageScaling.x,info.height-pageScaling.y,0.0f);
 			auto target=Target(TargetType.spell,0,Vector3f.init,TargetLocation.spellbook);
 			updateSpellbookTarget(target,entry.spell,pagePosition.xy,pageScaling.xy,info);
-			B.hudMaterialBackend.setTransformationScaled(pagePosition,Quaternionf.identity(),pageScaling,rc);
-			page.render(rc);
+			renderIcon(pagePosition,pageScaling,32,32,(position,scaling,rc){
+				B.hudMaterialBackend.bind(null,rc);
+				B.hudMaterialBackend.bindDiffuse(sacHud.pages);
+				B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+				page.render(rc);
+				B.hudMaterialBackend.unbind(null,rc);
+			});
 		}
 		auto mana=info.camera.target?state.movingObjectReadById!((ref objects,i)=>objects.creatureStatss[i].mana,function float()=>0.0f)(info.camera.target):0.0f;
 		auto souls=wizard?wizard.souls:0;
@@ -5051,31 +5077,42 @@ struct Renderer(B){
 			auto factor=min(1.0f,mana/entry.spell.manaCost);
 			auto spellScaling=factor*pageScaling;
 			auto spellPosition=Vector3f((i+0.5f)*pageScaling.x-0.5f*spellScaling.x,info.height-0.5f*pageScaling.y-0.5f*spellScaling.y,0.0f);
-			B.hudMaterialBackend.setTransformationScaled(spellPosition,Quaternionf.identity(),spellScaling,rc);
-			B.hudMaterialBackend.bindDiffuse(entry.spell.icon);
-			B.hudMaterialBackend.setAlpha(factor);
-			quad.render(rc);
+			if(factor>0.0f) renderIcon(spellPosition,spellScaling,32,32,(position,scaling,rc){
+				B.hudMaterialBackend.bind(null,rc);
+				B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+				B.hudMaterialBackend.bindDiffuse(entry.spell.icon);
+				B.hudMaterialBackend.setAlpha(factor);
+				quad.render(rc);
+				B.hudMaterialBackend.unbind(null,rc);
+			});
 			bool active=true;
 			if(entry.spell.tag==SpellTag.guardian&&!wizard.closestBuilding) active=false;
 			if(entry.spell.tag==SpellTag.desecrate&&!wizard.closestEnemyAltar) active=false;
 			if(entry.spell.tag==SpellTag.convert&&!wizard.closestShrine) active=false;
 			if(!active){
 				auto inactivePosition=Vector3f(i*pageScaling.x,info.height-pageScaling.y,0.0f);
-				B.hudMaterialBackend.setTransformationScaled(inactivePosition,Quaternionf.identity(),pageScaling,rc);
-				B.hudMaterialBackend.bindDiffuse(sacCursor.invalidTargetIconTexture);
-				B.hudMaterialBackend.setAlpha(1.0f);
-				quad.render(rc);
+				renderIcon(inactivePosition,pageScaling,32,32,(position,scaling,rc){
+					B.hudMaterialBackend.bind(null,rc);
+					B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+					B.hudMaterialBackend.bindDiffuse(sacCursor.invalidTargetIconTexture);
+					B.hudMaterialBackend.setAlpha(1.0f);
+					quad.render(rc);
+					B.hudMaterialBackend.unbind(null,rc);
+				});
 			}
 			if(entry.spell.soulCost>souls){
 				auto spiritPosition=Vector3f(i*pageScaling.x,info.height-pageScaling.y,0.0f);
 				auto spiritScaling=hudScaling*Vector3f(16.0f,16.0f,0.0f);
-				B.hudMaterialBackend.setTransformationScaled(spiritPosition,Quaternionf.identity(),spiritScaling,rc);
-				B.hudMaterialBackend.bindDiffuse(sacHud.spirit);
-				B.hudMaterialBackend.setAlpha(1.0f);
-				quad.render(rc);
+				renderIcon(spiritPosition,spiritScaling,16,16,(position,scaling,rc){
+					B.hudMaterialBackend.bind(null,rc);
+					B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+					B.hudMaterialBackend.bindDiffuse(sacHud.spirit);
+					B.hudMaterialBackend.setAlpha(1.0f);
+					quad.render(rc);
+					B.hudMaterialBackend.unbind(null,rc);
+				});
 			}
 		}
-		B.hudMaterialBackend.unbind(null,rc);
 		bool bound=false;
 		foreach(i,entry;enumerate(spells)){
 			if(entry.cooldown==0.0f) continue;
@@ -5093,18 +5130,19 @@ struct Renderer(B){
 		material=sacHud.spellReadyMaterial;
 		foreach(i,entry;enumerate(spells)){
 			if(entry.readyFrame>=16*updateAnimFactor) continue;
-			if(!bound){
-				material.bind(rc);
-				if(hudPart.active) B.enableAdditive(); // (keeps the coverage of the HUD texture)
-				bound=true;
-			}
 			auto flarePosition=Vector3f((i+0.5f)*pageScaling.x,info.height-0.5f*pageScaling.y,0.0f);
 			auto flareScaling=hudScaling*Vector3f(48.0f,48.0f,0.0f);
 			flareScaling.y*=-1.0f;
-			material.backend.setTransformationScaled(flarePosition,Quaternionf.identity(),flareScaling,rc);
-			sacHud.getSpellReadyMesh(entry.readyFrame).render(rc);
+			auto flarePartPosition=flarePosition-hudScaling*Vector3f(24.0f,24.0f,0.0f);
+			renderHudPart(flarePartPosition.xy,48,48,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+				material.bind(rc);
+				if(hudPart.active) B.enableAdditive(); // (keeps the coverage of the HUD texture)
+				auto native=hudPart.active;
+				material.backend.setTransformationScaled(native?Vector3f(24.0f,24.0f,0.0f):flarePosition,Quaternionf.identity(),native?Vector3f(48.0f,-48.0f,0.0f):flareScaling,rc);
+				sacHud.getSpellReadyMesh(entry.readyFrame).render(rc);
+				material.unbind(rc);
+			},hudScaling);
 		}
-		if(bound) material.unbind(rc);
 	}
 	bool statsVisible(ObjectState!B state,ref RenderInfo!B info){
 		if(!info.camera.target) return false;
@@ -5116,8 +5154,8 @@ struct Renderer(B){
 		return .spellbookVisible(info.camera.target,state);
 	}
 	// the parts of the HUD, drawn pixel-perfectly with renderHudPart: their native size and where they are on the screen
-	// (the minimap, the stats and the spellbook are at the edges of the screen, the selection roster is centered vertically)
-	enum minimapPartSize=160, minimapPartMargin=8, statsPartWidth=128, statsPartHeight=96, rosterPartWidth=140, rosterPartHeight=256, spellbookPartHeight=80;
+	// (the minimap and the stats are at the edges of the screen, the selection roster is centered vertically)
+	enum minimapPartSize=160, minimapPartMargin=8, statsPartWidth=128, statsPartHeight=96, rosterPartWidth=140, rosterPartHeight=256;
 	// number of souls, in the soul counter of the stats (renderHUD)
 	void renderSoulCount(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		if(info.renderSide!=-1&&statsVisible(state,info)&&!(state.trig.hiddenInterfaceElements&TriggerInterfaceBit.soulCounter)){
@@ -5185,9 +5223,7 @@ struct Renderer(B){
 				selectionRosterTargetAbility=null;
 			}
 			if(!(hidden&TriggerInterfaceBit.spellList)&&spellbookVisible(state,info)){
-				auto position=Vector2f(0.0f,info.height-hudScaling*spellbookPartHeight);
-				auto width=cast(int)ceil(info.width/hudScaling);
-				renderHudPart(position,width,spellbookPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderSpellbook(state,info,rc); });
+				renderSpellbook(state,info,rc);
 			}else{
 				spellbookTarget=Target.init;
 				spellbookTargetSpell=null;
@@ -5233,13 +5269,9 @@ struct Renderer(B){
 		});
 	}
 
-	enum topLeftPartHeight=36; // (the FPS box and the status label below it, renderHudPart)
+	enum topLeftPartHeight=36; // (the status label at the top left, renderHudPart)
 	void renderFPS(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.fpsVisible) return;
-		if(pixelPerfectForms&&!hudPart.active){
-			renderHudPart(Vector2f(0.0f,0.0f),cast(int)ceil(info.width/info.hudScaling),topLeftPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){ renderFPS(info,rc); });
-			return;
-		}
 		import std.format: sformat;
 		char[32] buffer;
 		auto text=sformat(buffer[],"%s fps",info.fps);
