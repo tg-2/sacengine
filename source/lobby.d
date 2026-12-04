@@ -277,7 +277,7 @@ struct LobbyData{
 				if(action.type==nextGod) return action.slot==own||computer; // (fixed god: observe or not)
 				if(action.type==nextTeam) return action.slot==own&&(host||!teamFixed(own))||computer;
 				if(action.type==nextSlotType) return host&&type!=LobbySlotType.human&&(action.slot<gameSlots||action.slot+1==slots.length);
-				if(type==LobbySlotType.closed) return false; // (takeSlot)
+				if(type==LobbySlotType.closed&&!host) return false; // (takeSlot)
 				if(type==LobbySlotType.computer&&(own>=gameSlots||locked(own))) return false; // (computer players do not observe)
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
