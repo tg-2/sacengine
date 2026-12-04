@@ -60,7 +60,7 @@ struct Options{
 	int cursorSize=-1;
 	bool freetypeFonts=true;
 	bool pixelPerfectForms=true; // forms drawn at their native size into a texture, then scaled (--no-pixel-perfect-forms)
-	FormFilterMode formFilter=FormFilterMode.sharpBilinear;
+	FormFilterMode formFilter=FormFilterMode.linear;
 	bool printFps=false;
 	// Client-only cosmetic; never included in network or simulation settings.
 	bool localChristmas=false;
