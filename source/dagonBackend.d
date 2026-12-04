@@ -1944,6 +1944,11 @@ final class SacScene: Scene{
 		mapThemePending=false;
 		renderSlot=renderSide=-1;
 		DagonBackend.releaseMouse();
+		if(audio&&audio.currentTheme.among(Theme.victory,Theme.defeat)){
+			audio.stopTheme();
+			audio.switchTheme(Theme.normal);
+			audio.updateTheme(1.seconds/updateFPS); // TODO: why needed?
+		}
 	}
 	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
 	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
@@ -1984,11 +1989,20 @@ final class SacScene: Scene{
 		}
 		return pressed;
 	}
-	bool canSurrender(){ return state&&controller&&renderSide!=-1&&!observing&&!state.current.isDefeated(renderSide); }
+	bool canSurrender(){
+		if(!state||!controller) return false;
+		if(renderSide==-1||observing) return false;
+		if(state.current.isDefeated(renderSide)) return false;
+		if(state.current.isVictorious(renderSide)) return false;
+		if(!controller.network) return true;
+		if(controller.network.hostDropped) return false;
+		return true;
+	}
 	void closeGameMenu(){
 		forms.length=0;
 		formsReplaced();
 		disableMenu();
+		if(controller) controller.updateMenuPause(false);
 	}
 	void gameMenuElementClicked(char[4] form,char[4] id){
 		switch(id){
@@ -4547,11 +4561,17 @@ final class SacScene: Scene{
 				controller.run();
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
-						if(audio) audio.playThemeOnce(Theme.victory);
+						if(audio){
+							audio.playThemeOnce(Theme.victory);
+							audio.setNextTheme(Theme.normal);
+						}
 						gameEnded=true;
 						if(showEndForm()) openEndForm(true);
 					}else if(state.current.isDefeated(controller.controlledSide)){
-						if(audio) audio.playThemeOnce(Theme.defeat);
+						if(audio){
+							audio.playThemeOnce(Theme.defeat);
+							audio.setNextTheme(Theme.normal);
+						}
 						gameEnded=true;
 						if(showEndForm()) openEndForm(false);
 					}
