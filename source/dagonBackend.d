@@ -1804,7 +1804,6 @@ final class SacScene: Scene{
 		if(tag=="ipct"){
 			foreach(ref element;form.elements.data) // (the address that was tried last)
 				if(element.id=="__pi") setElementText(element,mainMenuJoinAddress);
-			form.focusType(.form.ElementType.entrybox); // (the address can be typed right away)
 		}
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
@@ -1817,14 +1816,14 @@ final class SacScene: Scene{
 			if(info.mainMenuJoinText.length) info.mainMenuJoinText~='\n';
 			foreach(char c;text) info.mainMenuJoinText~=c;
 		}
-		final switch(status) with(MainMenuJoinStatus){
-			case finding: line("Finding game..."); break;
-			case joining: line("Joining game..."); break;
-			case joined: line("Joined"); break;
-			case failed:
-				line(formTexts.get("onGJ","Failed to join game."));
-				if(detail.length) line(detail);
-				break;
+		with(MainMenuJoinStatus)
+		if(status==failed){
+			line(formTexts.get("onGJ","Failed to join game."));
+			if(detail.length) line(detail);
+		}else{
+			if(status>=finding) line("Finding game...");
+			if(status>=joining) line("Joining game...");
+			if(status>=joined) line("Joined");
 		}
 	}
 	void closeMainMenuDialog(){
