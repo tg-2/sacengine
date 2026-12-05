@@ -2104,6 +2104,7 @@ struct StaticObjects(B,RenderMode mode){
 		positions.length=l;
 		rotations.length=l;
 		scales.length=l;
+		flagss.length=l;
 		static if(mode==RenderMode.transparent)
 			thresholdZs.length=l;
 	}
