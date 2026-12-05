@@ -9802,11 +9802,15 @@ bool gib(B)(ref MovingObject!B object, ObjectState!B state,int giveSoulsTo=-1){ 
 		if(giveSoulsTo==-1 && !object.soulId)
 			object.soulId=state.addObject(Soul!B(object.id,object.side,object.sacObject.numSouls,object.soulPosition,SoulState.emerging));
 		if(object.soulId){
-			state.soulById!((ref soul){
-				if(soul.state==SoulState.reviving)
+			bool reemerged=false;
+			state.soulById!((ref soul,bool* reemerged){
+				if(soul.state==SoulState.reviving){
 					soul.state=SoulState.emerging;
+					*reemerged=true;
+				}
 				soul.creatureId=0;
-			},(){})(object.soulId);
+			},(){})(object.soulId,&reemerged);
+			if(reemerged) state.botSoulSpawned(object.soulId); // bots drop reviving souls; the original spawns a new soul here
 			object.soulId=0;
 		}
 	}
@@ -9846,12 +9850,15 @@ void destroy(B)(ref Building!B building, ObjectState!B state){
 void spawnSoul(B)(ref MovingObject!B object, ObjectState!B state){
 	with(CreatureMode) if(object.creatureState.mode!=CreatureMode.dead) return;
 	if(object.soulId){
-		if(state.soulById!((ref soul){
-			if(soul.state==SoulState.reviving)
-			   soul.state=SoulState.emerging;
-			return true;
-		},()=>false)(object.soulId))
-			return;
+		auto found=state.soulById!((ref soul){
+			if(soul.state==SoulState.reviving){
+				soul.state=SoulState.emerging;
+				return 2;
+			}
+			return 1;
+		},()=>0)(object.soulId);
+		if(found==2) state.botSoulSpawned(object.soulId); // bots drop reviving souls; the original spawns a new soul here
+		if(found) return;
 		object.soulId=0;
 	}
 	int numSouls=object.sacObject.numSouls;
