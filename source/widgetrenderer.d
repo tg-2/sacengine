@@ -74,7 +74,9 @@ struct WidgetRenderer(B){
 
 // Static objects (buildings) drawn with instancing: one instance buffer per model, one draw call per model and mesh.
 // Each instance keeps its height above the ground; the ground under it is computed on the GPU once per rendered frame
-// (as for widgets), so the instances are only uploaded again when objects appear, disappear or change visibility.
+// (as for widgets), so the instances are only uploaded again when objects appear, disappear, change visibility or are
+// moved, turned or scaled by the game (e.g. the ring of a destroyed altar, the gun of a Magnifryer); a non-hovering
+// object following the terrain (only its z changes) is not uploaded again.
 // Not used for objects being summoned (transparent) or with a mod's scenery backend (drawn one by one as before).
 struct StaticRenderer(B){
 	static struct Group{
@@ -82,6 +84,9 @@ struct StaticRenderer(B){
 		B.StaticInstanceBuffer buffer;
 		Array!int ids;          // the objects of the buffer and whether they are drawn (fog of war)
 		Array!bool visible;
+		Array!Vector3f positions; // as uploaded
+		Array!Quaternionf rotations;
+		Array!float scales;
 		ulong placedFrame=ulong.max;
 	}
 	SacMap!B map; // of the groups
@@ -100,6 +105,16 @@ struct StaticRenderer(B){
 		groupIndex[sacObject]=cast(uint)groups.length;
 		groups~=Group(sacObject,B.makeStaticInstanceBuffer());
 		return &groups[$-1];
+	}
+
+	// whether object j was moved, turned or scaled since its instance was uploaded; the z of an object on the ground
+	// follows the terrain on the CPU (updateStructure) and on the GPU, so it only counts for hovering objects
+	private static bool moved(T)(ref Group group,ref T objects,int j){
+		auto p=objects.positions[j],q=group.positions[j];
+		if(p.x!=q.x||p.y!=q.y) return true;
+		if((objects.flagss[j]&StaticObjectFlags.hovering)&&p.z!=q.z) return true;
+		if(objects.rotations[j].vectorof.arrayof!=group.rotations[j].vectorof.arrayof) return true;
+		return objects.scales[j]!=group.scales[j];
 	}
 
 	// draws the objects (StaticObjects!(B,RenderMode.opaque)) as the per-object loop in renderNTTs would;
@@ -126,15 +141,21 @@ struct StaticRenderer(B){
 				v=fogSide==renderSide||state.positionExploredBySide(renderSide,objects.positions[j]);
 			}
 			visible[j]=v;
-			if(!changed&&(group.ids[j]!=objects.ids[j]||group.visible[j]!=v)) changed=true;
+			if(!changed&&(group.ids[j]!=objects.ids[j]||group.visible[j]!=v||moved(*group,objects,j))) changed=true;
 		}
 		if(changed){
 			group.ids.length=n;
 			group.visible.length=n;
+			group.positions.length=n;
+			group.rotations.length=n;
+			group.scales.length=n;
 			instances.length=0;
 			foreach(j;0..n){
 				group.ids[j]=objects.ids[j];
 				group.visible[j]=visible[j];
+				group.positions[j]=objects.positions[j];
+				group.rotations[j]=objects.rotations[j];
+				group.scales[j]=objects.scales[j];
 				if(!visible[j]) continue;
 				auto position=objects.positions[j];
 				B.StaticInstance instance;
