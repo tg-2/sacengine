@@ -197,7 +197,7 @@ private:
 			while(c<group.emitters.length&&group.emitters[c].id<se.id) freeEmitter(group,group.emitters[c++],state.frame);
 			if(c<group.emitters.length&&group.emitters[c].id==se.id){
 				auto ce=&group.emitters[c++];
-				if(ce.function_==se.function_&&ce.seed==se.seed&&ce.phase==se.phase){
+				if(ce.function_==se.function_&&ce.seed==se.seed&&ce.phase==se.phase&&sameTerrain(*ce,se,bump)){
 					emitterScratch~=move(*ce);
 					if(emitterScratch.back.terrainSlot!=-1) syncTerrain(terrainSlots[emitterScratch.back.terrainSlot],se);
 					syncEmitter(group,emitterScratch.back,se,state);
@@ -217,6 +217,14 @@ private:
 		while(c<group.emitters.length) freeEmitter(group,group.emitters[c++],state.frame);
 		swap(group.emitters,emitterScratch);
 		emitterScratch.length=0;
+	}
+	// whether the terrain slot of a cached emitter fits the emitter of the state (after a rollback, e.g. a late command in
+	// multiplayer, an emitter with the same id, function, seed and phase can record a different terrain rectangle)
+	bool sameTerrain(ref Emitter e,ref ParticleEmitter!B se,bool bump){
+		if(!(bump&&se.tracksTerrain)) return e.terrainSlot==-1;
+		if(e.terrainSlot==-1) return false;
+		auto slot=&terrainSlots[e.terrainSlot];
+		return slot.i0==se.terrainI&&slot.j0==se.terrainJ&&slot.width==se.terrainWidth&&slot.height==se.terrainHeight;
 	}
 	void freeEmitter(ref Group group,ref Emitter emitter,int now){
 		foreach(ref run;emitter.runs.data) freeRun(group,run,now);
