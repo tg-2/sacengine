@@ -764,7 +764,7 @@ void botConstructionProgress(B)(ObjectState!B state,int id,float progress){ // t
 		if(auto ai=botFor!B(state,side))
 			if(auto n=findNode(ai,NodeKind.str,id)) ai.nodes[n].constructionProgress=progress;
 }
-void botSoulSpawned(B)(ObjectState!B state,int id){ // soul creation (ObjectState.addObject funnel): discover tracks souls ungated (no vision tracking), so notify every AI directly
+void botSoulSpawned(B)(ObjectState!B state,int id){ // soul creation (ObjectState.addObject funnel), or a reviving soul turned back to emerging (thaum spawns a new soul ntt there): discover tracks souls ungated (no vision tracking), so notify every AI directly
 	foreach(side;0..cast(int)state.sid.sides.length)
 		if(auto ai=botFor!B(state,side)) notifyEvent(ai,state,NodeKind.cre,id,NodeKind.cre,id,BotEvent.addedToSide);
 }
@@ -875,7 +875,7 @@ bool entExists(B)(ObjectState!B state,NodeKind kind,int id){
 	if(!id) return false;
 	final switch(kind) with(NodeKind){
 		case wiz,maho,t4o: return state.movingObjectReadById!((ref cols,i,state)=>true,()=>false)(id,state);
-		case cre: return state.soulById!((ref s,state)=>true,()=>false)(id,state);
+		case cre: return state.soulById!((ref s,state)=>s.botVisible,()=>false)(id,state); // a soul that is being collected/devoured/reabsorbed is gone for the AI (thaum: the soul ntt is deleted ~20 ticks after +0x438&0x80000000; sacengine keeps reviving souls alive for the whole revive)
 		case str: return state.buildingById!((ref b,state)=>true,()=>false)(id,state);
 		case none: return false;
 	}
@@ -950,10 +950,11 @@ bool shouldTrack(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind,int id,bo
 		// 0x487cd0: wizard gate is IsDead (vtbl[0x38]=0x46c0f0, state flags&0x4000) only; ghosts (0x40000) pass here and are dropped by discover phase-2 (0x484c22)
 		case wiz: return revived||!entDead!B(state,id);
 		case t4o,maho: return revived||!entDead!B(state,id);
-		case cre: return true;
+		case cre: return state.soulById!((ref s)=>s.botVisible,()=>false)(id); // only normal/emerging souls (see entExists)
 		case none: return false;
 	}
 }
+bool botVisible(B)(ref Soul!B soul){ return !!soul.state.among(SoulState.normal,SoulState.emerging); }
 
 // ---- intrusive list ops (all per-category, k = categoryFromFlags) ----
 
