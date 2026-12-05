@@ -203,12 +203,16 @@ final class AudioBackend(B){
 
 	static BufferWithDuration getBufferWithDuration(char[4] sound){
 		if(sound in buffers) return buffers[sound];
+		import frameprof: timeLoad, LoadKind;
+		auto timer=timeLoad(LoadKind.sound);
 		auto samp=loadSAMP(samps[sound]);
 		auto duration=sampDuration(samp,updateFPS);
 		return buffers[sound]=BufferWithDuration(makeBuffer(samp),duration);
 	}
 	static BufferWithDuration getBufferWithDuration(string filename){
 		if(auto buffer=filename in fileBuffers) return *buffer;
+		import frameprof: timeLoad, LoadKind;
+		auto timer=timeLoad(LoadKind.sound);
 		auto samp=loadSAMP(filename);
 		auto duration=sampDuration(samp,updateFPS);
 		return fileBuffers[filename]=BufferWithDuration(makeBuffer(samp),duration);

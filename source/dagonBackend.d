@@ -5833,6 +5833,12 @@ static:
 	int getSoundDuration(char[4] sound){
 		return AudioBackend!DagonBackend.getDuration(sound);
 	}
+	void preloadSound(char[4] sound){
+		if(!audio) return;
+		import nttData: samps;
+		if(sound !in samps) return;
+		AudioBackend!DagonBackend.getBuffer(sound);
+	}
 	void playSound(int side,char[4] sound,float gain=1.0f){
 		if(!audio||side!=-1&&side!=scene.renderSide) return;
 		audio.playSound(sound,gain);

@@ -40,6 +40,11 @@ private Duration findPathTime, findPathMax;
 private int edgeUpdateCalls;
 private Duration edgeUpdateTime;
 
+// assets loaded on first use during a sim step (models, particles, sounds)
+enum LoadKind{ model, particle, sound }
+private int[LoadKind.max+1] loadCalls;
+private Duration[LoadKind.max+1] loadTimes;
+
 private enum maxBotSlots=128;
 private int numBotSlots;
 private int[maxBotSlots] botSlotSide, botSlotK;
@@ -135,6 +140,8 @@ void beginStep(){
 	replanTimes[]=Duration.zero;
 	findPathCalls=edgeUpdateCalls=0;
 	findPathTime=findPathMax=edgeUpdateTime=Duration.zero;
+	loadCalls[]=0;
+	loadTimes[]=Duration.zero;
 	stepSw.reset();
 	stepSw.start();
 	lastMark=Duration.zero;
@@ -162,6 +169,30 @@ void countEdgeUpdate(Duration d){
 	if(!enabled) return;
 	edgeUpdateCalls++;
 	edgeUpdateTime+=d;
+}
+
+// times a load of an asset; nested loads are counted in the outer one only (a model loads its textures, ...)
+struct LoadTimer{
+	private LoadKind kind;
+	private MonoTime start;
+	private bool active=false;
+	@disable this(this);
+	~this(){
+		if(!active) return;
+		loadDepth--;
+		loadCalls[kind]++;
+		loadTimes[kind]+=MonoTime.currTime-start;
+	}
+}
+private int loadDepth=0;
+LoadTimer timeLoad(LoadKind kind){
+	LoadTimer t;
+	if(!enabled||loadDepth) return t;
+	loadDepth++;
+	t.kind=kind;
+	t.start=MonoTime.currTime;
+	t.active=true;
+	return t;
 }
 
 private double ms(Duration d){
@@ -210,6 +241,9 @@ void endStep(int frame){
 		stderr.writef!" (findPath: %dx %.1fms, max %.1fms)"(findPathCalls,ms(findPathTime),ms(findPathMax));
 	if(edgeUpdateCalls)
 		stderr.writef!" (edgeUpdate: %dx %.1fms)"(edgeUpdateCalls,ms(edgeUpdateTime));
+	foreach(kind;0..LoadKind.max+1)
+		if(loadCalls[kind])
+			stderr.writef!" (%s loads: %dx %.1fms)"(cast(LoadKind)kind,loadCalls[kind],ms(loadTimes[kind]));
 	stderr.writeln();
 }
 
