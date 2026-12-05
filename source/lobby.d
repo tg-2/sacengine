@@ -65,6 +65,7 @@ struct LobbyAction{
 	int slot=-1;
 	Array!char text; // chat
 	LobbySettings settings; // setSettings
+	int sequence=0; // (other players: number of the action, the host confirms the last one it performed)
 }
 // settings of the game that the lobby shows (chosen by the host, the game initialization uses them)
 struct LobbySettings{
@@ -177,6 +178,7 @@ struct LobbyData{
 	// chosen by the host for all slots (--gods, --NvN): the players cannot change theirs until the host changes one in the lobby
 	Array!God gods; // (God.none: up to the player)
 	Array!int teams;
+	Array!int sequences; // (by player: the last action of the player that the host performed, see LobbyAction.sequence)
 	enum chatMessageLimit=512;
 
 	int slotOf(int player)const{
@@ -1091,10 +1093,8 @@ class Lobby(B){
 		loadingStatus.initializingGame=true; // (the game screen is blacked out while the state is rebuilt)
 		scope(exit) loadingStatus.initializingGame=false;
 		gameState.rollback();
-		loadingPhase(0.5f,0.85f);
+		loadingPhase(0.5f,0.95f);
 		gameState.initGame(gameInit);
-		loadingPhase(0.85f,0.95f);
-		preloadAssets(gameState.current);
 		hasSlot=0<=slot&&slot<gameState.slots.length;
 		wizId=hasSlot?gameState.slots[slot].wizard:0;
 		initController(options);
@@ -1770,6 +1770,8 @@ class Lobby(B){
 		foreach(i,ref player;network.players.data) // (a slot is vacated before another player gets it)
 			if(player.slot!=-1&&player.slot!=slotOf(to!int(i))) network.updateSlot(to!int(i),-1);
 		foreach(i;0..to!int(network.players.length)) network.updateSlot(i,slotOf(i));
+		foreach(i;0..min(data.sequences.length,network.players.length)) // (a player who joins again starts counting anew)
+			if(!isConnectedStatus(network.players[i].status)) data.sequences[i]=0;
 		foreach(ref slot;data.slots.data){
 			if(slot.type!=LobbySlotType.human) continue;
 			network.updateSetting!"observer"(slot.player,slot.observer);
@@ -1799,6 +1801,10 @@ class Lobby(B){
 					auto actionData=packet.data.data;
 					deserialize(action,ObjectState!B.init,actionData);
 					perform(packet.sender,action,options);
+					if(packet.sender>=0){
+						if(data.sequences.length<=packet.sender) data.sequences.length=packet.sender+1;
+						data.sequences[packet.sender]=max(data.sequences[packet.sender],action.sequence); // (also when not allowed)
+					}
 				}catch(Exception e) network.report!true(packet.sender,"sent a lobby action with wrong encoding: ",e.msg);
 			}
 			network.lobbyActions.length=0;
@@ -1815,6 +1821,14 @@ class Lobby(B){
 	}
 	// other players of a network game: show the lobby of the host and send it the actions of this player
 	bool lobbyFollowed=false; // (the lobby of the host was shown)
+	// client-side prediction: actions of this player that change the slots are shown at once, on top of the last lobby of the host,
+	// until the host confirms them (LobbyData.sequences)
+	LobbyData hostData;
+	Array!LobbyAction pendingActions;
+	int nextSequence=1;
+	static bool predicted(LobbyActionType type){
+		with(LobbyActionType) return !!type.among(nextGod,nextTeam,toggleReady,takeSlot);
+	}
 	bool gettingMap=false;
 	void followLobby(ref Options options)in{
 		assert(network&&!isHost&&!gameStarting);
@@ -1831,10 +1845,16 @@ class Lobby(B){
 			loadingStatus.progress=0.0f;
 			gettingMap=false;
 		}
+		bool changed=false;
 		if(network.lobbyStateReceived){
 			network.lobbyStateReceived=false;
 			auto stateData=network.lobbyState.data;
-			deserialize(data,ObjectState!B.init,stateData);
+			deserialize(hostData,ObjectState!B.init,stateData);
+			auto confirmed=me<hostData.sequences.length?hostData.sequences[me]:0;
+			size_t kept=0;
+			foreach(i;0..pendingActions.length) if(pendingActions[i].sequence>confirmed) swap(pendingActions[kept++],pendingActions[i]);
+			pendingActions.length=kept;
+			changed=true;
 		}
 		foreach(ref packet;network.lobbyMessages.data){
 			try{
@@ -1846,9 +1866,24 @@ class Lobby(B){
 			}catch(Exception e){}
 		}
 		network.lobbyMessages.length=0;
-		foreach(ref action;B.lobbyActions.data)
-			if(chatCommand(action,options)&&data.allowed(me,false,action)) action.serialized(&network.sendLobbyAction);
+		foreach(ref action;B.lobbyActions.data){
+			if(!chatCommand(action,options)||!data.allowed(me,false,action)) continue;
+			action.sequence=nextSequence++;
+			action.serialized(&network.sendLobbyAction);
+			if(predicted(action.type)){
+				pendingActions~=move(action);
+				changed=true;
+			}
+		}
 		B.lobbyActions.length=0;
+		if(changed){ // (the lobby as the host will have it once it has performed the actions of this player that are on their way)
+			data=hostData;
+			foreach(ref action;pendingActions.data){
+				if(!data.allowed(me,false,action)) continue;
+				data.apply(me,false,action);
+				data.applyRules();
+			}
+		}
 		import std.path: baseName;
 		auto mapFilename=baseName(options.map)==baseName(data.map.data)?options.map:null; // (preview: only once this player has the map)
 		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,mapFilename));
