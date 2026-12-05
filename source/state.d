@@ -9527,7 +9527,7 @@ bool kill(B,bool pretending=false)(ref MovingObject!B object, ObjectState!B stat
 		if(object.creatureState.mode!=CreatureMode.convertReviving){
 			object.creatureState.mode=CreatureMode.dying;
 			playSoundTypeAt(object.sacObject,object.id,SoundType.death,state);
-			object.bleedFromDeath(state);
+			if(!object.isSacDoctor) object.bleedFromDeath(state);
 			foreach(ability;only(object.passiveAbility,object.passiveAbility2)){
 				if(ability) switch(ability.tag){
 					case SpellTag.steamCloud: object.steamCloud(ability,state); break;
