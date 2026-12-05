@@ -6,6 +6,7 @@ import dlib.math, dlib.image.color;
 import util;
 import mrmm, _3dsm, txtr, saxs, sxsk, widg, data_;
 import animations, ntts, nttData, spells, sacspell, bldg, sset;
+static import frameprof;
 import stats;
 import std.typecons: Tuple, tuple;
 import std.stdio, std.conv;
@@ -733,6 +734,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getSAXS(T)(char[4] tag)if(is(T==Creature)||is(T==Wizard)){ // (uses GC)
 		if(auto r=tag in objects) return *r;
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
 		return objects[tag]=new SacObject!B(tag,(T*).init); // hack
 	}
 
@@ -746,6 +748,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getBLDG(char[4] tag){ // (uses GC)
 		if(auto r=tag in objects) return *r;
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
 		return objects[tag]=new SacObject!B(tag,(Structure*).init); // hack
 	}
 
@@ -758,6 +761,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getWIDG(char[4] tag){ // (uses GC)
 		if(auto r=tag in objects) return *r;
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
 		return objects[tag]=new SacObject!B(tag,(Widgets*).init); // hack
 	}
 
@@ -1002,6 +1006,7 @@ final class SacBuilding(B){
 	static SacBuilding!B[char[4]] buildings;
 	static SacBuilding!B get(char[4] tag){ // (uses GC)
 		if(auto r=tag in buildings) return *r;
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
 		return buildings[tag]=new SacBuilding!B(tag);
 	}
 	this(char[4] tag){
@@ -1878,7 +1883,10 @@ final class SacParticle(B){
 		foreach(tag,obj;particles) if(obj) obj.stateIndex=-1;
 	}
 	static SacParticle!B get(ParticleType type){
-		if(!particles[type]) particles[type]=new SacParticle!B(type);
+		if(!particles[type]){
+			auto timer=frameprof.timeLoad(frameprof.LoadKind.particle);
+			particles[type]=new SacParticle!B(type);
+		}
 		return particles[type];
 	}
 	@property int delay(){

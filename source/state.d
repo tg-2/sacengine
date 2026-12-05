@@ -33429,15 +33429,24 @@ final class Sides(B){
 		return 20.0f;
 	}
 	SacParticle!B manaParticle(int side){
-		if(!manaParticles[side]) manaParticles[side]=new SacParticle!B(ParticleType.manalith, manaColor(side), manaEnergy(side), side);
+		if(!manaParticles[side]){
+			auto timer=frameprof.timeLoad(frameprof.LoadKind.particle);
+			manaParticles[side]=new SacParticle!B(ParticleType.manalith, manaColor(side), manaEnergy(side), side);
+		}
 		return manaParticles[side];
 	}
 	SacParticle!B shrineParticle(int side){
-		if(!shrineParticles[side]) shrineParticles[side]=new SacParticle!B(ParticleType.shrine, manaColor(side), manaEnergy(side), side);
+		if(!shrineParticles[side]){
+			auto timer=frameprof.timeLoad(frameprof.LoadKind.particle);
+			shrineParticles[side]=new SacParticle!B(ParticleType.shrine, manaColor(side), manaEnergy(side), side);
+		}
 		return shrineParticles[side];
 	}
 	SacParticle!B manahoarParticle(int side){
-		if(!manahoarParticles[side]) manahoarParticles[side]=new SacParticle!B(ParticleType.manahoar, manaColor(side), manaEnergy(side), side);
+		if(!manahoarParticles[side]){
+			auto timer=frameprof.timeLoad(frameprof.LoadKind.particle);
+			manahoarParticles[side]=new SacParticle!B(ParticleType.manahoar, manaColor(side), manaEnergy(side), side);
+		}
 		return manahoarParticles[side];
 	}
 }
@@ -35122,6 +35131,45 @@ private void initMap(B)(ref TwoState!B states){
 		committed.copyFrom(current);
 	}
 }
+// Sound types that playSoundTypeAt plays at a creature's position, so they are heard (and loaded) whatever side the
+// player is on. The other sound types of creature SSETs are voice responses for the player's own side.
+immutable SoundType[] positionalCreatureSoundTypes=[SoundType.cower,SoundType.damaged,SoundType.death,SoundType.hit,
+	SoundType.hitWall,SoundType.idleTalk,SoundType.incantation,SoundType.melee,SoundType.rescued,SoundType.run,SoundType.stun];
+
+// Loads assets that would otherwise only be loaded when they are first used during the game, inside a simulation step,
+// which makes that step slower: the spell sounds, the positional sounds of the loaded creatures and wizards, the mana
+// particles of the sides that are in the game and the sac doctor. (The models of the creatures and buildings in the
+// spellbooks are loaded with the spells, see SacSpell, and the renderer loads all particle types.)
+// Does not change the game state.
+void preloadAssets(B)(ObjectState!B state){
+	import loading: loadingStep;
+	enum numParts=3;
+	uint sides=0;
+	static void addSide(int side,uint* sides){ if(0<=side&&side<32) *sides|=1u<<side; }
+	state.eachMoving!((ref obj,uint* sides){ addSide(obj.side,sides); })(&sides);
+	state.eachBuilding!((ref bldg,uint* sides){ addSide(bldg.side,sides); })(&sides);
+	foreach(side;0..32){
+		if(!(sides&(1u<<side))) continue;
+		state.sides.manaParticle(side);
+		state.sides.shrineParticle(side);
+		state.sides.manahoarParticle(side);
+	}
+	SacObject!B.getSAXS!Creature(SpellTag.sacDoctor);
+	loadingStep(1,numParts);
+	static if(B.hasAudio){
+		static void preloadSounds(immutable(char[4])[] sounds){
+			foreach(sound;sounds) B.preloadSound(sound);
+		}
+		if(auto sset=SacSpell!B.sset) foreach(ref entry;sset.entries) preloadSounds(entry.sounds);
+		loadingStep(2,numParts);
+		foreach(tag,obj;SacObject!B.objects){
+			if(auto sset=obj.sset) foreach(type;positionalCreatureSoundTypes) preloadSounds(sset.getSounds(type));
+			if(auto sset=obj.meleeSset) foreach(ref entry;sset.entries) preloadSounds(entry.sounds);
+		}
+	}
+	loadingStep(numParts,numParts);
+}
+
 private void initGame(B)(ref TwoState!B states,ref Array!SlotInfo slots,GameInit!B gameInit){
 	with(states){
 		current.initGame(slots,move(gameInit));
