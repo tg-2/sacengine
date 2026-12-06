@@ -1093,8 +1093,10 @@ class Lobby(B){
 		loadingStatus.initializingGame=true; // (the game screen is blacked out while the state is rebuilt)
 		scope(exit) loadingStatus.initializingGame=false;
 		gameState.rollback();
-		loadingPhase(0.5f,0.95f);
+		loadingPhase(0.5f,0.85f);
 		gameState.initGame(gameInit);
+		loadingPhase(0.85f,0.95f);
+		preloadAssets(gameState.current);
 		hasSlot=0<=slot&&slot<gameState.slots.length;
 		wizId=hasSlot?gameState.slots[slot].wizard:0;
 		initController(options);

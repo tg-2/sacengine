@@ -35143,10 +35143,30 @@ private void initMap(B)(ref TwoState!B states){
 immutable SoundType[] positionalCreatureSoundTypes=[SoundType.cower,SoundType.damaged,SoundType.death,SoundType.hit,
 	SoundType.hitWall,SoundType.idleTalk,SoundType.incantation,SoundType.melee,SoundType.rescued,SoundType.run,SoundType.stun];
 
+// Sound tags that the simulation in this file plays or measures directly (playSoundAt("malf",...),
+// playSoundAt!true("5plf",...), playSoundAtRange, playSound, playSpellbookSound), so they are not in an SSET, and the
+// looping sounds of manafounts, manaliths, altars and shrines (SacObject.loopingSound: "tnof", "htlm", "rifa").
+// A tag added to one of those calls should be added here, otherwise it is loaded inside a simulation step.
+immutable char[4][] directSoundTags=[
+	"0cas","1ngi","1rkq","2ifd","2ngi","2sal","2tim","2tlp","2xbf","2xtv","3avl","3fno",
+	"3rws","3tps","3zrf","4abf","4tps","5abf","5plf","6abf","6tps","7sms","9cas","NMUS",
+	"_woc","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","elet",
+	"esuf","fkts","gnmw","gxtv","hbab","hbew","hgac","hhtr","hkhs","hkts","hlab","hlqs",
+	"hnrb","hpvi","hrcs","hsed","hsid","hted","htfr","htim","hwoc","hxts","klab","kpsr",
+	"krhs","ksts","laeh","lfni","lhsl","lpxe","ltim","ltss","lwwc","lwwl","malf","mfkr",
+	"mhcc","mhch","mhcs","nlws","nrot","olah","pkts","pmir","pups","puvl","pxbf","rips",
+	"rulf","shtr","skps","slio","slqs","smlh","snrb","snrt","srcs","ssab","stfr","sxts",
+	"thed","thsg","thsv","tihb","tihg","tlep","tlps","tlts","toor","tpre","tscl","tsfr",
+	"tugt","ukps","vaps","vniw","walc","wobr","xdlb","xnhp","xpvi","zzub",
+	"tnof","htlm","rifa"
+];
+
 // Loads assets that would otherwise only be loaded when they are first used during the game, inside a simulation step,
-// which makes that step slower: the spell sounds, the positional sounds of the loaded creatures and wizards, the mana
-// particles of the sides that are in the game and the sac doctor. (The models of the creatures and buildings in the
-// spellbooks are loaded with the spells, see SacSpell, and the renderer loads all particle types.)
+// which makes that step slower: the spell sounds, the positional sounds of the loaded creatures and wizards, the sounds
+// played directly by the simulation and the command click sounds, the mana particles of the sides that are in the game,
+// the sac doctor and the models of the destroyed components of the buildings (BuildingDestruction). (The models of the
+// creatures and buildings in the spellbooks are loaded with the spells, see SacSpell, and the renderer loads all
+// particle types.)
 // Does not change the game state.
 void preloadAssets(B)(ObjectState!B state){
 	import loading: loadingStep;
@@ -35162,12 +35182,17 @@ void preloadAssets(B)(ObjectState!B state){
 		state.sides.manahoarParticle(side);
 	}
 	SacObject!B.getSAXS!Creature(SpellTag.sacDoctor);
+	foreach(tag,sacBuilding;SacBuilding!B.buildings)
+		foreach(ref component;sacBuilding.components)
+			if(component.destroyed!="\0\0\0\0") SacObject!B.getBLDG(component.destroyed);
 	loadingStep(1,numParts);
 	static if(B.hasAudio){
 		static void preloadSounds(immutable(char[4])[] sounds){
 			foreach(sound;sounds) B.preloadSound(sound);
 		}
 		if(auto sset=SacSpell!B.sset) foreach(ref entry;sset.entries) preloadSounds(entry.sounds);
+		preloadSounds(directSoundTags);
+		preloadSounds(commandAppliedSoundTags);
 		loadingStep(2,numParts);
 		foreach(tag,obj;SacObject!B.objects){
 			if(auto sset=obj.sset) foreach(type;positionalCreatureSoundTypes) preloadSounds(sset.getSounds(type));
