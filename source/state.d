@@ -31156,12 +31156,14 @@ void updateStructure(B)(ref StaticObject!B structure, ObjectState!B state){
 		structure.position.z=state.getGroundHeight(structure.position);
 }
 
-void animateManahoar(B)(Vector3f location, int side, float rate, ObjectState!B state){
-	state.emitParticles!manahoarParticles(location,side,rate);
+// Starts a new emitter for every call: the dynamic lights (dynamiclighting.d) read the rate of a manahoar
+// from the newest emitters. creatureId 0: not a creature (cursor preview on souls).
+void animateManahoar(B)(Vector3f location, int side, float rate, ObjectState!B state, int creatureId=0){
+	state.emitParticles!manahoarParticles(location,side,rate,creatureId);
 }
-int manahoarParticlesMaxLifetime(B)(Vector3f location, int side, float rate){ return cast(int)ceil(3.5f*SacParticle!B.get(ParticleType.manahoar).numFrames); }
-int manahoarParticlesParticleGroup(B)(Vector3f location, int side, float rate){ return particleGroup(ParticleType.manahoar,side); }
-void manahoarParticles(B)(Vector3f location, int side, float rate, ParticleContext!B state){
+int manahoarParticlesMaxLifetime(B)(Vector3f location, int side, float rate, int creatureId){ return cast(int)ceil(3.5f*SacParticle!B.get(ParticleType.manahoar).numFrames); }
+int manahoarParticlesParticleGroup(B)(Vector3f location, int side, float rate, int creatureId){ return particleGroup(ParticleType.manahoar,side); }
+void manahoarParticles(B)(Vector3f location, int side, float rate, int creatureId, ParticleContext!B state){
 	auto sacParticle=state.sides.manahoarParticle(side);
 	auto globalAngle=2*pi!float/updateFPS*state.frame;
 	auto globalMagnitude=0.05f;
@@ -31465,7 +31467,7 @@ void addToProximity(T,B)(ref T objects, ObjectState!B state){
 				if(!manahoarAbilityEnabled(mode)) continue;
 				auto flamePosition=objects.positions[j]+rotate(objects.rotations[j],objects.sacObject.manahoarManaOffset(objects.animationStates[j],objects.frames[j]/updateAnimFactor));
 				auto rate=proximity.addManahoar(objects.sides[j],objects.ids[j],objects.positions[j],state);
-				animateManahoar(flamePosition,objects.sides[j],rate,state);
+				animateManahoar(flamePosition,objects.sides[j],rate,state,objects.ids[j]);
 			}
 		}
 	}else static if(isStatic){ // TODO: cache those?
@@ -31527,7 +31529,7 @@ void addToProximitySingle(T,B)(ref T obj, ObjectState!B state){
 			if(manahoarAbilityEnabled(mode)){
 				auto flamePosition=obj.position+rotate(obj.rotation,obj.sacObject.manahoarManaOffset(obj.animationState,obj.frame/updateAnimFactor));
 				auto rate=proximity.addManahoar(obj.side,obj.id,obj.position,state);
-				animateManahoar(flamePosition,obj.side,rate,state);
+				animateManahoar(flamePosition,obj.side,rate,state,obj.id);
 			}
 		}
 	}else static if(isStatic){ // TODO: cache those?
