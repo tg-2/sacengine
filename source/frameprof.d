@@ -44,6 +44,8 @@ private Duration edgeUpdateTime;
 enum LoadKind{ model, particle, sound }
 private int[LoadKind.max+1] loadCalls;
 private Duration[LoadKind.max+1] loadTimes;
+private char[256][LoadKind.max+1] loadNames; // names of the loaded assets, comma-separated, truncated
+private size_t[LoadKind.max+1] loadNamesLength;
 
 private enum maxBotSlots=128;
 private int numBotSlots;
@@ -142,6 +144,7 @@ void beginStep(){
 	findPathTime=findPathMax=edgeUpdateTime=Duration.zero;
 	loadCalls[]=0;
 	loadTimes[]=Duration.zero;
+	loadNamesLength[]=0;
 	stepSw.reset();
 	stepSw.start();
 	lastMark=Duration.zero;
@@ -185,14 +188,26 @@ struct LoadTimer{
 	}
 }
 private int loadDepth=0;
-LoadTimer timeLoad(LoadKind kind){
+// name: the tag or file name of the asset, shown in the log
+LoadTimer timeLoad(LoadKind kind,const(char)[] name=null){
 	LoadTimer t;
 	if(!enabled||loadDepth) return t;
 	loadDepth++;
 	t.kind=kind;
 	t.start=MonoTime.currTime;
 	t.active=true;
+	if(name.length) addLoadName(kind,name);
 	return t;
+}
+private void addLoadName(LoadKind kind,const(char)[] name){
+	auto buffer=loadNames[kind][];
+	auto length=loadNamesLength[kind];
+	void put(const(char)[] text){
+		foreach(c;text) if(length<buffer.length) buffer[length++]=c;
+	}
+	if(length) put(", ");
+	put(name);
+	loadNamesLength[kind]=length;
 }
 
 private double ms(Duration d){
@@ -243,7 +258,8 @@ void endStep(int frame){
 		stderr.writef!" (edgeUpdate: %dx %.1fms)"(edgeUpdateCalls,ms(edgeUpdateTime));
 	foreach(kind;0..LoadKind.max+1)
 		if(loadCalls[kind])
-			stderr.writef!" (%s loads: %dx %.1fms)"(cast(LoadKind)kind,loadCalls[kind],ms(loadTimes[kind]));
+			stderr.writef!" (%s loads: %dx %.1fms%s%s)"(cast(LoadKind)kind,loadCalls[kind],ms(loadTimes[kind]),
+			                                           loadNamesLength[kind]?": ":"",loadNames[kind][0..loadNamesLength[kind]]);
 	stderr.writeln();
 }
 
