@@ -734,7 +734,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getSAXS(T)(char[4] tag)if(is(T==Creature)||is(T==Wizard)){ // (uses GC)
 		if(auto r=tag in objects) return *r;
-		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model,tag[]);
 		return objects[tag]=new SacObject!B(tag,(T*).init); // hack
 	}
 
@@ -748,7 +748,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getBLDG(char[4] tag){ // (uses GC)
 		if(auto r=tag in objects) return *r;
-		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model,tag[]);
 		return objects[tag]=new SacObject!B(tag,(Structure*).init); // hack
 	}
 
@@ -761,7 +761,7 @@ final class SacObject(B){
 	}
 	static SacObject!B getWIDG(char[4] tag){ // (uses GC)
 		if(auto r=tag in objects) return *r;
-		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model,tag[]);
 		return objects[tag]=new SacObject!B(tag,(Widgets*).init); // hack
 	}
 
@@ -1006,7 +1006,7 @@ final class SacBuilding(B){
 	static SacBuilding!B[char[4]] buildings;
 	static SacBuilding!B get(char[4] tag){ // (uses GC)
 		if(auto r=tag in buildings) return *r;
-		auto timer=frameprof.timeLoad(frameprof.LoadKind.model);
+		auto timer=frameprof.timeLoad(frameprof.LoadKind.model,tag[]);
 		return buildings[tag]=new SacBuilding!B(tag);
 	}
 	this(char[4] tag){
