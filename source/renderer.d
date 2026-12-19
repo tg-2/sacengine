@@ -1231,68 +1231,46 @@ struct Renderer(B){
 		float sunFactor;
 		float ambientFactor;
 		bool enableFog;
+		bool enableHdr;
 	}
 
 	void setupEnvironment(EnvOpt options,SacMap!B map){
 		auto env=B.environment; // TODO: get rid of this?
 		auto envi=&map.envi;
-		//writeln(envi.sunDirectStrength," ",envi.sunAmbientStrength);
-		float sunStrength;
-		final switch(map.tileset) with(Tileset){
-			case ethereal: sunStrength=6.0f; break;
-			case persephone: sunStrength=6.0f; break;
-			case pyro: sunStrength=2.0f; break;
-			case james: sunStrength=14.0f; break;
-			case stratos: sunStrength=12.0f; break;
-			case charnel: sunStrength=4.0f; break;
+		static Color4f capColor(Color4f color){
+			return Color4f(max(0.0f,min(color.r,1.0f)),max(0.0f,min(color.g,1.0f)),max(0.0f,min(color.b,1.0f)),max(0.0f,min(color.a,1.0f)));
 		}
-		env.sunEnergy=min(sunStrength*envi.sunDirectStrength,30.0f)*options.sunFactor;
-		static Color4f fixColor(Color4f sacColor){
-			return Color4f(0,0.3,1,1)*0.2+sacColor*0.8;
-		}
-		//env.ambientConstant = fixColor(Color4f(envi.ambientRed*ambi,envi.ambientGreen*ambi,envi.ambientBlue*ambi,1.0f));
-		auto ambi=envi.sunAmbientStrength;
-		//auto ambi=1.5f*envi.sunAmbientStrength;
-		//env.ambientConstant = fixColor(Color4f(envi.sunColorRed/255.0f*ambi,envi.sunColorGreen/255.0f*ambi,envi.sunColorBlue/255.0f*ambi,1.0f));
-		Color4f capColor(Color4f sacColor){
-			return Color4f(max(0.0f,min(sacColor.r,1.0f)),max(0.0f,min(sacColor.g,1.0f)),max(0.0f,min(sacColor.b,1.0f)),max(0.0f,min(sacColor.a,1.0f)));
-		}
-		env.ambientConstant = Color4f(options.ambientFactor*capColor(Color4f(ambi*envi.ambientRed/255.0f,ambi*envi.ambientGreen/255.0f,ambi*envi.ambientBlue/255.0f,1.0f)));
-		env.backgroundColor = capColor(Color4f(envi.skyRed/255.0f,envi.skyGreen/255.0f,envi.skyBlue/255.0f,1.0f));
-		// envi.minAlphaInt, envi.maxAlphaInt, envi.minAlphaFloat ?
-		// envi.maxAlphaFloat used for sky alpha
-		// sky_, skyt, skyb, sun_, undr used above
 		auto sunDirection=Vector3f(envi.sunDirectionX,envi.sunDirectionY,envi.sunDirectionZ);
-		//sunDirection.z=abs(sunDirection.z);
-		//sunDirection.z=max(0.7,sunDirection.z);
-		//sunDirection=sunDirection.normalized(); // TODO: why are sun directions in standard maps so extreme?
-		env.sunRotation=rotationBetween(Vector3f(0,0,1),sunDirection);
-		//env.sunColor=fixColor(Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f));
-		//env.sunColor=Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f);
-		//env.sunColor=fixColor(Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f));
-		//env.sunColor=Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f);
-		/+env.sunColor=0.5f*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f)+
-			0.5f*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f);+/
-		/+auto sunColor=envi.sunAmbientStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f)+
-			envi.sunDirectStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f);+/
-		auto sunColor=envi.sunAmbientStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*capColor(Color4f(ambi*envi.ambientRed/255.0f,ambi*envi.ambientGreen/255.0f,ambi*envi.ambientBlue/255.0f,1.0f))+
-			envi.sunDirectStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*capColor(Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f));
-		env.sunColor=capColor(Color4f(sunColor));
-		// TODO: figure this out
-		/+if(exp(envi.sunDirectStrength)==float.infinity)
-			env.sunColor=Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f);
-		else
-			//env.sunColor=(exp(envi.sunDirectStrength)*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f)+exp(4*min(10,envi.sunAmbientStrength^^10))*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f))/(exp(envi.sunDirectStrength)+exp(4*min(10,envi.sunAmbientStrength^^10)));
-			env.sunColor=(exp(envi.sunDirectStrength)*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f)+0.5f*exp(envi.sunAmbientStrength)*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f))/(exp(envi.sunDirectStrength)+0.5f*exp(envi.sunAmbientStrength));+/
-		/+if(envi.sunAmbientStrength>=envi.sunDirectStrength){
-			env.sunColor=(exp(envi.sunDirectStrength)*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f)+exp(4*envi.sunAmbientStrength)*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f))/(exp(envi.sunDirectStrength)+exp(4*envi.sunAmbientStrength));
+		if(options.enableHdr){
+			// Previous Dagon HDR/PBR environment, retained for comparison and compatibility.
+			float sunStrength;
+			final switch(map.tileset) with(Tileset){
+				case ethereal: sunStrength=6.0f; break;
+				case persephone: sunStrength=6.0f; break;
+				case pyro: sunStrength=2.0f; break;
+				case james: sunStrength=14.0f; break;
+				case stratos: sunStrength=12.0f; break;
+				case charnel: sunStrength=4.0f; break;
+			}
+			env.sunEnergy=min(sunStrength*envi.sunDirectStrength,30.0f)*options.sunFactor;
+			auto ambi=envi.sunAmbientStrength;
+			env.ambientConstant=Color4f(options.ambientFactor*capColor(Color4f(ambi*envi.ambientRed/255.0f,ambi*envi.ambientGreen/255.0f,ambi*envi.ambientBlue/255.0f,1.0f)));
+			env.sunRotation=rotationBetween(Vector3f(0,0,1),sunDirection);
+			auto sunColor=envi.sunAmbientStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*capColor(Color4f(ambi*envi.ambientRed/255.0f,ambi*envi.ambientGreen/255.0f,ambi*envi.ambientBlue/255.0f,1.0f))+
+				envi.sunDirectStrength/(envi.sunDirectStrength+envi.sunAmbientStrength)*capColor(Color4f(ambi*envi.sunColorRed/255.0f,ambi*envi.sunColorGreen/255.0f,ambi*envi.sunColorBlue/255.0f,1.0f));
+			env.sunColor=capColor(Color4f(sunColor));
 		}else{
-			env.sunColor=(exp(4*envi.sunDirectStrength)*Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1.0f)+exp(envi.sunAmbientStrength)*Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f))/(exp(4*envi.sunDirectStrength)+exp(envi.sunAmbientStrength));
-		}+/
-		// envi.sunFullbrightRed, envi.sunFullbrightGreen, envi.sunFullbrightBlue?
-		// landscapeSpecularity, specularityRed, specularityGreen, specularityBlue and
-		// landscapeGlossiness used for terrain material.
-		//env.atmosphericFog=true;
+			// Original ENVI has separate direct and ambient RGB and strengths.
+			// Dagon divides Lambert diffuse by pi. Undo that normalization here.
+			env.sunEnergy=3.14159265f*max(0.0f,envi.sunDirectStrength*options.sunFactor);
+			env.sunColor=Color4f(envi.sunColorRed/255.0f,envi.sunColorGreen/255.0f,envi.sunColorBlue/255.0f,1);
+			auto ambi=max(0.0f,envi.sunAmbientStrength*options.ambientFactor)/255.0f;
+			env.ambientConstant=capColor(Color4f(ambi*envi.ambientRed,ambi*envi.ambientGreen,ambi*envi.ambientBlue,1));
+			// Dagon expects the vector toward the source, not the incoming ray.
+			if(!(sunDirection.length>0.00001f)) sunDirection=Vector3f(0,0,1);
+			env.sunRotation=rotationBetween(Vector3f(0,0,1),sunDirection.normalized());
+		}
+		env.backgroundColor=capColor(Color4f(envi.skyRed/255.0f,envi.skyGreen/255.0f,envi.skyBlue/255.0f,1.0f));
 		B.shadowMap.shadowColor=Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f);
 		B.shadowMap.shadowBrightness=max(0.0f,min(1.0f,1.0f-envi.shadowStrength));
 		env.fogColor=capColor(Color4f(envi.fogRed/255.0f,envi.fogGreen/255.0f,envi.fogBlue/255.0f,1.0f));
@@ -1363,7 +1341,7 @@ struct Renderer(B){
 		if(!rc.shadowMode){
 			mat=map.material; // TODO: get rid of this completely?
 			mat.bind(rc);
-			B.terrainMaterialBackend.bindColor(map.color);
+			B.terrainMaterialBackend.bindColor(options.enableHdr?map.hdrColor:map.color);
 		}else{
 			B.terrainShadowBackend.bind(null,rc);
 		}
@@ -1371,7 +1349,7 @@ struct Renderer(B){
 			if(!mesh) continue;
 			if(!rc.shadowMode){
 				B.terrainMaterialBackend.bindDiffuse(map.textures[i]);
-				if(i<map.dti.length){
+				if(i<map.dti.length && map.dti[i]<map.details.length){
 					assert(!!map.details[map.dti[i]]);
 					B.terrainMaterialBackend.bindDetail(map.details[map.dti[i]]);
 				}else B.terrainMaterialBackend.bindDetail(null);
@@ -1386,7 +1364,7 @@ struct Renderer(B){
 			if(!rc.shadowMode){
 				auto baseTile=map.scarPool.slots[slot].baseTile;
 				B.terrainMaterialBackend.bindDiffuse(texture);
-				if(baseTile<map.dti.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[baseTile]]);
+				if(baseTile<map.dti.length && map.dti[baseTile]<map.details.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[baseTile]]);
 				else B.terrainMaterialBackend.bindDetail(null);
 				B.terrainMaterialBackend.bindEmission(texture);
 				static if(__traits(hasMember,B,"modTerrainTexture")) B.modTerrainTexture(map,baseTile,true);
@@ -1427,7 +1405,7 @@ struct Renderer(B){
 						auto texture=map.tiles[tileJ][tileI];
 						auto diffuse=map.cellTexture(tileJ,tileI); // scarred cells keep their scars
 						B.terrainMaterialBackend.bindDiffuse(diffuse);
-						if(texture<map.dti.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[texture]]);
+						if(texture<map.dti.length && map.dti[texture]<map.details.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[texture]]);
 						else B.terrainMaterialBackend.bindDetail(null);
 						B.terrainMaterialBackend.bindEmission(diffuse);
 						static if(__traits(hasMember,B,"modTerrainTexture")) B.modTerrainTexture(map,texture,diffuse !is map.textures[texture]);
@@ -1498,6 +1476,7 @@ struct Renderer(B){
 		bool enableScars=true;
 		int maxScarTextures=256; // (client option)
 		int committedFrame=-1; // scars of later frames may still be rolled back
+		bool enableHdr=false;
 	}
 
 	private CreatureOverride!B[] creatureOverrides;

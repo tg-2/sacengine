@@ -710,7 +710,7 @@ final class SacMap(B){
 	B.MinimapMesh[] minimapMeshes;
 	B.Texture[] textures;
 	B.Texture[] details;
-	B.Texture color;
+	B.Texture color, lightFloor, hdrColor;
 	B.Material material; // TODO: get rid of this completely?
 	Side[] sids;
 	NTTs ntts;
@@ -768,7 +768,13 @@ final class SacMap(B){
 		auto mirroredRepeat=iota(numSacMapTextures).map!(i=>i!=skyIndex);
 		textures=zip(chain(mapts,only(edge,edge,sky_,skyb,skyt,sun_,undr)),mirroredRepeat).map!(x=>B.makeTexture(x.expand)).array;
 		details=bumps.map!(B.makeTexture).array;
+		// Preserve the original LMAP for --hdr; the new path adds the altitude strip.
+		hdrColor=B.makeTexture(lmap.dup);
+		// Combine the original LMAP and the BGR altitude strip once per map.
+		// Keep the vertex minima separate so the shadow pass cannot erase lava.
+		auto minima=prepareLandLighting(land,lmap,tiles,edges,heights);
 		color=B.makeTexture(lmap);
+		lightFloor=B.makeTexture(minima);
 		material=B.createMaterial(this);
 		this.sids=sids;
 		this.ntts=ntts;
@@ -1836,6 +1842,70 @@ ScarTerrain loadScarTerrain(string directory,ubyte[][] tiles){
 	return result;
 }
 
+// LAND::PrepareTileLighting. Channels at property offsets 8..10 are RGB.
+// A tile can override its group. For joined groups the four corners have
+// independent parents (top left, top right, bottom left, bottom right).
+SuperImage prepareLandLighting(string dir,SuperImage lightMap,ubyte[][] tiles,bool[][] edges,float[][] heights) {
+    alias RGB = ubyte[3];
+    RGB[4][256] corners;
+    enum string[12] patterns = ["0011","1100","0101","1010","1000","0100",
+                                "0001","0010","0111","1011","1110","1101"];
+    ubyte[][] groups;
+    for (int i=0; i<256; ++i) {
+        auto path=buildPath(dir,format("MG%02d.MAPG",i));
+        if (!fileExists(path)) break;
+        auto raw=readFile(path);
+        enforce(raw.length==60);
+        groups~=raw;
+    }
+    static RGB minimum(ubyte[] prop) {
+        RGB value=0;
+        if (prop[0]&8) value[]=prop[8..11];
+        return value;
+    }
+    foreach (g;groups) {
+        foreach (index,tile;g[34..34+min(14,g[33])]) {
+            if (g[32]==1) {
+                auto a=parseLE(g[0..4]), b=parseLE(g[4..8]);
+                if (a>=groups.length || b>=groups.length) continue;
+                foreach (k,which;patterns[min(index,11)]) {
+                    auto parent=groups[which=='0'?a:b];
+                    corners[tile][k]=minimum(parent[48..60]);
+                }
+            } else foreach (ref c;corners[tile]) c=minimum(g[48..60]);
+        }
+    }
+    foreach (i;0..256) {
+        auto file=buildPath(dir,format("%04d.MAPT",i));
+        if (!fileExists(file)) continue;
+        auto raw=readFile(file);
+        if (raw.length>=5476 && (raw[5464]&8))
+            foreach (ref c;corners[i]) c=minimum(raw[5464..5476]);
+    }
+    auto result=image(256,256,4);
+    auto dest=result.data;
+    dest[]=0;
+    auto stripePath=buildPath(dir,"STRI.DATA");
+    ubyte[] stripe;
+    if (fileExists(stripePath)) stripe=readFile(stripePath);
+    float peak=0.0f;
+    foreach (y,row;heights) foreach (x,h;row) if (!edges[y][x]) peak=max(peak,h);
+    auto src=lightMap.data;
+    foreach (y;0..256) foreach (x;0..256) {
+        if (y>=heights.length || x>=heights[y].length) continue;
+        int p=4*(256*y+x);
+        auto row=255-clamp(cast(int)(256.0f*heights[y][x]/(peak+0.1f)),0,255);
+        if (stripe.length>=1024) foreach (c;0..3)
+            src[p+c]=cast(ubyte)((src[p+c]*stripe[4*row+2-c]+127)/255);
+        if (x==255 || y==255) continue;
+        foreach (k,ref rgb;corners[tiles[y][x]]) {
+            auto q=p+4*((k&1)+256*(k>>1));
+            foreach (c;0..3) dest[q+c]=max(dest[q+c],rgb[c]);
+        }
+    }
+    return result;
+}
+
 SuperImage loadLMap(string filename){
 	enforce(filename.endsWith(".LMAP"));
 	auto img=image(256,256,4);
@@ -1846,7 +1916,7 @@ SuperImage loadLMap(string filename){
 }
 
 SuperImage[] loadDTs(string directory){
-	auto r=iota(0,7).until!(i=>!fileExists(buildPath(directory,format("DT%02d.TXTR",i)))).map!(i=>loadTXTR(buildPath(directory,format("DT%02d.TXTR",i)))).array;
+	auto r=iota(0,100).until!(i=>!fileExists(buildPath(directory,format("DT%02d.TXTR",i)))).map!(i=>loadTXTR(buildPath(directory,format("DT%02d.TXTR",i)))).array;
 	foreach(ref img;r){
 		foreach(j;0..256){
 			foreach(i;0..256){

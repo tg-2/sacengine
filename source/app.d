@@ -637,6 +637,7 @@ int run(string[] args){
 	options.slot=int.min;
 	if(auto r=applySettings(args[1..$],options)) return r;
 	options.settingsFile=settingsFile; // (the one that was read)
+	if(options.localChristmas) options.enableHdr=true;
 	import mods : configure;
 	configure(options);
 	if(options.slot==int.min) options.slot=options.observer?-1:0;

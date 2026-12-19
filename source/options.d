@@ -54,7 +54,8 @@ struct Options{
 	bool enableSSAO=false;
 	bool enableNttLighting=false;
 	bool enableGlow=true;
-	bool enableLights=false; // dynamic entity and effect lighting
+	bool enableLights=true; // dynamic entity and effect lighting (--no-lights disables)
+	bool enableHdr=false; // previous HDR environment and terrain lighting (--hdr)
 	float glowBrightness=0.5;
 	bool enableAntialiasing=true;
 	int cursorSize=-1;

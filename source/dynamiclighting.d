@@ -11,6 +11,7 @@ import dlib.math.portable;
 import dlib.math.quaternion;
 import std.algorithm : min, max;
 import std.meta : AliasSeq;
+import nttData : SpellTag;
 import sacobject, state;
 import ntts : God, Flags;
 import util;
@@ -18,7 +19,12 @@ import util;
 struct DynamicLighting {
     private util.Array!LightSource pool;
     enum maxLights = 72;
-    enum float energyMultiplier = 10.0f;
+    private enum float castPower = 0.18f;
+    private enum float castRadius = 16.0f;
+    private enum int lightsPerRift = 4;
+    private enum int riftBudget = 8;
+    private enum float mergeDistance = 18.0f;
+    enum float lightningMultiplier = 10.0f;
     enum float fadeStart = 100.0f;
     enum float fadeEnd = 200.0f;
     private size_t used;
@@ -27,14 +33,14 @@ struct DynamicLighting {
     // Local render history, independent of simulation time and state.
     private enum LightKind : long {
         fountain, manalith, shrine, wrath, fireball, dragonfire, volcano,
-        fireform, etherealForm, airShield, speedUp, healingAura, heal,
-        demonicRift, breathCaster, breathTarget, manahoar, casting, ghost,
-        revival, sacDoctorCarry, soul
+        fireform, etherealForm, speedUp, healingAura,
+        breathCaster, breathTarget, manahoar, ghost,
+        revival, soul, firewall, rings, deathPortal
     }
     private struct FadeRecord {
         long[5] key;
         Vector3f pos, color;
-        float energy, radius, level;
+        float energy, radius, inner, level;
         MonoTime lastSeen;
         bool fading;
         bool matched;
@@ -45,9 +51,9 @@ struct DynamicLighting {
     // Per-frame lookup tables. They are cleared every frame but keep their
     // storage, so update does not allocate on the GC heap (the GC is disabled
     // while the game runs, built-in associative arrays would leak).
-    private HashSet!int revivalTargets, animateDeadTargets, excludedCasters, carryingSacDoctors;
+    private HashSet!int revivalTargets, animateDeadTargets, healTargets;
     private HashMap!(int,God) castingGods;
-    private HashMap!(int,float) manahoarRates;
+    private HashMap!(int,float) manahoarRates, carryScales;
     private HashSet!(long[4]) occupied;
 
 	// Use the distance to the light volume, not just its center.
@@ -65,7 +71,7 @@ struct DynamicLighting {
 	}
 
 
-	bool emit(SceneType,StateType)(Vector3f pos, Vector3f color, float energy, float radius, SceneType scene, StateType st) {
+	bool emit(SceneType,StateType)(Vector3f pos, Vector3f color, float energy, float radius, SceneType scene, StateType st, float inner = -1.0f) {
 		if (used >= maxLights || energy <= 0.0f) return false;
 		energy *= distanceFade(pos, radius, scene);
 		if (energy <= 0.0f) return false;
@@ -74,10 +80,23 @@ struct DynamicLighting {
 		auto light = pool[used++];
 		light.position = pos;
 		light.color = color;
-		light.energy = energy * energyMultiplier;
+		// Only the existing lightning beams and their particles use the old shader.
+        light.innerRange = inner;
+        light.energy = inner < 0 ? energy * lightningMultiplier : energy;
 		light.radius = radius;
 		return true;
 	}
+
+    // Retain hue while matching the linear luminance used by the light pass.
+    // Limit saturation so the weakest channel never becomes negative.
+    private static Vector3f teamLight(Vector3f rgb, int side) {
+        float y = 0.27f*rgb.x + 0.67f*rgb.y + 0.06f*rgb.z;
+        enum target = 0.36f;
+        float saturation = min(0.85f,target/max(y,0.0001f));
+        float base = max(0.0f,target-saturation*y);
+        auto tint = Vector3f(base,base,base) + rgb*saturation;
+        return side == 31 ? tint*0.5f : tint;
+    }
 
     void update(B, SceneType)(SceneType scene) {
         used = 0;
@@ -106,7 +125,11 @@ struct DynamicLighting {
         }
         void emitPersistent(long[5] key, Vector3f pos, Vector3f color,
                             float energy, float radius) {
-            float level = 0.0f;
+            auto kind = cast(LightKind)key[0];
+            float inner = (kind == LightKind.fountain || kind == LightKind.manalith) ? 5.0f : (kind == LightKind.volcano ? 20.0f : 1.0f);
+            // Do not lose short-lived projectiles to a one-second fade-in.
+            float level = (kind == LightKind.wrath || kind == LightKind.fireball ||
+                           kind == LightKind.dragonfire || kind == LightKind.soul) ? 1.0f : 0.0f;
             float targetEnergy = energy;
             // A logical source can appear in more than one effect record.
             foreach (ref current; nextHistory[0 .. nextCount])
@@ -117,7 +140,7 @@ struct DynamicLighting {
                 float dt = secondsSince(old.lastSeen);
                 if (key[0] == cast(long)LightKind.manahoar && !old.fading) {
                     // Smooth changes in available mana at one full single-manalith intensity per second.
-                    float step = 2.0f*dt/lightFadeSeconds;
+                    float step = 0.3f*dt;
                     energy = max(old.energy-step,min(old.energy+step,targetEnergy));
                 }
                 level = old.fading ? old.level*max(0.0f,1.0f-dt/lightFadeSeconds)
@@ -126,23 +149,24 @@ struct DynamicLighting {
             }
             if (used >= maxLights || nextCount >= maxLights || distanceFade(pos,radius,scene) <= 0.0f) return;
             float gain = smooth(level);
-            if (gain > 0.0f && !emit(pos,color,energy*gain,radius,scene,st)) return;
+            if (gain > 0.0f && !emit(pos,color,energy*gain,radius,scene,st,inner)) return;
             FadeRecord record;
             record.key = key;
             record.pos = pos;
             record.color = color;
             record.energy = energy;
             record.radius = radius;
+            record.inner = inner;
             record.level = level;
             record.lastSeen = now;
             nextHistory[nextCount++] = record;
         }
         enum orange = Vector3f(1,0.5f,0);
         enum yellow = Vector3f(1,1,0);
-        enum purple = Vector3f(0.8f,0.15f,0.8f);
+        enum purple = Vector3f(0.9f,0,1);
         enum white = Vector3f(1,1,1);
         enum green = Vector3f(0,1,0);
-        enum blue = Vector3f(0,0.75f,1);
+        enum blue = Vector3f(0,0.5f,1);
         enum lift = Vector3f(0,0,1.5f);
         void persistent(LightKind kind, long id, long instance, Vector3f pos,
                         Vector3f color, float energy, float radius) {
@@ -151,6 +175,8 @@ struct DynamicLighting {
         void attached(LightKind kind, int id, Vector3f color, float energy, float radius) {
             if (!st.isValidTarget(id,TargetType.creature)) return;
             auto pos = st.movingObjectReadById!((ref o,j) => o.positions[j], () => Vector3f.init)(id);
+            if (st.fogOfWar3d && scene.renderSide >= 0 && scene.renderSide < 32 &&
+                !st.positionVisibleToSide(scene.renderSide,pos)) return;
             persistent(kind,id,0,pos+lift,color,energy,radius);
         }
         void beam(Vector3f a, Vector3f b, Vector3f color, float energy, float radius) {
@@ -167,64 +193,154 @@ struct DynamicLighting {
         foreach (ref e; effects.chainLightnings.data)
             beam(e.last.center(st),e.current.center(st),white,4,35);
         foreach (ref e; effects.wraths.data)
-	        persistent(LightKind.wrath,e.wizard,e.particleEmitter,e.position+lift,orange,8,40);
+	        persistent(LightKind.wrath,e.wizard,e.particleEmitter,e.position+lift,white,1,25);
         foreach (ref e; effects.fireballs.data)
-	        persistent(LightKind.fireball,e.wizard,e.particleEmitter,e.position,Vector3f(1,0.34f,0.08f),5,25);
+	        persistent(LightKind.fireball,e.wizard,e.particleEmitter,e.position,orange,1,25);
         // The casting record passes its projectile and trail handle into flight.
         foreach(ref castEffect;effects.dragonfireCastings.data){
             auto e=&castEffect.dragonfire;
             if(e.particleEmitter2) persistent(LightKind.dragonfire,e.wizard,e.particleEmitter2,
-                e.position,orange,1,75);
+                e.position,orange,min(1.0f,e.scale),75);
         }
         foreach(ref e;effects.dragonfires.data)
-            persistent(LightKind.dragonfire,e.wizard,e.particleEmitter2,e.position,orange,1,75);
+            persistent(LightKind.dragonfire,e.wizard,e.particleEmitter2,e.position,orange,min(1.0f,e.scale),75);
         foreach(ref e;effects.volcanos.data){
             if(e.frame<e.volcanoFrame) continue;
             auto pos=e.position;
             pos.z=st.getHeight(pos)+60.0f;
             // Presentation-only flicker in the reference default 0.8..1 band.
             uint noise=(cast(uint)e.frame*1664525u+cast(uint)e.wizard)*2654435761u;
-            float intensity=20.0f*(0.8f+0.2f*(noise>>16)/65535.0f);
+            float intensity=(0.8f+0.2f*(noise>>16)/65535.0f);
             emitPersistent([cast(long)LightKind.volcano,e.wizard,e.volcanoFrame,cast(long)e.position.x,cast(long)e.position.y],pos,orange,intensity,200);
         }
 
-        foreach (ref e; effects.fireforms.data) attached(LightKind.fireform,e.target,orange,4,25);
-        foreach (ref e; effects.etherealForms.data) attached(LightKind.etherealForm,e.target,yellow,3,50);
-        foreach (ref e; effects.airShields.data) attached(LightKind.airShield,e.target,blue,2,25);
+        foreach (ref e; effects.fireforms.data) attached(LightKind.fireform,e.target,orange,1,25);
+        foreach (ref e; effects.etherealForms.data) attached(LightKind.etherealForm,e.target,yellow,1,50);
         // Run Away uses the same SpeedUp effect in SacEngine.
-        foreach (ref e; effects.speedUps.data) attached(LightKind.speedUp,e.creature,green,3,25);
-        foreach (ref e; effects.healingAuras.data) attached(LightKind.healingAura,e.target,yellow,4,50);
-        foreach (ref e; effects.heals.data) attached(LightKind.heal,e.creature,yellow,3,25);
-        foreach (ref e; effects.demonicRifts.data) emitPersistent([cast(long)LightKind.demonicRift,e.wizard,cast(long)e.position.x,cast(long)e.position.y,0L],e.position+lift,purple,5,40);
-        // Heal has a separate casting phase before the active healing effect.
-        foreach (ref e; effects.healCastings.data) attached(LightKind.heal,e.creature,yellow,3,25);
+        foreach (ref e; effects.speedUps.data) attached(LightKind.speedUp,e.creature,green,1,25);
+        foreach (ref e; effects.healingAuras.data) attached(LightKind.healingAura,e.target,yellow,1,50);
+        // Heal is neutral. Resolve it once per visible recipient below.
+        healTargets.clear();
+        foreach (ref e; effects.heals.data) healTargets.insert(e.creature);
+        foreach (ref e; effects.healCastings.data)
+            if (e.creature != e.manaDrain.wizard) healTargets.insert(e.creature);
+        // Additional non-bolt sources. Use the existing effect lifetime and anchors.
+        foreach (ref e; effects.firewalls.data) {
+            uint noise=(cast(uint)st.frame*1664525u+cast(uint)e.wizard)*2654435761u;
+            persistent(LightKind.firewall,e.wizard,0,e.center+lift,orange,0.3f+0.7f*(noise>>16)/65535.0f,100);
+        }
+        foreach (ref e; effects.ringsOfFires.data) attached(LightKind.rings,e.creature,orange,1,25);
+        foreach (ref e; effects.deaths.data)
+            if (e.frame < e.numEmergingFrames)
+                persistent(LightKind.deathPortal,e.wizard,0,e.position,purple,0.5f,75);
+
+        // These already have a simulation animation envelope. Do not retain a
+        // second fading copy, or key multiple simultaneous impacts by caster.
+        void transientLight(Vector3f pos, Vector3f color, float power, float outer, float inner=1.0f) {
+            if (!(power > 0) || !(outer > inner) || pos.x != pos.x || pos.y != pos.y || pos.z != pos.z) return;
+            if (st.fogOfWar3d && scene.renderSide >= 0 && scene.renderSide < 32 &&
+                !st.positionVisibleToSide(scene.renderSide,pos)) return;
+            emit(pos,color,power,outer,scene,st,inner);
+        }
+        foreach (ref e; effects.bombardFires.data)
+            transientLight(e.position+lift,yellow,1,15);
+        foreach (ref e; effects.hellmouthProjectiles.data)
+            transientLight(e.position,purple,0.25f,30);
+        foreach (ref e; effects.rangerProjectiles.data)
+            transientLight(e.position,orange,1,25);
+        foreach (ref e; effects.fireballCastings.data) if (e.frame > 0)
+            transientLight(e.fireball.position,orange,1,25);
+        foreach (side,ref list; objects.highlights.highlights.data)
+            foreach (ref h; list.data)
+                if (h.triggerBeacon || cast(int)side == scene.renderSide)
+                    transientLight(h.position,white,min(1.0f,h.scale),50);
+        alias Bounds = Vector3f[2];
+        foreach (ref e; effects.fires.data) if (st.isValidTarget(e.target,TargetType.creature)) {
+            auto box = st.movingObjectReadById!((ref o,j) => o.hitbox(j), () => Bounds.init)(e.target);
+            transientLight((box[0]+box[1])*0.5f,orange,1,5*(box[1]-box[0]).length,0);
+        }
+        foreach (ref e; effects.volcanoLavaBalls.data) if (e.scale > 0)
+            transientLight(e.position,orange,1,25);
+        foreach (ref e; effects.explosions.data) {
+            // SacEngine draws two shells for each explosion, with maxima 30 and 5.
+            if (e.maxScale < 30) continue;
+            float t = min(1.0f,max(0.0f,e.scale/e.maxScale));
+            transientLight(e.position,orange,1.0f-t,75,0);
+        }
+        foreach (ref e; effects.explosionCastings.data)
+            foreach (ref orb; e.effects) if (orb.scale > 0)
+                transientLight(orb.position,yellow,sqrt(orb.scale),25);
+        void vortexLight(ref RedVortex v) {
+            transientLight(v.position,Vector3f(1,0,0),v.scale,50);
+        }
+        foreach (ref e; effects.sacDocCastings.data) vortexLight(e.vortex);
+        foreach (ref e; effects.rituals.data) vortexLight(e.vortex);
         // Breath of Life is the explicit ranged revival effect. No Animate Dead light.
         revivalTargets.clear();
         foreach (ref e; effects.breathOfLifes.data) {
-            attached(LightKind.breathCaster,e.creature,yellow,3,25);
+            attached(LightKind.breathCaster,e.creature,yellow,1,25);
             if (e.target.id !in revivalTargets) {
-                attached(LightKind.breathTarget,e.target.id,yellow,3,25);
+                attached(LightKind.breathTarget,e.target.id,yellow,1,25);
                 revivalTargets.insert(e.target.id);
             }
         }
         animateDeadTargets.clear();
         foreach (ref e; effects.animateDeads.data) animateDeadTargets.insert(e.creature.id);
-        excludedCasters.clear();
-        foreach (ref e; effects.animateDeadCastings.data) excludedCasters.insert(e.manaDrain.wizard);
-        foreach (ref e; effects.lightningCastings.data) excludedCasters.insert(e.manaDrain.wizard);
-        foreach (ref e; effects.chainLightningCastings.data) excludedCasters.insert(e.manaDrain.wizard);
-        // Prefer the actual spell god when the casting record exposes it.
+        // Only a live casting record can light the wizard. An animation can
+        // outlast its spell. Never derive a second light from that animation.
+        // Lightning, chain lightning and Animate Dead keep their exclusions.
         castingGods.clear();
-        foreach (ref e; effects.creatureCasts.data) castingGods[e.manaDrain.wizard] = e.spell.god;
-        foreach (ref e; effects.structureCasts.data) castingGods[e.manaDrain.wizard] = e.god;
-        foreach (ref e; effects.fireballCastings.data) castingGods[e.manaDrain.wizard] = God.pyro;
-        foreach (ref e; effects.wrathCastings.data) castingGods[e.manaDrain.wizard] = God.pyro;
-        foreach (ref e; effects.healCastings.data) castingGods[e.manaDrain.wizard] = God.persephone;
-        foreach (ref e; effects.fireformCastings.data) castingGods[e.manaDrain.wizard] = e.spell.god;
-        foreach (ref e; effects.etherealFormCastings.data) castingGods[e.manaDrain.wizard] = e.spell.god;
-        foreach (ref e; effects.airShieldCastings.data) castingGods[e.manaDrain.wizard] = e.airShield.spell.god;
-        foreach (ref e; effects.demonicRiftCastings.data) castingGods[e.manaDrain.wizard] = e.demonicRift.spell.god;
-        foreach (ref e; effects.healingAuraCastings.data) castingGods[e.manaDrain.wizard] = e.spell.god;
+        void recordCast(int wizardId, God god) {
+            if (wizardId != 0) castingGods[wizardId] = god;
+        }
+        foreach (ref e; effects.creatureCasts.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.structureCasts.data) recordCast(e.manaDrain.wizard, e.god);
+        foreach (ref e; effects.sacDocCastings.data) recordCast(e.manaDrain.wizard, e.god);
+        foreach (ref e; effects.teleportCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.guardianCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.healCastings.data) recordCast(e.manaDrain.wizard, God.none);
+        foreach (ref e; effects.wrathCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.fireballCastings.data) recordCast(e.manaDrain.wizard, e.fireball.spell ? e.fireball.spell.god : God.none);
+        foreach (ref e; effects.rockCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.swarmCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.skinOfStoneCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.etherealFormCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.fireformCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.protectiveSwarmCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.airShieldCastings.data) recordCast(e.manaDrain.wizard, e.airShield.spell ? e.airShield.spell.god : God.none);
+        foreach (ref e; effects.freezeCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.ringsOfFireCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.slimeCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.graspingVinesCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.soulMoleCastings.data) recordCast(e.manaDrain.wizard, e.soulMole.spell ? e.soulMole.spell.god : God.none);
+        foreach (ref e; effects.rainbowCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.eruptCastings.data) recordCast(e.manaDrain.wizard, e.erupt.spell ? e.erupt.spell.god : God.none);
+        foreach (ref e; effects.boreCastings.data) recordCast(e.manaDrain.wizard, e.bore.spell ? e.bore.spell.god : God.none);
+        foreach (ref e; effects.dragonfireCastings.data) recordCast(e.manaDrain.wizard, e.dragonfire.spell ? e.dragonfire.spell.god : God.none);
+        foreach (ref e; effects.soulWindCastings.data) recordCast(e.manaDrain.wizard, e.soulWind.spell ? e.soulWind.spell.god : God.none);
+        foreach (ref e; effects.explosionCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.haloOfEarthCastings.data) recordCast(e.manaDrain.wizard, e.haloOfEarth.spell ? e.haloOfEarth.spell.god : God.none);
+        foreach (ref e; effects.rainOfFrogsCastings.data) recordCast(e.manaDrain.wizard, e.rainOfFrogs.spell ? e.rainOfFrogs.spell.god : God.none);
+        foreach (ref e; effects.demonicRiftCastings.data) recordCast(e.manaDrain.wizard, e.demonicRift.spell ? e.demonicRift.spell.god : God.none);
+        foreach (ref e; effects.healingAuraCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.frozenGroundCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.firewallCastings.data) recordCast(e.manaDrain.wizard, e.firewall.spell ? e.firewall.spell.god : God.none);
+        foreach (ref e; effects.wailingWallCastings.data) recordCast(e.manaDrain.wizard, e.wailingWall.spell ? e.wailingWall.spell.god : God.none);
+        foreach (ref e; effects.vinewallCastings.data) recordCast(e.manaDrain.wizard, e.vinewall.spell ? e.vinewall.spell.god : God.none);
+        foreach (ref e; effects.wallOfSpikesCastings.data) recordCast(e.manaDrain.wizard, e.wallOfSpikes.spell ? e.wallOfSpikes.spell.god : God.none);
+        foreach (ref e; effects.fenceCastings.data) recordCast(e.manaDrain.wizard, e.fence.spell ? e.fence.spell.god : God.none);
+        foreach (ref e; effects.plagueCastings.data) recordCast(e.manaDrain.wizard, e.plague.spell ? e.plague.spell.god : God.none);
+        foreach (ref e; effects.rainOfFireCastings.data) recordCast(e.manaDrain.wizard, e.rainOfFire.spell ? e.rainOfFire.spell.god : God.none);
+        foreach (ref e; effects.bombardmentCastings.data) recordCast(e.manaDrain.wizard, e.bombardment.spell ? e.bombardment.spell.god : God.none);
+        foreach (ref e; effects.intestinalVaporizationCastings.data) recordCast(e.manaDrain.wizard, e.intestinalVaporization.spell ? e.intestinalVaporization.spell.god : God.none);
+        foreach (ref e; effects.blindRageCastings.data) recordCast(e.manaDrain.wizard, e.blindRage.spell ? e.blindRage.spell.god : God.none);
+        foreach (ref e; effects.bovineInterventionCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.charmCastings.data) recordCast(e.manaDrain.wizard, e.charm.spell ? e.charm.spell.god : God.none);
+        foreach (ref e; effects.cloudkillCastings.data) recordCast(e.manaDrain.wizard, e.cloudkill.spell ? e.cloudkill.spell.god : God.none);
+        foreach (ref e; effects.deathCastings.data) recordCast(e.manaDrain.wizard, e.death.spell ? e.death.spell.god : God.none);
+        foreach (ref e; effects.volcanoCastings.data) recordCast(e.manaDrain.wizard, e.volcano.spell ? e.volcano.spell.god : God.none);
+        foreach (ref e; effects.meanstalksCastings.data) recordCast(e.manaDrain.wizard, e.meanstalks.spell ? e.meanstalks.spell.god : God.none);
+        foreach (ref e; effects.tornadoCastings.data) recordCast(e.manaDrain.wizard, e.tornado.spell ? e.tornado.spell.god : God.none);
         Vector3f castingColor(God god) {
             switch (god) with (God) {
                 case pyro: return orange;
@@ -260,10 +376,9 @@ struct DynamicLighting {
             }
         }
 
-        carryingSacDoctors.clear();
+        carryScales.clear();
         foreach (ref e; effects.sacDocCarries.data)
-            if (e.type == RitualType.convert && e.status == SacDocCarryStatus.move)
-                carryingSacDoctors.insert(e.sacDoctor);
+            if (e.creature && e.vortexScale > 0) carryScales[e.creature] = e.vortexScale;
 
         // Ghost and resurrection states can exist in either render bucket.
         void creatures(T)(ref T groups) {
@@ -276,32 +391,46 @@ struct DynamicLighting {
                     // Do not leave a creature-state light behind when visibility is lost.
                     foreach (ref old; history[0 .. historyCount])
                         if (old.key[1] == id && old.key[0] >= cast(long)LightKind.manahoar &&
-                            old.key[0] <= cast(long)LightKind.sacDoctorCarry) old.matched = true;
+                            old.key[0] <= cast(long)LightKind.revival) old.matched = true;
                     continue;
                 }
                 // No emission this frame (ability disabled) or rate 0 (no allied manalith in range): no light.
                 if (g.sacObject.isManahoar && mode.isAlive && g.creatureStatss[i].health > 0.0f) {
                     auto rate = id in manahoarRates;
                     if (rate && *rate > 0.0f) {
-                        auto c = st.sides.manaColor(g.sides[i]);
+                        auto c = st.sides.sideColor(g.sides[i]);
                         // Full energy at the peak rate of one manalith (20 mana/s).
-                        persistent(LightKind.manahoar,id,0,g.positions[i]+lift,Vector3f(c.r,c.g,c.b),2.0f*min(1.0f,*rate/20.0f),18);
+                        persistent(LightKind.manahoar,id,0,g.positions[i]+lift,teamLight(Vector3f(c.r,c.g,c.b),g.sides[i]),0.5f*min(1.0f,*rate/20.0f),15);
                     }
                 }
-                if (g.sacObject.isSacDoctor && mode.isAlive && g.creatureStatss[i].health > 0.0f && id in carryingSacDoctors)
-                    persistent(LightKind.sacDoctorCarry,id,0,g.positions[i]+lift,blue,1,50);
-                if (g.sacObject.isWizard && mode.isCasting && id !in excludedCasters) {
-                    auto god = id in castingGods;
-                    auto actualGod = god ? *god : God.none;
-                    if (actualGod == God.none) actualGod = st.getCurrentGod(id);
-                    persistent(LightKind.casting,id,0,g.positions[i]+lift,castingColor(actualGod),2,16);
+                if (g.sacObject.isWizard && mode == CreatureMode.spawning)
+                    transientLight(g.positions[i]+lift,yellow,1,50);
+                if (mode.canShield && g.sacObject.passiveOnDamage &&
+                    g.sacObject.passiveOnDamage.tag == SpellTag.phoenixShield &&
+                    g.creatureStatss[i].mana >= g.sacObject.passiveOnDamage.manaCost)
+                    persistent(LightKind.fireform,id,0,g.positions[i]+lift,orange,1,25);
+                if (auto scale = id in carryScales)
+                    transientLight(g.positions[i]+lift,blue,*scale,5+45*(*scale),5);
+                // No history entry or fade tail. An active cast takes precedence
+                // over a simultaneous heal on this wizard, including self-Heal.
+                if (g.sacObject.isWizard) {
+                    auto active = id in castingGods;
+                    bool castingNow = mode.isCasting && active !is null;
+                    if (castingNow || id in healTargets) {
+                        auto god = castingNow ? *active : God.none;
+                        if (god == God.none) god = st.getCurrentGod(id);
+                        if (god != God.none)
+                            transientLight(g.positions[i]+lift,castingColor(god),castPower,castRadius);
+                    }
+                } else if (id in healTargets) {
+                    transientLight(g.positions[i]+lift,yellow,1,25);
                 }
                 switch (mode) with (CreatureMode) {
                     case deadToGhost, idleGhost, movingGhost, ghostToIdle:
-	                    persistent(LightKind.ghost,id,0,g.positions[i]+lift,blue,2,18); break;
+	                    persistent(LightKind.ghost,id,0,g.positions[i]+lift,purple,1,20); break;
                     case reviving, fastReviving:
                         if (id !in animateDeadTargets && id !in revivalTargets)
-	                        persistent(LightKind.revival,id,0,g.positions[i]+lift,yellow,3,25);
+	                        persistent(LightKind.revival,id,0,g.positions[i]+lift,yellow,1,25);
                         break;
                     default: break;
                 }
@@ -310,12 +439,13 @@ struct DynamicLighting {
         creatures(objects.movingObjects);
         creatures(st.obj.transparentObjects.movingObjects);
 
-        // Preserve the strong red soul profile from the reference patch.
+        // Soul actor update scales intensity by one half.
         foreach (ref soul; objects.souls.souls.data) {
 	        auto color = soul.color(scene.renderSide,st);
             auto pos = soul.position + soul.scaling*Vector3f(0,0,1.25f*SacSoul!B.soulHeight);
-            if (color == SoulColor.red) persistent(LightKind.soul,soul.id,0,pos,Vector3f(1,0,0),7,40);
-            else if (color == SoulColor.blue) persistent(LightKind.soul,soul.id,0,pos,blue,7,40);
+            if (color == SoulColor.red) persistent(LightKind.soul,soul.id,0,pos,Vector3f(1,0,0),0.5f*soul.scaling,25);
+            else if (color == SoulColor.green) persistent(LightKind.soul,soul.id,0,pos,green,0.5f*soul.scaling,25);
+            else if (color == SoulColor.blue) persistent(LightKind.soul,soul.id,0,pos,blue,0.5f*soul.scaling,25);
         }
 
         // Live buildings, not emitters. Match the original emitter anchor heights.
@@ -332,17 +462,28 @@ struct DynamicLighting {
                 continue;
             }
             auto id = cast(long)building.id;
+            if (building.burnFrames > 0) {
+                auto bounds = st.staticObjectReadById!((ref o,j) => o.hitbox(j), () => Bounds.init)(building.componentIds[0]);
+                float size = min(49.0f,0.5f*(bounds[1]-bounds[0]).length);
+                transientLight((bounds[0]+bounds[1])*0.5f,orange,1,min(50.0f,5*size),size);
+            }
+            foreach (ref portal; effects.buildingPortals.data)
+                if (portal.building == building.id && portal.fade > 0)
+                    transientLight(pos+rotate(facingQuaternion(building.facing),building.sacBuilding.victimPosition),white,portal.fade,20);
             if ((*building).isManafount) {
                 pos = st.staticObjectReadById!((ref o,j) => o.center(j), () => Vector3f.init)(building.componentIds[0]);
-                emitPersistent([cast(long)LightKind.fountain,1L,id,0L,0L],pos+Vector3f(0,0,0.75f)+lift,blue,20,50);
+                emitPersistent([cast(long)LightKind.fountain,1L,id,0L,0L],pos+Vector3f(0,0,0.75f),blue,1,50);
             } else if ((*building).isManalith || (*building).isShrine || (*building).isAltar) {
-                auto c = st.sides.manaColor(building.side);
-                auto color = Vector3f(c.r,c.g,c.b);
+                auto c = st.sides.sideColor(building.side);
+                auto color = teamLight(Vector3f(c.r,c.g,c.b),building.side);
                 if ((*building).isManalith)
-                    emitPersistent([cast(long)LightKind.manalith,1L,id,0L,0L],pos+Vector3f(0,0,15)+lift,color,20,50);
+                    emitPersistent([cast(long)LightKind.manalith,1L,id,0L,0L],pos+Vector3f(0,0,15),color,1,50);
                 else {
                     if ((*building).isEtherealAltar) pos.z += 95.0f;
-                    emitPersistent([cast(long)LightKind.shrine,1L,id,0L,0L],pos+Vector3f(0,0,3)+lift,color,10,25);
+                    uint noise = (cast(uint)id*1664525u + cast(uint)st.frame)*2654435761u;
+                    float activity = (building.flags & AdditionalBuildingFlags.occupied) ? 1.0f : 0.25f;
+                    float flicker = 0.75f + (noise >> 17)/131072.0f;
+                    emitPersistent([cast(long)LightKind.shrine,1L,id,0L,0L],pos+Vector3f(0,0,3),color,activity*flicker,30);
                 }
             }
         }
@@ -381,6 +522,42 @@ struct DynamicLighting {
                     emitter.eachEmitterParticle!particle(st,&this,scene,st);
         }}
 
+        // Group nearby visible spirits in world space. Keep the brightest
+        // contribution per group to avoid both overdraw and additive blowout.
+        // Allocate after ordinary live sources, before their fade tails.
+        int remaining = riftBudget;
+        foreach (ref rift; effects.demonicRifts.data) {
+            if (remaining <= 0 || used >= maxLights) break;
+            Vector3f[lightsPerRift] centers;
+            float[lightsPerRift] weights = 0;
+            float[lightsPerRift] peaks = 0;
+            int count = 0;
+            foreach (ref spirit; rift.spirits[rift.numDespawned..rift.numSpawned]) {
+                auto pos = spirit.position;
+                float power = spirit.scale;
+                if (!(power > 0) || !(distanceFade(pos,30,scene) > 0)) continue;
+                if (st.fogOfWar3d && scene.renderSide >= 0 && scene.renderSide < 32 &&
+                    !st.positionVisibleToSide(scene.renderSide,pos)) continue;
+                int nearest = -1;
+                float best = mergeDistance*mergeDistance;
+                foreach (j; 0..count) {
+                    auto delta = pos-centers[j];
+                    float d2 = delta.x*delta.x + delta.y*delta.y + delta.z*delta.z;
+                    if (d2 < best) { best = d2; nearest = j; }
+                }
+                if (nearest < 0) {
+                    if (count >= lightsPerRift || count >= remaining) continue;
+                    nearest = count++;
+                    centers[nearest] = pos;
+                }
+                weights[nearest] += power;
+                centers[nearest] += (pos-centers[nearest])*(power/weights[nearest]);
+                peaks[nearest] = max(peaks[nearest],power);
+            }
+            foreach (j; 0..count) transientLight(centers[j],purple,peaks[j],30);
+            remaining -= count;
+        }
+
         // Live sources always get first claim on the pool. A fading light
         // is discarded if it is too far away or the live lights fill the pool.
         foreach (ref record; history[0 .. historyCount]) {
@@ -390,7 +567,7 @@ struct DynamicLighting {
                 record.lastSeen = now;
             }
             float level = record.level*max(0.0f,1.0f-secondsSince(record.lastSeen)/lightFadeSeconds);
-            if (emit(record.pos,record.color,record.energy*smooth(level),record.radius,scene,st))
+            if (emit(record.pos,record.color,record.energy*smooth(level),record.radius,scene,st,record.inner))
                 nextHistory[nextCount++] = record;
         }
         history[0 .. nextCount] = nextHistory[0 .. nextCount];

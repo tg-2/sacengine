@@ -298,7 +298,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("shadow");
 		super.renderShadowCastingEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
 		renderer.renderShadowCastingEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawShadowCasters(this,rc);
 	}
@@ -315,7 +315,7 @@ final class SacScene: Scene{
 		}
 		super.renderOpaqueEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
 		renderer.renderOpaqueEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawOpaque(this,rc);
 	}
@@ -323,7 +323,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("transparent");
 		super.renderTransparentEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
 		renderer.renderTransparentEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawTransparent(this,rc);
 	}
@@ -358,11 +358,21 @@ final class SacScene: Scene{
 		//assert(this.state is null);
 	}do{
 		this.state=state;
+		deferredEnvPass.landFloorTexture=0;
+		deferredEnvPass.landTintTexture=0;
 		if(state){
 			Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
 			                                     ambientFactor: options.ambientFactor,
-			                                     enableFog: options.enableFog};
+			                                     enableFog: options.enableFog,
+			                                     enableHdr: options.enableHdr};
 			renderer.setupEnvironment(envOpt,state.current.map);
+			deferredEnvPass.landFloorTexture=state.current.map.lightFloor.tex;
+			deferredEnvPass.landTintTexture=state.current.map.color.tex;
+			auto landEnv=&state.current.map.envi;
+			deferredEnvPass.landSpecular=Vector3f(landEnv.specularityRed/255.0f,
+				landEnv.specularityGreen/255.0f,landEnv.specularityBlue/255.0f)*max(0.0f,landEnv.landscapeSpecularity);
+			deferredEnvPass.landGloss=landEnv.landscapeGlossiness;
+			deferredEnvPass.landShadow=landEnv.shadowStrength;
 			if(audio) audio.setTileset(state.current.map.tileset);
 			mapThemePending=true; // (the map music starts once the map is visible, see startMapTheme)
 		}
@@ -414,6 +424,8 @@ final class SacScene: Scene{
 
 		ssao.enabled=options.enableSSAO;
 		deferredEnvPass.enableNttLighting=options.enableNttLighting;
+		deferredEnvPass.enableHdr=options.enableHdr;
+		terrainMaterialBackend.enableHdr=options.enableHdr;
 		glow.enabled=options.enableGlow;
 		glow.brightness=options.glowBrightness;
 		antiAliasing.enabled=options.enableAntialiasing;
@@ -5340,6 +5352,8 @@ static:
 		auto previous=rc.overrideMaterialBackend;
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
+		if(auto widget=cast(WidgetBackend)backend)
+			widget.setWidgetLighting(rc,scene.lightManager,renderFrame);
 		if(auto geometry=cast(GeometryPassBackend)backend) geometry.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		else if(auto shadeless=cast(ShadelessBackend)backend) shadeless.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
 		buffer.draw(mesh);
@@ -5738,13 +5752,17 @@ static:
 
 	Material createMaterial(SacMap!DagonBackend map){
 		auto mat=makeMaterial(scene.terrainMaterialBackend);
-		auto specu=0.1f*map.envi.landscapeSpecularity;
-		mat.specular=Color4f(specu*map.envi.specularityRed/255.0f,specu*map.envi.specularityGreen/255.0f,specu*map.envi.specularityBlue/255.0f);
-		//mat.roughness=1.0f-map.envi.landscapeGlossiness;
 		mat.roughness=1.0f;
-		mat.metallic=0.1f;
-		mat.energy=0.05;
-		if(map.tileset==Tileset.james) mat.detailFactor=0.0f;
+		if(scene.options.enableHdr){
+			auto specu=0.1f*map.envi.landscapeSpecularity;
+			mat.specular=Color4f(specu*map.envi.specularityRed/255.0f,specu*map.envi.specularityGreen/255.0f,specu*map.envi.specularityBlue/255.0f);
+			mat.metallic=0.1f;
+			mat.energy=0.05;
+			if(map.tileset==Tileset.james) mat.detailFactor=0.0f;
+		}else{
+			mat.metallic=0.0f;
+			mat.energy=0.0f;
+		}
 		return mat;
 	}
 
