@@ -39,6 +39,7 @@ enum MainMenuJoinStatus{
 	joining,
 	joined,
 	failed,
+	startFailed, // (not joining: a game started from the main menu could not be started, see DagonBackend.startFailed)
 }
 
 // gamma correction (Options, graphics: Gamma Correction): the original sets the display's gamma to the slider value (Sacrifice.exe
@@ -1763,6 +1764,7 @@ final class SacScene: Scene{
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		mainMenuOpen=true;
+		mainMenuLobbyPending=false; // (a lobby that could not be started: the buttons work again)
 		enableMenu();
 		if(audio&&options.lobbyMusic) audio.finishTheme(Theme.menu); // (music of the original's menus, as in the lobby; after a game: once its theme has ended)
 	}
@@ -1817,8 +1819,8 @@ final class SacScene: Scene{
 			foreach(char c;text) info.mainMenuJoinText~=c;
 		}
 		with(MainMenuJoinStatus)
-		if(status==failed){
-			line(formTexts.get("onGJ","Failed to join game."));
+		if(status==failed||status==startFailed){
+			line(status==failed?formTexts.get("onGJ","Failed to join game."):"Failed to start game.");
 			if(detail.length) line(detail);
 		}else{
 			if(status>=finding) line("Finding game...");
@@ -1850,9 +1852,10 @@ final class SacScene: Scene{
 				openMainMenuDialog("iojG");
 				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct",true);
 				break;
-			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog
+			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog (after startFailed: to the screen that started the game)
 				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
-				openMainMenuDialog("ipct",true);
+				closeMainMenuDialog();
+				openMainMenuReturnScreen();
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "stpo": openOptionsScreen(); break; // options
@@ -1889,10 +1892,29 @@ final class SacScene: Scene{
 		}
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		resetGame();
-		auto target=mainMenuReturnTo;
 		openMainMenu(mainMenuActions,true);
+		openMainMenuReturnScreen();
+		if(startFailedPending){ // (see startFailed: the error is shown over the screen that started the game)
+			startFailedPending=false;
+			setMainMenuJoinStatus(MainMenuJoinStatus.startFailed,startFailedDetail);
+			startFailedDetail=null;
+			openMainMenuDialog("iojG");
+		}
+	}
+	// the screen of the main menu that started the game (mainMenuReturnTo), over the start screen
+	void openMainMenuReturnScreen(){
+		auto target=mainMenuReturnTo;
 		if(target=="p1_g") openScenarioForm(true);
 		else if(target!="ltit") openMainMenuDialog(target,true);
+	}
+	// a game started from the main menu could not be started (e.g. hosting: the port is already in use): as leaveGame,
+	// back to the screen that started it, with the error in the form Gjoi (as a failed join, its button closes it)
+	bool startFailedPending=false;
+	string startFailedDetail=null;
+	void startFailed(string detail){
+		startFailedPending=true;
+		startFailedDetail=detail;
+		leaveGame();
 	}
 	// the scene without a game, as at the start (the music continues, see openMainMenu)
 	void resetGame(){
@@ -5005,6 +5027,7 @@ static:
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
 	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){ scene.setMainMenuJoinStatus(status,detail); }
+	void startFailed(string detail){ scene.startFailed(detail); } // (main menu: back to it, the error is shown)
 	ref lobbyActions(){ return scene.lobbyActions; }
 	void focusCamera(int id,bool reset=true){
 		scene.focusCamera(id,reset);
