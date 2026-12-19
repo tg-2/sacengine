@@ -686,8 +686,14 @@ int run(string[] args){
 		auto loadingTask=new LoadingTask(options.yieldWhileLoading); // (loading the map can return to the main loop in between)
 		B.addLogicCallback((){
 			if(lobby!is newLobby) return false; // (left, back to the main menu)
-			bool done;
-			auto finished=loadingTask.step(()=>updateLobby(newLobby,options),done)&&done;
+			bool done,finished;
+			try finished=loadingTask.step(()=>updateLobby(newLobby,options),done)&&done;
+			catch(Exception e){ // (e.g. hosting: the port is already in use)
+				if(!mainMenu) throw e; // (from the command line: quits, as before)
+				stderr.writeln("failed to start the game: ",e);
+				B.startFailed(e.msg); // (back to the main menu, which discards the lobby, see leaveGame)
+				return false;
+			}
 			import loading: loadingStatus;
 			if(newLobby.network) newLobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
 			return !finished;
