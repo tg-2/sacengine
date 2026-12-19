@@ -3636,6 +3636,7 @@ final class SacScene: Scene{
 		}
 	}
 
+	bool ctrlLeftCameraDrag=false; // (see cameraControl)
 	void cameraControl(Duration dt){
 		if(fpview.active){
 			float turn_m =  (eventManager.mouseRelX) * fpview.mouseFactor * options.cameraMouseSensitivity;
@@ -3655,8 +3656,12 @@ final class SacScene: Scene{
 			}
 		}
 		bool ctrl=eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK];
+		// as in the original: a camera drag started with Ctrl+left button lasts until the button is released, also if Ctrl is
+		// released first (otherwise the drag ended there and the held button started a rectangle selection from the first click)
+		if(!eventManager.mouseButtonPressed[MB_LEFT]) ctrlLeftCameraDrag=false;
 		if(mouse.visible && !mouse.menuMode && mouse.status.among(MouseStatus.standard,MouseStatus.icon)){
-			if(ctrl && eventManager.mouseButtonPressed[MB_LEFT]||
+			if(ctrl && eventManager.mouseButtonPressed[MB_LEFT]) ctrlLeftCameraDrag=true;
+			if(ctrlLeftCameraDrag||
 			   eventManager.mouseButtonPressed[MB_MIDDLE]
 			){
 				if(eventManager.mouseRelX||eventManager.mouseRelY)
