@@ -807,7 +807,7 @@ final class SacScene: Scene{
 		if(activeSpeech!is null&&!mouse.menuMode){
 			import hotkeys_;
 			Modifiers modifiers;
-			if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
+			if(ctrlPressed()) modifiers|=Modifiers.ctrl;
 			if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
 			bool submitted=false;
 			foreach(ref hotkey;options.hotkeys[modifiers]){
@@ -1999,7 +1999,7 @@ final class SacScene: Scene{
 		if(!state||!controller||!controller.hasStarted) return false;
 		import hotkeys_;
 		Modifiers modifiers;
-		if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
+		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
 		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
 		bool pressed=false;
 		foreach(ref hotkey;options.hotkeys[modifiers]){
@@ -2860,7 +2860,7 @@ final class SacScene: Scene{
 		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
 		import hotkeys_;
 		Modifiers modifiers;
-		if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
+		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
 		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
 		if(modifiers&Modifiers.ctrl){
 			foreach(_;0..keyDown[KEY_V]){
@@ -3224,7 +3224,7 @@ final class SacScene: Scene{
 		auto cameraFacing=-degtorad(camera.turn);
 		import hotkeys_;
 		Modifiers modifiers;
-		if(eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) modifiers|=Modifiers.ctrl;
+		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
 		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
 		bool ctrl=!!(modifiers&Modifiers.ctrl);
 		bool shift=!!(modifiers&Modifiers.shift);
@@ -3636,6 +3636,11 @@ final class SacScene: Scene{
 		}
 	}
 
+	// Ctrl as modifier: left or right Ctrl (as in the original), or Caps Lock unless it is bound as a hotkey (capsIsCtrl)
+	bool ctrlPressed(){
+		return eventManager.keyPressed[KEY_LCTRL]||eventManager.keyPressed[KEY_RCTRL]||
+			options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK];
+	}
 	bool ctrlLeftCameraDrag=false; // (see cameraControl)
 	void cameraControl(Duration dt){
 		if(fpview.active){
@@ -3655,7 +3660,7 @@ final class SacScene: Scene{
 				camera.minimapZoom=max(0.5f,min(camera.minimapZoom,15.0f));
 			}
 		}
-		bool ctrl=eventManager.keyPressed[KEY_LCTRL]||options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK];
+		bool ctrl=ctrlPressed();
 		// as in the original: a camera drag started with Ctrl+left button lasts until the button is released, also if Ctrl is
 		// released first (otherwise the drag ended there and the held button started a rectangle selection from the first click)
 		if(!eventManager.mouseButtonPressed[MB_LEFT]) ctrlLeftCameraDrag=false;
@@ -3778,7 +3783,7 @@ final class SacScene: Scene{
 		}
 		positionCamera();
 		if(observing||options.debugHotkeys&&controller&&!controller.network){
-			if(!eventManager.keyPressed[KEY_LSHIFT] && !eventManager.keyPressed[KEY_LCTRL] && !eventManager.keyPressed[KEY_CAPSLOCK]){
+			if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
 				if(state) foreach(_;0..keyDown[KEY_M]){
 					if(mouse.target.type==TargetType.creature&&mouse.target.id){
 						renderSide=state.current.movingObjectById!(side,()=>-1)(mouse.target.id,state.current);
@@ -3853,7 +3858,7 @@ final class SacScene: Scene{
 		static void depleteMana(B)(ref MovingObject!B obj,ObjectState!B state){
 			obj.creatureStats.mana=0.0f;
 		}
-		if(!eventManager.keyPressed[KEY_LSHIFT] && !eventManager.keyPressed[KEY_LCTRL] && !eventManager.keyPressed[KEY_CAPSLOCK]){
+		if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
 			//foreach(_;0..keyDown[KEY_A]) applyToMoving!depleteMana(ostate,camera,mouse.target);
 			foreach(_;0..keyDown[KEY_PERIOD]){ applyToMoving!kill(ostate,camera,mouse.target); resimulate(); }
 			foreach(_;0..keyDown[KEY_J]){ applyToMoving!stun(ostate,camera,mouse.target); resimulate(); }
@@ -3881,7 +3886,7 @@ final class SacScene: Scene{
 			}+/
 		}
 		foreach(_;0..keyDown[KEY_BACKSPACE]){
-			if(eventManager.keyPressed[KEY_LCTRL]||eventManager.keyPressed[KEY_CAPSLOCK]){
+			if(ctrlPressed()){
 				applyToMoving!fastRevive(ostate,camera,mouse.target);
 				resimulate();
 			}else if(!eventManager.keyPressed[KEY_LSHIFT]){
@@ -3912,7 +3917,7 @@ final class SacScene: Scene{
 		}else applyToMoving!stopTurning(ostate,camera,mouse.target);+/
 
 
-		if(!eventManager.keyPressed[KEY_LSHIFT] && !eventManager.keyPressed[KEY_LCTRL] && !eventManager.keyPressed[KEY_CAPSLOCK]){
+		if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
 			foreach(_;0..keyDown[KEY_U]) renderer.showHitboxes=true;
 			foreach(_;0..keyDown[KEY_I]) renderer.showHitboxes=false;
 
@@ -3925,14 +3930,14 @@ final class SacScene: Scene{
 		/+if(camera.target){
 			auto creatures=creatureSpells[options.god];
 			static immutable hotkeys=[KEY_Q,KEY_Q,KEY_W,KEY_R,KEY_T,KEY_A,KEY_Z,KEY_X,KEY_C,KEY_V,KEY_SPACE];
-			if(!eventManager.keyPressed[KEY_LSHIFT] && !(eventManager.keyPressed[KEY_LCTRL]||eventManager.keyPressed[KEY_CAPSLOCK])){
+			if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
 				if(creatures.length)
 				foreach(_;0..keyDown[hotkeys[0]]){
 					auto id=spawn(camera.target,creatures[0],0,ostate,false);
 					ostate.addToSelection(renderSide,id);
 				}
 			}
-			if(eventManager.keyPressed[KEY_LSHIFT] && !(eventManager.keyPressed[KEY_LCTRL]||eventManager.keyPressed[KEY_CAPSLOCK])){
+			if(eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
 				foreach(i;1..min(hotkeys.length,creatures.length)){
 					foreach(_;0..keyDown[hotkeys[i]]){
 						auto id=spawn(camera.target,creatures[i],0,ostate,false);
@@ -3941,7 +3946,7 @@ final class SacScene: Scene{
 				}
 			}
 		}+/
-		if(keyDown[KEY_F10] && eventManager.keyPressed[KEY_LCTRL]
+		if(keyDown[KEY_F10] && ctrlPressed()
 				&& eventManager.keyPressed[KEY_LSHIFT]){
 			SacrificeBoneMesh.hideSxmdSeams=!SacrificeBoneMesh.hideSxmdSeams;
 			writeln("SXMD seam triangles: ",SacrificeBoneMesh.hideSxmdSeams ? "HIDDEN" : "VISIBLE");
