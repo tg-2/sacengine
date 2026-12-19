@@ -808,7 +808,7 @@ final class SacScene: Scene{
 			import hotkeys_;
 			Modifiers modifiers;
 			if(ctrlPressed()) modifiers|=Modifiers.ctrl;
-			if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
+			if(shiftPressed()) modifiers|=Modifiers.shift;
 			bool submitted=false;
 			foreach(ref hotkey;options.hotkeys[modifiers]){
 				if(hotkey.action!=Bindable.skipSpeech) continue;
@@ -2000,7 +2000,7 @@ final class SacScene: Scene{
 		import hotkeys_;
 		Modifiers modifiers;
 		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
-		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
+		if(shiftPressed()) modifiers|=Modifiers.shift;
 		bool pressed=false;
 		foreach(ref hotkey;options.hotkeys[modifiers]){
 			if(hotkey.action!=Bindable.surrender||!keyDown[hotkey.keycode]) continue;
@@ -2861,7 +2861,7 @@ final class SacScene: Scene{
 		import hotkeys_;
 		Modifiers modifiers;
 		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
-		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
+		if(shiftPressed()) modifiers|=Modifiers.shift;
 		if(modifiers&Modifiers.ctrl){
 			foreach(_;0..keyDown[KEY_V]){
 				if(SDL_HasClipboardText()){
@@ -3225,7 +3225,7 @@ final class SacScene: Scene{
 		import hotkeys_;
 		Modifiers modifiers;
 		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
-		if(eventManager.keyPressed[KEY_LSHIFT]) modifiers|=Modifiers.shift;
+		if(shiftPressed()) modifiers|=Modifiers.shift;
 		bool ctrl=!!(modifiers&Modifiers.ctrl);
 		bool shift=!!(modifiers&Modifiers.shift);
 		bool pressed(int[] keyCodes){ return keyCodes.any!(key=>eventManager.keyPressed[key]);}
@@ -3636,6 +3636,10 @@ final class SacScene: Scene{
 		}
 	}
 
+	// Shift as modifier: left or right Shift (as in the original)
+	bool shiftPressed(){
+		return eventManager.keyPressed[KEY_LSHIFT]||eventManager.keyPressed[KEY_RSHIFT];
+	}
 	// Ctrl as modifier: left or right Ctrl (as in the original), or Caps Lock unless it is bound as a hotkey (capsIsCtrl)
 	bool ctrlPressed(){
 		return eventManager.keyPressed[KEY_LCTRL]||eventManager.keyPressed[KEY_RCTRL]||
@@ -3777,13 +3781,13 @@ final class SacScene: Scene{
 			if(eventManager.keyPressed[KEY_P]) speed = 1000.0f;
 
 			float factor = 1.0f;
-			if(eventManager.keyPressed[KEY_LSHIFT]||eventManager.keyPressed[KEY_RSHIFT]) factor *= 2.0f;
+			if(shiftPressed()) factor *= 2.0f;
 			if(dir.lengthsqr>0.001f^^2) camera.position += dir.normalized * factor * speed * (dt.total!"hnsecs"*1e-7);
 			if(state) camera.position.z=max(camera.position.z, state.current.getHeight(camera.position));
 		}
 		positionCamera();
 		if(observing||options.debugHotkeys&&controller&&!controller.network){
-			if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
+			if(!shiftPressed() && !ctrlPressed()){
 				if(state) foreach(_;0..keyDown[KEY_M]){
 					if(mouse.target.type==TargetType.creature&&mouse.target.id){
 						renderSide=state.current.movingObjectById!(side,()=>-1)(mouse.target.id,state.current);
@@ -3858,7 +3862,7 @@ final class SacScene: Scene{
 		static void depleteMana(B)(ref MovingObject!B obj,ObjectState!B state){
 			obj.creatureStats.mana=0.0f;
 		}
-		if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
+		if(!shiftPressed() && !ctrlPressed()){
 			//foreach(_;0..keyDown[KEY_A]) applyToMoving!depleteMana(ostate,camera,mouse.target);
 			foreach(_;0..keyDown[KEY_PERIOD]){ applyToMoving!kill(ostate,camera,mouse.target); resimulate(); }
 			foreach(_;0..keyDown[KEY_J]){ applyToMoving!stun(ostate,camera,mouse.target); resimulate(); }
@@ -3872,7 +3876,7 @@ final class SacScene: Scene{
 			foreach(_;0..keyDown[KEY_RETURN]){ applyToMoving!immediateRevive(ostate,camera,mouse.target); resimulate(); }
 			//foreach(_;0..keyDown[KEY_G]) applyToMoving!startFlying(ostate,camera,mouse.target);
 			//foreach(_;0..keyDown[KEY_V]) applyToMoving!land(ostate,camera,mouse.target);
-			/+if(!eventManager.keyPressed[KEY_LSHIFT]) foreach(_;0..keyDown[KEY_SPACE]){
+			/+if(!shiftPressed()) foreach(_;0..keyDown[KEY_SPACE]){
 				//applyToMoving!startMeleeAttacking(ostate,camera,mouse.target);
 				static void castingTest(B)(ref MovingObject!B object,ObjectState!B state){
 					object.startCasting(3*updateFPS,true,state);
@@ -3889,7 +3893,7 @@ final class SacScene: Scene{
 			if(ctrlPressed()){
 				applyToMoving!fastRevive(ostate,camera,mouse.target);
 				resimulate();
-			}else if(!eventManager.keyPressed[KEY_LSHIFT]){
+			}else if(!shiftPressed()){
 				applyToMoving!revive(ostate,camera,mouse.target);
 				resimulate();
 			}
@@ -3917,7 +3921,7 @@ final class SacScene: Scene{
 		}else applyToMoving!stopTurning(ostate,camera,mouse.target);+/
 
 
-		if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
+		if(!shiftPressed() && !ctrlPressed()){
 			foreach(_;0..keyDown[KEY_U]) renderer.showHitboxes=true;
 			foreach(_;0..keyDown[KEY_I]) renderer.showHitboxes=false;
 
@@ -3930,14 +3934,14 @@ final class SacScene: Scene{
 		/+if(camera.target){
 			auto creatures=creatureSpells[options.god];
 			static immutable hotkeys=[KEY_Q,KEY_Q,KEY_W,KEY_R,KEY_T,KEY_A,KEY_Z,KEY_X,KEY_C,KEY_V,KEY_SPACE];
-			if(!eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
+			if(!shiftPressed() && !ctrlPressed()){
 				if(creatures.length)
 				foreach(_;0..keyDown[hotkeys[0]]){
 					auto id=spawn(camera.target,creatures[0],0,ostate,false);
 					ostate.addToSelection(renderSide,id);
 				}
 			}
-			if(eventManager.keyPressed[KEY_LSHIFT] && !ctrlPressed()){
+			if(shiftPressed() && !ctrlPressed()){
 				foreach(i;1..min(hotkeys.length,creatures.length)){
 					foreach(_;0..keyDown[hotkeys[i]]){
 						auto id=spawn(camera.target,creatures[i],0,ostate,false);
@@ -3946,8 +3950,7 @@ final class SacScene: Scene{
 				}
 			}
 		}+/
-		if(keyDown[KEY_F10] && ctrlPressed()
-				&& eventManager.keyPressed[KEY_LSHIFT]){
+		if(keyDown[KEY_F10] && ctrlPressed() && shiftPressed()){
 			SacrificeBoneMesh.hideSxmdSeams=!SacrificeBoneMesh.hideSxmdSeams;
 			writeln("SXMD seam triangles: ",SacrificeBoneMesh.hideSxmdSeams ? "HIDDEN" : "VISIBLE");
 			keyDown[KEY_F10]=0;
