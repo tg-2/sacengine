@@ -826,3 +826,23 @@ auto uniqf(R,T)(R range,T f){
 	static T ff; ff=f; // TODO: ugly hack
 	return range.uniq!ff;
 }
+
+// The region of a shadow cascade (orthographic projection along the light, rc.projectionMatrix*rc.viewMatrix in the
+// shadow pass): whether a sphere can cast a shadow into its shadow map, i.e. whether it overlaps the cascade in the
+// two directions across the light (along the light the cascade reaches far enough for all casters).
+struct ShadowCascadeBounds{
+	private float[4] rowX,rowY; // the first two rows of the projection, column-major input
+	private float scaleX,scaleY; // clip space units per world unit
+	this(Matrix4f viewProjection)@nogc{
+		auto a=viewProjection.arrayof;
+		rowX=[a[0],a[4],a[8],a[12]];
+		rowY=[a[1],a[5],a[9],a[13]];
+		scaleX=sqrt(a[0]*a[0]+a[4]*a[4]+a[8]*a[8]);
+		scaleY=sqrt(a[1]*a[1]+a[5]*a[5]+a[9]*a[9]);
+	}
+	bool intersects(Vector3f center,float radius)const @nogc{
+		auto x=rowX[0]*center.x+rowX[1]*center.y+rowX[2]*center.z+rowX[3];
+		auto y=rowY[0]*center.x+rowY[1]*center.y+rowY[2]*center.z+rowY[3];
+		return !(abs(x)>1.0f+radius*scaleX)&&!(abs(y)>1.0f+radius*scaleY); // (NaN: intersects)
+	}
+}

@@ -3,9 +3,10 @@
 // (transformation, frame index, information, bulk, petrified, slimed, alpha and energy of transparent creatures);
 // one draw call per model and part in each pass. Vined creatures get a second instance where they were before the
 // teleport. Only creatures changed by a mod (CreatureOverride) are left to the renderer.
+// In a shadow cascade, a model none of whose creatures can cast a shadow into the cascade is not drawn.
 module creaturerenderer;
 
-import std.math: isNaN;
+import std.math: isNaN, sqrt, abs;
 import dlib.math;
 import std.algorithm: max;
 import util;
@@ -26,6 +27,7 @@ struct CreatureRenderer(B){
 		Array!int animationOffsets; // first pose of each animation in the pose table
 		Instances[2] sets; // by RenderMode of the MovingObjects
 		Instances speedUpShadows;
+		float radius=float.infinity; // contains the model in all poses (scale 1, bulk 1), see boundingRadius
 	}
 	Array!(Model*) models;
 	HashMap!(SacObject!B,uint) modelIndex; // index in models
@@ -70,12 +72,44 @@ struct CreatureRenderer(B){
 			}
 			if(!values.length) foreach(k;0..16) values~=Matrix4f.identity.arrayof[k];
 			m.poses=B.makePoseTable(values.data,numBones);
+			m.radius=boundingRadius(sacObject);
 			foreach(ref set;m.sets) set.buffer=B.makeBoneInstanceBuffer();
 			m.speedUpShadows.buffer=B.makeBoneInstanceBuffer();
 		}
 		modelIndex[sacObject]=cast(uint)models.length;
 		models~=m;
 		return m;
+	}
+
+	// radius of a sphere around the origin of the model that contains it in all poses: a vertex is a weighted sum of
+	// bone matrices applied to its offsets (boneInstanced.d), each of which is at most as far from the origin as the
+	// translation of the bone plus the norm of its matrix times the offset (bulk scales the offsets)
+	private static float boundingRadius(SacObject!B sacObject){
+		auto saxs=&sacObject.saxsi.saxs;
+		float[] maxOffset; // per bone (uses GC once per model)
+		foreach(ref position;saxs.positions){
+			if(position.bone<0) return float.infinity;
+			while(maxOffset.length<=position.bone) maxOffset~=0.0f;
+			maxOffset[position.bone]=max(maxOffset[position.bone],position.offset.length);
+		}
+		float maxWeight=1.0f; // (sum of the weights of a vertex)
+		foreach(ref bodyPart;saxs.bodyParts) foreach(ref vertex;bodyPart.vertices){
+			float weight=0.0f;
+			foreach(index;vertex.indices) weight+=abs(saxs.positions[index].weight);
+			maxWeight=max(maxWeight,weight);
+		}
+		float radius=0.0f;
+		foreach(ref animation;sacObject.animations) foreach(ref pose;animation.frames){
+			foreach(b,offset;maxOffset){
+				if(b>=pose.matrices.length){ radius=max(radius,offset); continue; } // (identity)
+				auto a=pose.matrices[b].arrayof;
+				auto translation=sqrt(a[12]*a[12]+a[13]*a[13]+a[14]*a[14]);
+				float norm=0.0f; // (Frobenius norm of the linear part, at least the operator norm)
+				foreach(k;[0,1,2,4,5,6,8,9,10]) norm+=a[k]*a[k];
+				radius=max(radius,translation+sqrt(norm)*offset);
+			}
+		}
+		return maxWeight*radius;
 	}
 
 	// instances of the creatures of objects for the current frame (the same in all passes of the frame)
@@ -173,6 +207,14 @@ struct CreatureRenderer(B){
 		auto set=&m.sets[objectMode];
 		prepare(objects,m,*set,changedModel,overriddenIds,!!slimeTexture,state,renderSide);
 		numRemaining=set.numRemaining;
+		if(rc.shadowMode&&set.instances.length){ // (not drawn into a shadow cascade none of them reaches)
+			auto cascade=ShadowCascadeBounds(rc.projectionMatrix*rc.viewMatrix);
+			bool reaches=false;
+			foreach(ref instance;set.instances.data){
+				if(cascade.intersects(instance.position,m.radius*instance.scale*max(1.0f,instance.bulk))){ reaches=true; break; }
+			}
+			if(!reaches) return set.instanced.data;
+		}
 		if(set.instances.length){
 			auto sacObject=objects.sacObject;
 			// (as the renderer selects the parts)

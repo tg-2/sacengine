@@ -4,6 +4,7 @@
 module widgetrenderer;
 
 import dlib.math;
+import std.algorithm: max;
 import util;
 import state, sacobject, sacmap;
 import particlecache: TerrainMapTable;
@@ -78,6 +79,7 @@ struct WidgetRenderer(B){
 // moved, turned or scaled by the game (e.g. the ring of a destroyed altar, the gun of a Magnifryer); a non-hovering
 // object following the terrain (only its z changes) is not uploaded again.
 // Not used for objects being summoned (transparent) or with a mod's scenery backend (drawn one by one as before).
+// In a shadow cascade, a model none of whose objects can cast a shadow into the cascade is not drawn.
 struct StaticRenderer(B){
 	static struct Group{
 		SacObject!B sacObject;
@@ -88,6 +90,7 @@ struct StaticRenderer(B){
 		Array!Quaternionf rotations;
 		Array!float scales;
 		ulong placedFrame=ulong.max;
+		float radius=float.infinity; // contains the meshes of the model (scale 1)
 	}
 	SacMap!B map; // of the groups
 	Array!Group groups;
@@ -104,6 +107,9 @@ struct StaticRenderer(B){
 		if(auto index=sacObject in groupIndex) return &groups[*index];
 		groupIndex[sacObject]=cast(uint)groups.length;
 		groups~=Group(sacObject,B.makeStaticInstanceBuffer());
+		float radius=0.0f;
+		foreach(mesh;sacObject.meshes[0]) if(mesh) foreach(ref v;mesh.vertices) radius=max(radius,v.length);
+		groups[$-1].radius=radius;
 		return &groups[$-1];
 	}
 
@@ -173,6 +179,15 @@ struct StaticRenderer(B){
 		if(group.placedFrame!=B.renderFrame){
 			widgets.placeStatics(group.buffer,state);
 			group.placedFrame=B.renderFrame;
+		}
+		if(rc.shadowMode){ // (not drawn into a shadow cascade none of them reaches)
+			enum displacementMargin=5.0f; // (the ground under the objects is computed on the GPU, with the terrain displacement)
+			auto cascade=ShadowCascadeBounds(rc.projectionMatrix*rc.viewMatrix);
+			bool reaches=false;
+			foreach(j;0..n){
+				if(visible[j]&&cascade.intersects(objects.positions[j],group.radius*objects.scales[j]+displacementMargin)){ reaches=true; break; }
+			}
+			if(!reaches) return true;
 		}
 		enum frame=0;
 		foreach(i,material;materials)
