@@ -629,14 +629,32 @@ int run(string[] args){
 	args=expandSettings(args);
 	redirect();
 	import std.file:exists;
-	auto settingsFile=Options.init.settingsFile; // (--settings-file: only on the command line)
+	auto settingsFile=Options.init.settingsFile; // (--settings-file on the command line: instead of settings.txt)
 	foreach(arg;args[1..$]) if(arg.startsWith("--settings-file=")) settingsFile=arg["--settings-file=".length..$];
-	if(!args.canFind("--ignore-settings")&&exists(settingsFile)) args=chain(args[0..1],importSettings(settingsFile),args[1..$]).array;
+	// a settings file can set --settings-file=filename: that file is read after it (its settings override those before), and with
+	// --persist-settings the Options screens write only to the last file of the chain
+	string[] baseSettingsFiles; // (read before settingsFile)
+	if(!args.canFind("--ignore-settings")){
+		string[] fileSettings;
+		bool[string] read;
+		for(auto file=settingsFile;file !in read&&exists(file);){
+			read[file]=true;
+			auto settings=importSettings(file);
+			fileSettings~=settings;
+			string next=null;
+			foreach(setting;settings) if(setting.startsWith("--settings-file=")) next=setting["--settings-file=".length..$];
+			if(!next.length||next in read) break;
+			baseSettingsFiles~=file;
+			settingsFile=file=next; // (also if it does not exist yet: then it is made when settings are saved)
+		}
+		args=chain(args[0..1],fileSettings,args[1..$]).array;
+	}
 	redirect();
 	Options options={ settings: { commit: commit } };
 	options.slot=int.min;
 	if(auto r=applySettings(args[1..$],options)) return r;
-	options.settingsFile=settingsFile; // (the one that was read)
+	options.settingsFile=settingsFile; // (the one that was read last, Options screens write to it)
+	options.baseSettingsFiles=baseSettingsFiles;
 	if(options.relay){ // (no game, graphics or sound)
 		import relay: runRelay;
 		return runRelay(options);
@@ -644,6 +662,7 @@ int run(string[] args){
 	if(options.localChristmas) options.enableHdr=true;
 	import mods : configure;
 	configure(options);
+	options.baseSettingsFiles=baseSettingsFiles; // (the Options screens write only to settingsFile, the last one)
 	if(options.slot==int.min) options.slot=options.observer?-1:0;
 	auto mainMenu=!skipMainMenu(options);
 	auto lobbyRandomGod=options.god==God.none; // (a lobby opened from the main menu: god chosen when the game starts, as with --host)

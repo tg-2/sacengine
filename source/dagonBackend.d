@@ -553,6 +553,7 @@ final class SacScene: Scene{
 		centerViewport=options.centerViewport;
 		info.centerViewport=centerViewport;
 		info.hudScaling=info.height/480.0f;
+		updateWindowScale();
 		updateScreenScaling();
 		initializeMouse();
 		Renderer!DagonBackend.InitOpt initOpt={
@@ -2565,7 +2566,7 @@ final class SacScene: Scene{
 		if(deviceChanged) reopenAudioDevice(null);
 		if(options.persistSettings){
 			try{
-				removeSettings(options.settingsFile,userSettingKeys());
+				resetUserSettings(options);
 				copyUserSettings(savedOptions,defaults);
 			}catch(Exception e){
 				import std.stdio: stderr;

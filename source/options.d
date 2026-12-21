@@ -198,6 +198,7 @@ struct Options{
 	bool quickContinue=true;
 	// settings file
 	string settingsFile="settings.txt"; // (--settings-file: its settings come before those of the command line)
+	string[] baseSettingsFiles; // (settings files that chain to settingsFile with --settings-file=, read before it)
 	bool persistSettings=false; // the Options screens save the changed settings to the settings file (--persist-settings)
 	// asset export
 	int exportFrame=0;
@@ -364,6 +365,53 @@ void persistSettings(string filename,const(string)[] settings){
 		auto temporary=file~".tmp";
 		write(temporary,files[file].join);
 		rename(temporary,file);
+	}
+}
+
+// the user settings with the given option names (as settingKey), as in the settings file
+string[] userSettingLines(ref const Options options,const(string)[] keys){
+	import std.algorithm: canFind;
+	string[] result;
+	static foreach(member;userSettings)
+		if(keys.canFind(optionName(member)))
+			result~=settingLine!member(options);
+	return result;
+}
+
+// names of the options (as settingKey) that a settings file and the files it reads with --import set
+string[] settingKeys(string filename){
+	import std.algorithm: startsWith;
+	import std.file: exists, readText;
+	import std.string: indexOf, strip, splitLines;
+	string[] result;
+	bool[string] done;
+	void process(string file,int depth){
+		if(file in done||depth>16||!exists(file)) return;
+		done[file]=true;
+		foreach(line;readText(file).splitLines){
+			auto comment=line.indexOf('#');
+			auto setting=(comment==-1?line:line[0..comment]).strip;
+			if(setting.startsWith("--import=")) process(setting["--import=".length..$],depth+1);
+			else if(auto key=settingKey(setting)) result~=key;
+		}
+	}
+	process(filename,0);
+	return result;
+}
+
+// Options, Defaults: the user settings are removed from the settings file; those that the files before it in the chain
+// (baseSettingsFiles) set are written to it with their default values instead, so that they are overridden
+void resetUserSettings(ref const Options options){
+	import std.algorithm: canFind;
+	auto keys=userSettingKeys();
+	removeSettings(options.settingsFile,keys);
+	string[] overridden;
+	foreach(file;options.baseSettingsFiles)
+		foreach(key;settingKeys(file))
+			if(keys.canFind(key)&&!overridden.canFind(key)) overridden~=key;
+	if(overridden.length){
+		Options defaults;
+		persistSettings(options.settingsFile,userSettingLines(defaults,overridden));
 	}
 }
 
