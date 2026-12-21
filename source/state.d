@@ -6197,7 +6197,6 @@ struct PoisonCloud(B){
 
 struct BlightMite(B){
 	int creature;
-	int intendedTarget;
 	Vector3f position;
 	Vector3f velocity;
 	SacSpell!B ability;
@@ -6206,6 +6205,7 @@ struct BlightMite(B){
 	// int bone; // TODO: stick on bones
 	int frame=0;
 	int numJumps=0;
+	int hopTarget=0;
 	float alpha=1.0f;
 	enum fadeTime=0.5f;
 }
@@ -6227,7 +6227,9 @@ struct Pull(PullType which,B){
 	int side;
 	int target;
 	SacSpell!B ability;
-	enum numShootFrames=20;
+	// original: CagePullRun passes a fixed flight time of 0.5 s to the bolt (0x4355e0), so the rope or cage reaches the target
+	// after 30 ticks; the hit sound and FSM event 51 come then
+	enum numShootFrames=30;
 	enum numGrowFrames=20;
 	int frame=0;
 	int numPulls=0;
@@ -14770,7 +14772,7 @@ bool shootOnTick(bool ability=false,B)(ref MovingObject!B object,OrderTarget tar
 					break;
 				// abilities:
 				case SpellTag.blightMites:
-					blightMitesShoot(object.id,target.id,accuracy,object.shotPosition,shotTarget,rangedAttack,state);
+					blightMitesShoot(object.id,accuracy,object.shotPosition,shotTarget,rangedAttack,state);
 					break;
 				case SpellTag.devour:
 					devourSoul(object,target.id,rangedAttack,state);
@@ -15318,12 +15320,12 @@ bool divineSight(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B s
 	return true;
 }
 
-bool blightMitesShoot(B)(int creature,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B ability,ObjectState!B state){
+bool blightMitesShoot(B)(int creature,float accuracy,Vector3f position,Vector3f target,SacSpell!B ability,ObjectState!B state){
 	playSoundAt("ltim",position,state,4.0f); // TODO: move sound with projectile
 	foreach(i;0..10){
 		auto direction=getShotDirectionWithGravity(accuracy,position,target,ability,state);
 		direction+=0.2f*state.uniformDirection();
-		state.addEffect(BlightMite!B(creature,intendedTarget,position,direction*ability.speed,ability));
+		state.addEffect(BlightMite!B(creature,position,direction*ability.speed,ability));
 	}
 	return true;
 }
@@ -28377,9 +28379,18 @@ bool updatePoisonCloud(B)(ref PoisonCloud!B poisonCloud,ObjectState!B state){
 
 enum blightMiteSize=0.5f;
 static immutable Vector3f[2] blightMiteHitbox=[-0.5f*blightMiteSize*Vector3f(1.0f,1.0f,1.0f),0.5f*blightMiteSize*Vector3f(1.0f,1.0f,1.0f)];
-int blightMiteCollisionTarget(B)(Vector3f position,ObjectState!B state){
-	static bool filter(ProximityEntry entry,ObjectState!B state){
+int blightMiteCollisionTarget(B)(Vector3f position,int creature,int hopTarget,ObjectState!B state){
+	static bool filter(ProximityEntry entry,ObjectState!B state,int creature,int hopTarget){
+		// original: the projectile's collision mask (0x114015) skips its owner (bit 0x10000), but the candidate filter
+		// (0x468ea0) accepts the current target first, so a mite that hops toward its own Blight can still hit it
+		if(entry.id==creature&&entry.id!=hopTarget) return false;
 		return entry.isProjectileObstacle&&state.movingObjectById!((ref obj)=>obj.creatureState.mode.canBeInfectedByMites,()=>false)(entry.id);
+	}
+	return collisionTarget!(blightMiteHitbox,filter)(-1,position,state,creature,hopTarget);
+}
+int blightMiteBuildingCollisionTarget(B)(Vector3f position,ObjectState!B state){
+	static bool filter(ProximityEntry entry,ObjectState!B state){
+		return entry.isProjectileObstacle&&state.isValidTarget(entry.id,TargetType.building);
 	}
 	return collisionTarget!(blightMiteHitbox,filter)(-1,position,state);
 }
@@ -28410,19 +28421,16 @@ bool updateBlightMite(B)(ref BlightMite!B blightMite,ObjectState!B state){
 					position.z=height;
 					numJumps+=1;
 					if(state.uniform(2)) playSpellSoundTypeAt(SoundType.mites,position,state,1.0f);
+					hopTarget=0;
 					if(numJumps>=5){
 						velocity=Vector3f(0.0f,0.0f,0.0f);
 					}else{
+						// original: the hop (0x42d160, shared with Rain of Frogs) goes to the nearest alive creature or wizard
+						// within 15 (0x492aa0), of any side, with no preferred target
 						if(auto closeCreature=state.proximity.closestCreatureInRange(position,ability.effectRange,state,10.0f)){
 							auto creaturePosition=state.movingObjectReadById!((ref objects,i)=>objects.center(i),()=>Vector3f.init)(closeCreature);
-							if(intendedTarget&&closeCreature!=intendedTarget){
-								auto intendedPosition=state.movingObjectReadById!((ref objects,i)=>objects.center(i),()=>Vector3f.init)(intendedTarget);
-								if(!isNaN(intendedPosition.x)&&(intendedPosition-position).lengthsqr<=ability.effectRange^^2){
-									closeCreature=intendedTarget;
-									creaturePosition=intendedPosition;
-								}
-							}
 							if(!isNaN(creaturePosition.x)){
+								hopTarget=closeCreature;
 								auto direction=creaturePosition-position;
 								velocity=4.5f*direction.normalized+0.5f*state.uniformDirection();
 								velocity.z+=0.5f*ability.fallingAcceleration*direction.length/velocity.length;
@@ -28435,19 +28443,22 @@ bool updateBlightMite(B)(ref BlightMite!B blightMite,ObjectState!B state){
 					}
 				}
 			}
-			if(auto collisionTarget=blightMiteCollisionTarget(position,state)){
-				if(frame>updateFPS/2||collisionTarget!=creature){
-					auto targetPositionTargetRotation=state.movingObjectById!((ref obj){
-						obj.creatureStats.effects.numBlightMites+=1;
-						return tuple(obj.position,obj.rotation);
-					},()=>Tuple!(Vector3f,Quaternionf).init)(collisionTarget);
-					auto targetPosition=targetPositionTargetRotation[0], targetRotation=targetPositionTargetRotation[1];
-					if(!isNaN(targetPosition.x)){
-						playSoundAt("htim",position,state,1.0f); // TODO: move sound with projectile
-						position=rotate(targetRotation.conj(),position-targetPosition);
-						target=collisionTarget;
-					}
+			if(auto collisionTarget=blightMiteCollisionTarget(position,creature,hopTarget,state)){
+				auto targetPositionTargetRotation=state.movingObjectById!((ref obj){
+					obj.creatureStats.effects.numBlightMites+=1;
+					return tuple(obj.position,obj.rotation);
+				},()=>Tuple!(Vector3f,Quaternionf).init)(collisionTarget);
+				auto targetPosition=targetPositionTargetRotation[0], targetRotation=targetPositionTargetRotation[1];
+				if(!isNaN(targetPosition.x)){
+					playSoundAt("htim",position,state,1.0f); // TODO: move sound with projectile
+					position=rotate(targetRotation.conj(),position-targetPosition);
+					target=collisionTarget;
 				}
+			}else if(blightMiteBuildingCollisionTarget(position,state)){
+				// original: contact with an object that is not a creature or wizard (e.g. a building) makes the mite vanish
+				// (IcarusRun 0x412f10, stage 0x50 -> 0xf1); it only hops off the terrain
+				numJumps=5;
+				velocity=Vector3f(0.0f,0.0f,0.0f);
 			}
 			return true;
 		}
@@ -28509,7 +28520,10 @@ bool updateLightningCharge(B)(ref LightningCharge!B lightningCharge,ObjectState!
 AnimationState pullAnimation(B)(ref MovingObject!B object){
 	final switch(object.creatureState.movement) with(CreatureMovement){
 		case onGround:
-			return AnimationState.shoot1;
+			// original: FSM state ABIL/xtn2 loops animation slot 23 (file shoot[1]: Gremlin LSs2, Seraph SPs2, `abrl` at frame 0),
+			// and every `abrl` triggers a pull. Gremlin and Seraph have shoot0 and shoot1 swapped when loaded (sacobject.d), so
+			// that animation is shoot0 here; shoot1 is the ability animation (LSs1/SPs1, `abil` at frame 27, no `abrl`).
+			return AnimationState.shoot0;
 		case flying:
 			if(object.sacObject.mustFly)
 				goto case onGround;
@@ -28615,7 +28629,8 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 					if(tobj.creatureState.movement==CreatureMovement.tumbling){ if(!tobj.isImmovable) tobj.creatureState.fallingVelocity=velocity; }
 					else tobj.push(velocity,state);
 				}
-				if(numPulls>=4 && (*obj).frame+1>=obj.sacObject.numFrames(obj.animationState)*updateAnimFactor)
+				// original: CagePullRun ends right after the push of the 4th pull (FSM event 52 sends the caster back to stance)
+				if(numPulls>=4 && pullFrames<=0)
 					return false;
 				return true;
 			},()=>false)(target,&obj,pullNow,state);
