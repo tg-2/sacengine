@@ -417,6 +417,8 @@ void initNTTData(bool readFromWads,string voiceFolder="local"){
 	formIcons=makeFormIconByTag(readFromWads);
 	formTxtrs=makeFormTxtrByTag(readFromWads);
 	forms=makeFormByTag(readFromWads);
+	import engineoptions: addEngineOptionsForms;
+	addEngineOptionsForms(); // (sacengine's own settings)
 }
 
 

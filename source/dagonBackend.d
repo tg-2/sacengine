@@ -21,6 +21,7 @@ import bots.shiny: SideType;
 import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
+import engineoptions;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
@@ -135,6 +136,7 @@ final class SacScene: Scene{
 	@property ref SpellType spellbookTab(){ return info.spellbookTab; }
 	Renderer!DagonBackend renderer;
 	DynamicLighting dynamicLighting;
+	bool hdrActive=false; // (options.enableHdr when the game started)
 	void switchSpellbookTab(SpellType newTab){
 		if(spellbookTab==newTab) return;
 		if(audio) audio.playSound("okub");
@@ -197,6 +199,7 @@ final class SacScene: Scene{
 			case "jbom","tsih": return FormSound.click;
 			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
 			case "oggi": return FormSound.click; // graphics in the game (0x4508f5) // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
+			case gameEngineOptionsFormTag: return FormSound.click; // (Engine Options in the game, as graphics)
 			default: break;
 		}
 		switch(id){
@@ -298,7 +301,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("shadow");
 		super.renderShadowCastingEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
 		renderer.renderShadowCastingEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawShadowCasters(this,rc);
 	}
@@ -315,7 +318,7 @@ final class SacScene: Scene{
 		}
 		super.renderOpaqueEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
 		renderer.renderOpaqueEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawOpaque(this,rc);
 	}
@@ -323,7 +326,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("transparent");
 		super.renderTransparentEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: options.enableHdr};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
 		renderer.renderTransparentEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawTransparent(this,rc);
 	}
@@ -361,6 +364,8 @@ final class SacScene: Scene{
 		deferredEnvPass.landFloorTexture=0;
 		deferredEnvPass.landTintTexture=0;
 		if(state){
+			// (HDR lighting: as when the map was loaded, see createMaterial; a change in Engine Options applies from the next game)
+			hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
 			Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
 			                                     ambientFactor: options.ambientFactor,
 			                                     enableFog: options.enableFog,
@@ -424,8 +429,7 @@ final class SacScene: Scene{
 
 		ssao.enabled=options.enableSSAO;
 		deferredEnvPass.enableNttLighting=options.enableNttLighting;
-		deferredEnvPass.enableHdr=options.enableHdr;
-		terrainMaterialBackend.enableHdr=options.enableHdr;
+		hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
 		glow.enabled=options.enableGlow;
 		glow.brightness=options.glowBrightness;
 		antiAliasing.enabled=options.enableAntialiasing;
@@ -2069,7 +2073,7 @@ final class SacScene: Scene{
 	// (see Controller.updateMenuPause)
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
-		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","rrus");
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","rrus",gameEngineOptionsFormTag);
 	}
 
 	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (forms igop and iggo) and in
@@ -2098,6 +2102,16 @@ final class SacScene: Scene{
 		{"rcsm",32,4096,256,0,32}, // number of scarred terrain cells (original: up to 256)
 		{"etar",10,30,20,0}, // desired frame rate (TODO)
 		{"amag",1000,2000,1300,0,10}, // gamma (thousandths)
+		// Engine Options (see engineoptions.d; hundredths)
+		{"~scl",50,400,100,100,5}, // scale
+		{"~asp",100,150,120,100}, // aspect distortion
+		{"~glb",0,200,50,100,5}, // glow brightness
+		{"~csz",0,128,0,0,8}, // cursor size (0: automatic, -1)
+		{"~xhs",0,100,40,100,5}, // X-menu hidden scale
+		{"~cms",10,400,100,100,5}, // camera mouse sensitivity
+		{"~mws",10,400,100,100,5}, // mouse wheel sensitivity
+		{"~sxf",10,400,100,100,5}, // window scroll x factor
+		{"~syf",10,400,100,100,5}, // window scroll y factor
 	];
 	int optionSliderValue(ref const(OptionSlider) slider){
 		import std.math: round;
@@ -2108,6 +2122,15 @@ final class SacScene: Scene{
 			case "unmx": return options.xmenuTime;
 			case "rcsm": return options.maxScarTextures;
 			case "amag": return cast(int)round(1000.0f*options.gamma);
+			case "~scl": return cast(int)round(100.0f*options.scale);
+			case "~asp": return cast(int)round(100.0f*options.aspectDistortion);
+			case "~glb": return cast(int)round(100.0f*options.glowBrightness);
+			case "~csz": return max(0,options.cursorSize);
+			case "~xhs": return cast(int)round(100.0f*options.xmenuHiddenScale);
+			case "~cms": return cast(int)round(100.0f*options.cameraMouseSensitivity);
+			case "~mws": return cast(int)round(100.0f*options.mouseWheelSensitivity);
+			case "~sxf": return cast(int)round(100.0f*options.windowScrollXFactor);
+			case "~syf": return cast(int)round(100.0f*options.windowScrollYFactor);
 			default: return slider.defaultValue;
 		}
 	}
@@ -2119,6 +2142,15 @@ final class SacScene: Scene{
 			case "unmx": options.xmenuTime=value; break;
 			case "rcsm": options.maxScarTextures=value; break;
 			case "amag": options.gamma=0.001f*value; updateGamma(); break;
+			case "~scl": options.scale=0.01f*value; break; // (applied by onViewUpdate)
+			case "~asp": options.aspectDistortion=aspectDistortion=0.01f*value; break;
+			case "~glb": options.glowBrightness=0.01f*value; glow.brightness=options.glowBrightness; break;
+			case "~csz": options.cursorSize=value?value:-1; break;
+			case "~xhs": options.xmenuHiddenScale=0.01f*value; break;
+			case "~cms": options.cameraMouseSensitivity=0.01f*value; break;
+			case "~mws": options.mouseWheelSensitivity=0.01f*value; break;
+			case "~sxf": options.windowScrollXFactor=0.01f*value; break;
+			case "~syf": options.windowScrollYFactor=0.01f*value; break;
 			default: return;
 		}
 		updateAudioVolume();
@@ -2185,6 +2217,24 @@ final class SacScene: Scene{
 				case "rcsx": element.checked=options.enableScars; break;
 				case "gof-": element.checked=!options.enableFog; break;
 				case "lift": setElementText(*element,textureFilterText(options.textureFilter)); break;
+				case "~cpm": element.checked=options.captureMouse; break;
+				case "~fos": element.checked=options.focusOnStart; break;
+				case "~stf": element.checked=options.scaleToFit; break;
+				case "~ctv": element.checked=options.centerViewport; break;
+				case "~ftf": element.checked=options.freetypeFonts; break;
+				case "~ppf": element.checked=options.pixelPerfectForms; break;
+				case "~obo": element.checked=options.objectivesOverlay; break;
+				case "~xmn": element.checked=options.xmenu; break;
+				case "~hdr": element.checked=options.enableHdr; break;
+				case "~lit": element.checked=options.enableLights; break;
+				case "~ntl": element.checked=options.enableNttLighting; break;
+				case "~glw": element.checked=options.enableGlow; break;
+				case "~sao": element.checked=options.enableSSAO; break;
+				case "~mpb": element.checked=options.enableMapBottom; break;
+				case "~lbm": element.checked=options.lobbyMusic; break;
+				case "~lbt": element.checked=options.lobbyTunnel; break;
+				case "~ffl": setElementText(*element,formFilterText(options.formFilter)); break;
+				case "~smr": setElementText(*element,shadowMapResolutionText(options.shadowMapResolution)); break;
 				case "opit": element.checked=true; break; // (default)
 				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
 				case "ykdc": element.visible=false; break; // (CD key)
@@ -2200,6 +2250,15 @@ final class SacScene: Scene{
 		auto text=formTextFromTag(tags[filter]);
 		return text.length?text:fallbacks[filter];
 	}
+	static string formFilterText(FormFilterMode filter){
+		static immutable string[] texts=[FormFilterMode.sharpBilinear: "Sharp",FormFilterMode.nearest: "Nearest",FormFilterMode.linear: "Linear"];
+		return texts[filter];
+	}
+	static immutable int[] shadowMapResolutions=[512,1024,2048,4096,8192];
+	static string shadowMapResolutionText(int resolution){
+		import std.conv: text;
+		return text(resolution);
+	}
 	void updateOptionsNumbers(int formIndex){ // (numbers of the sliders)
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
 			auto element=&forms[formIndex].elements[i];
@@ -2207,6 +2266,7 @@ final class SacScene: Scene{
 			auto value=optionSliderValue(*slider);
 			import std.format: sformat;
 			char[16] buffer;
+			if(slider.id=="~csz"&&value==0){ setElementText(*element,"Auto"); return; } // (cursor size: scaled with the HUD)
 			setElementText(*element,slider.divisor?sformat(buffer[],"%1.2f",float(value)/slider.divisor):sformat(buffer[],"%d",value));
 		});
 	}
@@ -2239,6 +2299,43 @@ final class SacScene: Scene{
 					WorldTexture.filter=options.textureFilter;
 					setElementText(*element,textureFilterText(options.textureFilter));
 					break;
+				// Engine Options (applied at once unless the mouseover text says otherwise)
+				case "~cpm":
+					options.captureMouse=element.checked;
+					if(state){
+						if(options.captureMouse) DagonBackend.captureMouse();
+						else if(!DagonBackend.isFullscreen) DagonBackend.releaseMouse();
+					}
+					break;
+				case "~fos": options.focusOnStart=element.checked; break;
+				case "~stf": options.scaleToFit=element.checked; break; // (applied by onViewUpdate)
+				case "~ctv": options.centerViewport=element.checked; break; // (applied by onViewUpdate)
+				case "~ftf": options.freetypeFonts=element.checked; break; // (after restarting)
+				case "~ppf": options.pixelPerfectForms=element.checked; break; // (after restarting)
+				case "~obo": options.objectivesOverlay=element.checked; break;
+				case "~xmn": options.xmenu=element.checked; break;
+				case "~hdr": options.enableHdr=element.checked; break; // (from the next game, see setState)
+				case "~lit":
+					options.enableLights=element.checked;
+					if(!options.enableLights) dynamicLighting.clear();
+					break;
+				case "~ntl": options.enableNttLighting=deferredEnvPass.enableNttLighting=element.checked; break;
+				case "~glw": options.enableGlow=element.checked; glow.enabled=options.enableGlow; break;
+				case "~sao": options.enableSSAO=element.checked; ssao.enabled=options.enableSSAO; break;
+				case "~mpb": options.enableMapBottom=element.checked; break; // (from the next game)
+				case "~lbm": options.lobbyMusic=element.checked; break;
+				case "~lbt": options.lobbyTunnel=element.checked; break;
+				case "~ffl":
+					options.formFilter=cast(FormFilterMode)((options.formFilter+1)%(FormFilterMode.max+1));
+					DagonBackend.formFilter=cast(.FormFilter)options.formFilter;
+					setElementText(*element,formFilterText(options.formFilter));
+					break;
+				case "~smr": // (after restarting)
+					int next=shadowMapResolutions[0];
+					foreach(resolution;shadowMapResolutions) if(resolution>options.shadowMapResolution){ next=resolution; break; }
+					options.shadowMapResolution=next;
+					setElementText(*element,shadowMapResolutionText(options.shadowMapResolution));
+					break;
 				default: result=false; break;
 			}
 		});
@@ -2254,6 +2351,24 @@ final class SacScene: Scene{
 		setOptionsElements(cast(int)forms.length-1);
 	}
 	void gameOptionsChanged(int formIndex,int elementIndex){
+		if(forms[formIndex].sacForm.tag==gameEngineOptionsFormTag){ // Engine Options: OK goes back to the options
+			if(forms[formIndex].elements[elementIndex].id==gameEngineOptionsOkId){
+				forms.length=0;
+				formsReplaced();
+				openGameOptions();
+				return;
+			}
+			optionsElementChanged(formIndex,elementIndex);
+			return;
+		}
+		if(forms[formIndex].elements[elementIndex].id==gameEngineOptionsFormTag&&forms[formIndex].elements[elementIndex].type==.form.ElementType.button){
+			rememberMenuFocus();
+			forms.length=0;
+			forms~=sacFormInstance!DagonBackend(gameEngineOptionsFormTag);
+			formsReplaced();
+			setOptionsElements(cast(int)forms.length-1);
+			return;
+		}
 		if(forms[formIndex].sacForm.tag=="oggi"){ // graphics: OK goes back to the options (Sacrifice.exe 0x450915)
 			if(forms[formIndex].elements[elementIndex].id=="koog"){
 				forms.length=0;
@@ -2325,7 +2440,7 @@ final class SacScene: Scene{
 			case "stpo":
 				if(forms[formIndex].elements[elementIndex].type==.form.ElementType.button&&forms[formIndex].elements[elementIndex].parent==-1){ // (on the left)
 					switch(id){
-						case "tpog","tpos","tpok","tpoc","tpmc": // (gopt, sopt, kopt, copt, cmpt)
+						case "tpog","tpos","tpok","tpoc","tpmc",engineOptionsFormTag: // (gopt, sopt, kopt, copt, cmpt, Engine Options)
 							import std.ascii: toUpper;
 							char[4] subform;
 							foreach(i,c;id) subform[i]=toUpper(c);
@@ -2783,7 +2898,7 @@ final class SacScene: Scene{
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
 				break;
-			case "pogi","oggi": // options in the game, graphics
+			case "pogi","oggi",gameEngineOptionsFormTag: // options in the game, graphics, Engine Options
 				if(elementIndex<forms[formIndex].elements.length) gameOptionsChanged(formIndex,elementIndex);
 				break;
 			case "unmg","rrus","jbom","tsih": // game menu, surrender?, mission objectives, speech history
@@ -4573,6 +4688,18 @@ final class SacScene: Scene{
 		if(state) renderer.setFog(options.enableFog);
 		WorldTexture.filter=options.textureFilter;
 		updateGamma();
+		// (Engine Options)
+		aspectDistortion=options.aspectDistortion;
+		glow.enabled=options.enableGlow;
+		glow.brightness=options.glowBrightness;
+		ssao.enabled=options.enableSSAO;
+		deferredEnvPass.enableNttLighting=options.enableNttLighting;
+		if(!options.enableLights) dynamicLighting.clear();
+		DagonBackend.formFilter=cast(.FormFilter)options.formFilter;
+		if(state){
+			if(options.captureMouse) DagonBackend.captureMouse();
+			else if(!DagonBackend.isFullscreen) DagonBackend.releaseMouse();
+		}
 	}
 	void updateGamma(){
 		if(!gammaFilter) return;

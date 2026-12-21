@@ -98,6 +98,16 @@ struct DynamicLighting {
         return side == 31 ? tint*0.5f : tint;
     }
 
+    // turns all lights off (dynamic lights disabled in Engine Options; update is no longer called)
+    void clear() {
+        foreach (light; pool.data) {
+            light.energy = 0.0f;
+            light.radius = 0.01f;
+        }
+        used = 0;
+        historyCount = 0;
+    }
+
     void update(B, SceneType)(SceneType scene) {
         used = 0;
         scope(exit) {
