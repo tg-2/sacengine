@@ -3,7 +3,8 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import dlib.math;
-import std.algorithm: sort, swap, among;
+import std.algorithm: sort, swap, among, min;
+import derelict.openal.al: AL_PAUSED, AL_STOPPED;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
 import trig_state: genericSpeechSample;
@@ -103,12 +104,45 @@ final class AudioBackend(B){
 			switchTheme(next);
 		}else themeAfter=next;
 	}
-	// the volumes changed (Options screens): sounds that start later use the new gain, the current theme changes at once
+	// the volumes changed (Options screens): as in the original, playing sounds and the current theme change at once
 	void setVolume(float volume,float musicVolume,float soundVolume){
 		musicGain=volume*musicVolume;
 		soundGain=volume*soundVolume;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
+		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;sounds1.data) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;sounds2.data) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;triggerSounds.data) sound.source.gain=soundGain;
+		dialogSource.gain=soundGain;
+		if(hasLoadingSample) loadingSampleSource.gain=soundGain;
+		if(hasHistorySample) historySampleSource.gain=soundGain;
 	}
+	// gain of a sound relative to the sound volume: as in the original (volume·127, at most 127), a sound is never louder than full volume
+	// (factors > 1 in the game code made sounds carry further with the former linear attenuation)
+	static float soundGainFactor(float gain){ return min(gain,1.0f); }
+
+	// the game state is paused (game menu without a network, a paused network game): the sounds of the game pause with it,
+	// the music and the sounds of the menus keep playing
+	bool gamePaused=false;
+	void setGamePaused(bool paused){
+		if(gamePaused==paused) return;
+		gamePaused=paused;
+		static void pauseOrResume(ref Source source,bool paused){
+			if(!source.valid) return;
+			if(paused){
+				if(source.isPlaying) source.pause();
+			}else if(source.state==AL_PAUSED||source.isInitial&&source.buffer.id!=0) source.play();
+		}
+		foreach(ref sound;sounds0.data) if(sound.game) pauseOrResume(sound.source,paused);
+		foreach(ref sound;sounds1.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused); // (not started yet: updateSounds)
+		foreach(ref sound;sounds2.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
+		foreach(ref sound;sounds3.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
+		foreach(ref sound;triggerSounds.data) pauseOrResume(sound.source,paused);
+		if(paused||currentDialogSound!=DialogSound.init) pauseOrResume(dialogSource,paused);
+	}
+	// a sound that has ended (not one that is paused or has not started yet)
+	static bool finished(ref Source source){ return source.state==AL_STOPPED; }
 	void playThemeOnce(Theme next){
 		if(themeAfter==Theme.none){
 			if(nextTheme!=Theme.none) themeAfter=nextTheme;
@@ -147,7 +181,7 @@ final class AudioBackend(B){
 	}
 	void releaseFinishedSounds0(){
 		for(int i=0;i<sounds0.length;){
-			if(!sounds0[i].source.isPlaying){
+			if(finished(sounds0[i].source)){
 				swap(sounds0[i],sounds0[$-1]);
 				sounds0[$-1].source.release();
 				sounds0.length=sounds0.length-1;
@@ -196,7 +230,12 @@ final class AudioBackend(B){
 	struct BufferWithDuration{
 		Buffer buffer;
 		int duration;
+		float distanceScale=1.0f; // (SampHeader.distanceScale)
 		alias buffer this;
+	}
+	static float distanceScale(Samp samp){
+		auto scale=samp.header.distanceScale;
+		return scale>0.0f&&scale<float.infinity?scale:1.0f;
 	}
 	static BufferWithDuration[char[4]] buffers;
 	static BufferWithDuration[string] fileBuffers;
@@ -207,7 +246,7 @@ final class AudioBackend(B){
 		auto timer=timeLoad(LoadKind.sound,sound[]);
 		auto samp=loadSAMP(samps[sound]);
 		auto duration=sampDuration(samp,updateFPS);
-		return buffers[sound]=BufferWithDuration(makeBuffer(samp),duration);
+		return buffers[sound]=BufferWithDuration(makeBuffer(samp),duration,distanceScale(samp));
 	}
 	static BufferWithDuration getBufferWithDuration(string filename){
 		if(auto buffer=filename in fileBuffers) return *buffer;
@@ -215,7 +254,7 @@ final class AudioBackend(B){
 		auto timer=timeLoad(LoadKind.sound,filename);
 		auto samp=loadSAMP(filename);
 		auto duration=sampDuration(samp,updateFPS);
-		return fileBuffers[filename]=BufferWithDuration(makeBuffer(samp),duration);
+		return fileBuffers[filename]=BufferWithDuration(makeBuffer(samp),duration,distanceScale(samp));
 	}
 	static Buffer getBuffer(char[4] sound){
 		return getBufferWithDuration(sound).buffer;
@@ -245,9 +284,10 @@ final class AudioBackend(B){
 		auto filename=genericSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		auto source=makeSource();
+		if(!source.valid) return;
 		source.gain=soundGain;
 		source.buffer=getBuffer(filename);
-		source.play();
+		if(!gamePaused) source.play(); // (otherwise once the game continues)
 		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder);
 	}
 	void reconcileTriggerSounds(ObjectState!B state,int renderSide){
@@ -299,10 +339,11 @@ final class AudioBackend(B){
 		auto filename=genericSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		auto source=makeSource();
+		if(!source.valid) return;
 		source.gain=soundGain;
 		source.buffer=getBuffer(filename);
 		source.play();
-		sounds0~=Sound0(source);
+		sounds0~=Sound0(source,1.0f,true);
 	}
 
 	// sample of the loading screen (the loading screen stays while it plays, unless skipped)
@@ -312,6 +353,7 @@ final class AudioBackend(B){
 		stopLoadingSample();
 		if(!device) return;
 		loadingSampleSource=makeSource();
+		if(!loadingSampleSource.valid) return;
 		loadingSampleSource.gain=soundGain;
 		loadingSampleSource.buffer=getBuffer(filename);
 		loadingSampleSource.play();
@@ -336,6 +378,7 @@ final class AudioBackend(B){
 		auto filename=genericSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		historySampleSource=makeSource();
+		if(!historySampleSource.valid) return;
 		historySampleSource.gain=soundGain;
 		historySampleSource.buffer=getBuffer(filename);
 		historySampleSource.play();
@@ -385,57 +428,81 @@ final class AudioBackend(B){
 
 	struct Sound0{
 		Source source;
+		float gain=1.0f; // (relative to soundGain)
+		bool game=false; // a sound of the game (paused with it), not of the menus
 	}
 	Array!Sound0 sounds0;
-	void playSound(char[4] sound,float gain=1.0f){
+	void playSound(char[4] sound,float gain=1.0f,bool game=false){
 		auto source=makeSource();
+		if(!source.valid) return;
+		gain=soundGainFactor(gain);
 		source.gain=soundGain*gain;
 		source.buffer=getBuffer(sound);
 		source.play();
-		sounds0~=Sound0(source);
+		sounds0~=Sound0(source,gain,game);
+	}
+	// 3D sounds: distances from the sample (Source.setDistances)
+	static float maxDistance(float distanceScale){ return maxSoundDistance*distanceScale; }
+	Source makeSource3D(BufferWithDuration buffer,float gain){
+		auto source=makeSource();
+		if(!source.valid) return source;
+		source.gain=soundGain*gain*_3dSoundVolumeMultiplier;
+		source.buffer=buffer;
+		source.setDistances(buffer.distanceScale);
+		return source;
 	}
 	struct Sound1{
 		Source source;
 		Vector3f position;
+		float gain=1.0f;
+		float distanceScale=1.0f;
 	}
 	Array!Sound1 sounds1;
 	void playSoundAt(char[4] sound,Vector3f position,float gain=1.0f){
-		auto source=makeSource();
-		source.gain=soundGain*gain*_3dSoundVolumeMultiplier;
-		source.buffer=getBuffer(sound);
-		sounds1~=Sound1(source,position);
+		gain=soundGainFactor(gain);
+		auto buffer=getBufferWithDuration(sound);
+		auto source=makeSource3D(buffer,gain);
+		if(!source.valid) return;
+		sounds1~=Sound1(source,position,gain,buffer.distanceScale);
 	}
 	struct Sound2{
 		Source source;
 		int id;
+		float gain=1.0f;
+		float distanceScale=1.0f;
 	}
 	Array!Sound2 sounds2;
 	void playSoundAt(char[4] sound,int id,float gain=1.0f)in{
 		assert(id>0);
 	}do{
-		auto source=makeSource();
-		source.gain=soundGain*gain*_3dSoundVolumeMultiplier;
-		source.buffer=getBuffer(sound);
-		sounds2~=Sound2(source,id);
+		gain=soundGainFactor(gain);
+		auto buffer=getBufferWithDuration(sound);
+		auto source=makeSource3D(buffer,gain);
+		if(!source.valid) return;
+		sounds2~=Sound2(source,id,gain,buffer.distanceScale);
 	}
 	struct LoopSound{
 		Source source;
 		int id;
+		float gain=1.0f;
+		float distanceScale=1.0f;
+		bool far=false; // beyond the maximum distance: stopped (as in the original, Sound.dll 0x12002ee2)
 	}
 	Array!LoopSound sounds3;
-	void loopSoundAt(Buffer buffer,int id,float gain=1.0f){
-		auto source=makeSource();
-		source.gain=soundGain*gain*_3dSoundVolumeMultiplier;
-		source.buffer=buffer;
+	void loopSoundAt(BufferWithDuration buffer,int id,float gain=1.0f){
+		gain=soundGainFactor(gain);
+		auto source=makeSource3D(buffer,gain);
+		if(!source.valid) return;
 		source.looping=true;
-		sounds3~=LoopSound(source,id);
+		sounds3~=LoopSound(source,id,gain,buffer.distanceScale);
 	}
 	void loopSoundAt(char[4] sound,int id,float gain=1.0f){
-		loopSoundAt(getBuffer(sound),id,gain);
+		loopSoundAt(getBufferWithDuration(sound),id,gain);
 	}
+	enum loopingSoundGain=0.75f; // (looping sounds of buildings)
 	void loopingSoundSetup(StaticObject!B object){
 		auto sound=object.sacObject.loopingSound;
-		if(sound!="\0\0\0\0") loopSoundAt(sound,object.id,0.75f);
+		if(sound!="\0\0\0\0") loopSoundAt(sound,object.id,loopingSoundGain);
 	}
 	// leaving a game: its sounds stop (the music continues)
 	void stopGameSounds(){ // (sounds0, e.g. the click of the button, play out)
@@ -454,6 +521,7 @@ final class AudioBackend(B){
 		currentDialogSound=DialogSound.init;
 		stopLoadingSample();
 		stopHistorySample();
+		gamePaused=false;
 	}
 	void deleteLoopingSounds(){
 		foreach(i;0..sounds3.length)
@@ -490,21 +558,21 @@ final class AudioBackend(B){
 			auto sound=object.sacObject.loopingSound;
 			if(sound=="\0\0\0\0"||!object.isActive(state)) return;
 			size_t l=-1,r=self.oldSounds3.length;
-			Buffer buffer=self.getBuffer(sound);
+			auto buffer=self.getBufferWithDuration(sound);
 			while(l+1<r){
 				auto m=l+(r-l)/2;
 				if(self.oldSounds3[m].id<object.id) l=m;
 				else if(self.oldSounds3[m].id!=object.id) r=m;
 				else if(self.oldSounds3[m].source.id!=0){
 					auto oldBuffer=self.oldSounds3[m].source.buffer;
-					if(oldBuffer==buffer){
+					if(oldBuffer==buffer.buffer){
 						self.sounds3~=self.oldSounds3[m];
 						self.oldSounds3[m].source.id=0;
 						return;
 					}else break;
 				}else break;
 			}
-			self.loopSoundAt(buffer,object.id);
+			self.loopSoundAt(buffer,object.id,loopingSoundGain); // (as in loopingSoundSetup)
 		}
 		state.eachStatic!updateLoopingSound(this,state);
 		foreach(i;0..oldSounds3.length)
@@ -514,7 +582,7 @@ final class AudioBackend(B){
 
 	void updateSounds(Duration dt,Matrix4f viewMatrix,ObjectState!B state,int renderSide){
 		reconcileTriggerSounds(state,renderSide);
-		if(!dialogSource.isPlaying){
+		if(!gamePaused&&!dialogSource.isPlaying){
 			currentDialogSound=DialogSound.init;
 			if(!dialogQueue.empty){
 				currentDialogSound=dialogQueue.removeFront();
@@ -525,20 +593,17 @@ final class AudioBackend(B){
 				dialogSource.play();
 			}
 		}
-		for(int i=0;i<sounds0.length;){
-			if(!sounds0[i].source.isPlaying){
-				swap(sounds0[i],sounds0[$-1]);
-				sounds0[$-1].source.release();
-				sounds0.length=sounds0.length-1;
-				continue;
-			}
-			i++;
-		}
+		releaseFinishedSounds0();
 		for(int i=0;i<sounds1.length;){
-			sounds1[i].source.position=sounds1[i].position*viewMatrix;
-			if(sounds1[i].source.isInitial)
-				sounds1[i].source.play();
-			else if(!sounds1[i].source.isPlaying){
+			auto position=sounds1[i].position*viewMatrix;
+			sounds1[i].source.position=position;
+			if(sounds1[i].source.isInitial){
+				if(!gamePaused){
+					if(tooFarToStart(position,sounds1[i].distanceScale)) sounds1[i].source.stop(); // (removed below)
+					else sounds1[i].source.play();
+				}
+			}
+			if(finished(sounds1[i].source)){
 				swap(sounds1[i],sounds1[$-1]);
 				sounds1[$-1].source.release();
 				sounds1.length=sounds1.length-1;
@@ -547,11 +612,18 @@ final class AudioBackend(B){
 			i++;
 		}
 		for(int i=0;i<sounds2.length;){
-			if(state.targetTypeFromId(sounds2[i].id).among(TargetType.creature,TargetType.building))
-				sounds2[i].source.position=state.objectById!((obj)=>obj.center)(sounds2[i].id)*viewMatrix;
+			auto position=Vector3f(0.0f,0.0f,0.0f);
+			if(state.targetTypeFromId(sounds2[i].id).among(TargetType.creature,TargetType.building)){
+				position=state.objectById!((obj)=>obj.center)(sounds2[i].id)*viewMatrix;
+				sounds2[i].source.position=position;
+			}
 			if(sounds2[i].source.isInitial){
-				sounds2[i].source.play();
-			}else if(!sounds2[i].source.isPlaying){
+				if(!gamePaused){
+					if(tooFarToStart(position,sounds2[i].distanceScale)) sounds2[i].source.stop(); // (removed below)
+					else sounds2[i].source.play();
+				}
+			}
+			if(finished(sounds2[i].source)){
 				swap(sounds2[i],sounds2[$-1]);
 				sounds2[$-1].source.release();
 				sounds2.length=sounds2.length-1;
@@ -567,11 +639,25 @@ final class AudioBackend(B){
 				sounds3.length=sounds3.length-1;
 				continue;
 			}
-			sounds3[i].source.position=state.objectById!((obj)=>obj.center)(sounds3[i].id)*viewMatrix;
-			if(sounds3[i].source.isInitial)
+			auto position=state.objectById!((obj)=>obj.center)(sounds3[i].id)*viewMatrix;
+			sounds3[i].source.position=position;
+			// as in the original (Sound.dll 0x12002ee2, 0x12002680): a looping sound stops beyond the maximum distance + 5
+			// and starts again from the beginning closer than the maximum distance - 5
+			auto distance=position.length, maxDistance=maxDistance(sounds3[i].distanceScale);
+			if(!sounds3[i].far&&distance>maxDistance+loopHysteresis) sounds3[i].far=true;
+			else if(sounds3[i].far&&distance<maxDistance-loopHysteresis) sounds3[i].far=false;
+			if(sounds3[i].far){
+				if(!sounds3[i].source.isInitial&&!finished(sounds3[i].source)) sounds3[i].source.stop();
+			}else if(!gamePaused&&(sounds3[i].source.isInitial||finished(sounds3[i].source)))
 				sounds3[i].source.play();
 			i++;
 		}
+	}
+	enum loopHysteresis=5.0f;
+	// as in the original (Sound.dll 0x12004150): a 3D sound that is not looping does not start farther than 1.25·maximum distance
+	// (listener at the origin of the view space)
+	static bool tooFarToStart(Vector3f viewPosition,float distanceScale){
+		return viewPosition.length>1.25f*maxDistance(distanceScale);
 	}
 
 	void update(Duration dt,Matrix4f viewMatrix,ObjectState!B state,int renderSide){
@@ -583,6 +669,8 @@ final class AudioBackend(B){
 		sacrifice1.release();
 		defeat.release();
 		victory.release();
+		foreach(i;0..sounds0.length) sounds0[i].source.release();
+		sounds0.length=0;
 		foreach(i;0..sounds1.length) sounds1[i].source.release();
 		sounds1.length=0;
 		foreach(i;0..sounds2.length) sounds2[i].source.release();
@@ -591,12 +679,14 @@ final class AudioBackend(B){
 		sounds3.length=0;
 		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
 		triggerSounds.length=0;
-		foreach(k,v;buffers) v.release();
-		foreach(k,v;fileBuffers) v.release();
-
 		dialogSource.release();
 		stopLoadingSample();
 		stopHistorySample();
+		// (after the sources: a buffer that a source still uses cannot be deleted)
+		foreach(k,v;buffers) v.release();
+		foreach(k,v;fileBuffers) v.release();
+		buffers=null;
+		fileBuffers=null;
 	}
 	~this(){ release(); }
 }
