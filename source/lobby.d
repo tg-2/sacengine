@@ -998,10 +998,42 @@ class Lobby(B){
 		else options.mapHash=mapFileHash(options.map,&mapData);
 	}
 
+	void initMapSettings(ref Options options){
+		if(options.gameMode==GameMode.scenario){ // TODO: move to gameInit!B?
+			auto singleplayerSides=iota(map.sids.length).filter!(i=>!!(map.sids[i].assignment&PlayerAssignment.singleplayerSide)).map!(i=>map.sids[i].id);
+			if(!singleplayerSides.empty && options.slot==0){
+				auto side=singleplayerSides.front;
+				if(0<=side&&side<32){
+					options.minLevel=to!int(map.levl.singleStartLevel);
+					options.level=options.minLevel;
+					options.maxLevel=to!int(map.levl.singleMaxLevel);
+					options.souls=to!int(map.levl.singleSouls);
+					// (the settings of the lobby are what the game initialization uses, see gameInit)
+					data.settings.level=data.settings.minLevel=options.minLevel;
+					data.settings.maxLevel=options.maxLevel;
+					data.settings.souls=options.souls;
+					import ntts:God;
+					if(map.levl.singleAssociatedGod && map.levl.singleAssociatedGod<=God.max){
+						options.god=cast(God)map.levl.singleAssociatedGod;
+						options.spellbook=defaultSpells[options.god];
+						if(data.gods.length<1) data.gods.length=1;
+						data.gods[0]=options.god; // (the scenario's god for the player's slot)
+					}
+				}
+			}
+		}else if(options.useMapSettings){
+			options.minLevel=to!int(map.levl.multiMinLevel);
+			options.level=options.minLevel;
+			options.maxLevel=to!int(map.levl.multiMaxLevel);
+			options.souls=to!int(map.levl.multiSouls);
+		}
+	}
+
 	void loadMap(ref Options options){
 		if(!map){
 			loadingPhase(0.0f,0.4f);
 			map=loadSacMap!B(options.map,&mapData); // TODO: compute hash without loading map?
+			initMapSettings(options);
 		}
 		options.mapHash=map.crc32; // TODO: store this somewhere else?
 		if(state==LobbyState.offline) state=LobbyState.readyToLoad;
@@ -1033,34 +1065,7 @@ class Lobby(B){
 			}
 		}
 		if(!playback||network){
-			if(options.gameMode==GameMode.scenario){ // TODO: move to gameInit!B?
-				auto singleplayerSides=iota(map.sids.length).filter!(i=>!!(map.sids[i].assignment&PlayerAssignment.singleplayerSide)).map!(i=>map.sids[i].id);
-				if(!singleplayerSides.empty && options.slot==0){
-					auto side=singleplayerSides.front;
-					if(0<=side&&side<32){
-						options.minLevel=to!int(map.levl.singleStartLevel);
-						options.level=options.minLevel;
-						options.maxLevel=to!int(map.levl.singleMaxLevel);
-						options.souls=to!int(map.levl.singleSouls);
-						// (the settings of the lobby are what the game initialization uses, see gameInit)
-						data.settings.level=data.settings.minLevel=options.minLevel;
-						data.settings.maxLevel=options.maxLevel;
-						data.settings.souls=options.souls;
-						import ntts:God;
-						if(map.levl.singleAssociatedGod && map.levl.singleAssociatedGod<=God.max){
-							options.god=cast(God)map.levl.singleAssociatedGod;
-							options.spellbook=defaultSpells[options.god];
-							if(data.gods.length<1) data.gods.length=1;
-							data.gods[0]=options.god; // (the scenario's god for the player's slot)
-						}
-					}
-				}
-			}else if(options.useMapSettings){
-				options.minLevel=to!int(map.levl.multiMinLevel);
-				options.level=options.minLevel;
-				options.maxLevel=to!int(map.levl.multiMaxLevel);
-				options.souls=to!int(map.levl.multiSouls);
-			}
+			initMapSettings(options);
 			if(network){
 				import serialize_;
 				if(network.isHost){
