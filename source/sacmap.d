@@ -163,6 +163,7 @@ struct TerrainTileMeshInfo{
 	uint faceOffset=uint.max;
 	uint bottomVertexOffset=uint.max;
 	uint bottomFaceOffset=uint.max;
+	uint shadowFaceOffset=uint.max; // in SacMap.shadowMesh
 	ubyte numFaces=0;
 }
 struct MinimapTileMeshInfo{
@@ -707,6 +708,7 @@ final class SacMap(B){
 	}
 	Array!FallingLandChunkMesh fallingLandChunkMeshes;
 	B.TerrainMesh[] meshes;
+	B.TerrainMesh shadowMesh; // the whole terrain in one mesh for the shadow pass, see createShadowMesh
 	B.MinimapMesh[] minimapMeshes;
 	B.Texture[] textures;
 	B.Texture[] details;
@@ -901,6 +903,8 @@ final class SacMap(B){
 	void makeMeshes(bool enableMapBottom){
 		this.enableMapBottom=enableMapBottom;
 		meshes=createMeshes!B(baseEdges,heights,tiles,enableMapBottom,terrainTileMeshInfos,edgeWallSlots); // TODO: allow dynamic retexturing
+		if(shadowMesh) B.destroyTerrainMesh(shadowMesh);
+		shadowMesh=createShadowMesh!B(baseEdges,heights,terrainTileMeshInfos); // (after createMeshes: numFaces)
 		minimapMeshes=createMinimapMeshes!B(baseEdges,tiles,minimapTileMeshInfos);
 		renderedEdgeChangesHash=edgeChangesEmptyHash;
 		renderedEdgeChanges[]=0;
@@ -947,6 +951,10 @@ final class SacMap(B){
 			if(!info.numFaces) return;
 			collectedNumFaces=0;
 			getFaces(edges,j,i,CollectFaces());
+			if(shadowMesh){
+				setShadowMeshFaces(shadowMesh,m,j,i,info,collectedFaces[0..collectedNumFaces]);
+				B.updateTerrainMeshIndices(shadowMesh,info.shadowFaceOffset,shadowMesh.indices[info.shadowFaceOffset..info.shadowFaceOffset+info.numFaces]);
+			}
 			auto texture=tiles[j][i];
 			if(auto scarMesh=cellScarMesh(j,i)){ // the faces are in the mesh of the scarred cell
 				foreach(k;0..info.numFaces){
@@ -2175,6 +2183,58 @@ B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] til
 		B.finalizeTerrainMesh(mesh);
 	}
 	return meshes;
+}
+
+// The whole terrain in one mesh for the shadow pass, which needs neither the textures nor the scars: one draw call
+// instead of one per texture and scarred cell. The vertices of the height map (positions and the coordinates of the
+// terrain displacement, as in the other meshes) and the faces of each tile with faces, in as many slots as the other
+// meshes have for it (TerrainTileMeshInfo.numFaces, degenerate when it has fewer), patched with the other meshes when
+// edges change (SacMap.updateEdgeMeshes). The bottom and the edge walls are not included.
+B.TerrainMesh createShadowMesh(B)(bool[][] edges,float[][] heights,TerrainTileMeshInfo[] tileMeshInfos){
+	auto n=to!int(edges.length),m=to!int(edges[0].length);
+	uint numSlots=0;
+	foreach(ref info;tileMeshInfos){
+		if(!info.numFaces) continue;
+		info.shadowFaceOffset=numSlots;
+		numSlots+=info.numFaces;
+	}
+	auto mesh=B.makeTerrainMesh(n*m,numSlots);
+	foreach(j;0..n){
+		foreach(i;0..m){
+			auto vertex=j*m+i;
+			mesh.vertices[vertex]=getVertex(n,m,heights,j,i);
+			mesh.normals[vertex]=Vector3f(0,0,1);
+			mesh.coords[vertex]=Vector2f(i,j)/256.0f;
+			mesh.texcoords[vertex]=Vector2f(0,0);
+		}
+	}
+	uint[3][2] faces;
+	int numFaces=0;
+	struct CollectFaces{
+		void put(uint[3] face){
+			if(numFaces<faces.length) faces[numFaces++]=face;
+		}
+	}
+	foreach(j;0..n-1){
+		foreach(i;0..m-1){
+			auto info=tileMeshInfos[j*(m-1)+i];
+			if(!info.numFaces) continue;
+			numFaces=0;
+			getFaces(edges,j,i,CollectFaces());
+			setShadowMeshFaces(mesh,m,j,i,info,faces[0..numFaces]);
+		}
+	}
+	B.finalizeTerrainMesh(mesh);
+	return mesh;
+}
+// the faces of a tile in its slots of the shadow mesh (corners as in getFaces)
+void setShadowMeshFaces(M)(M mesh,int m,int j,int i,TerrainTileMeshInfo info,uint[3][] faces){
+	uint vertex(uint corner){ return (j+dj(corner))*m+(i+di(corner)); }
+	foreach(k;0..info.numFaces){
+		auto offset=info.shadowFaceOffset+k;
+		if(k<faces.length) mesh.indices[offset]=[vertex(faces[k][0]),vertex(faces[k][1]),vertex(faces[k][2])];
+		else mesh.indices[offset]=[0,0,0];
+	}
 }
 
 B.MinimapMesh[] createMinimapMeshes(B)(bool[][] edges, ubyte[][] tiles, ref MinimapTileMeshInfo[] tileMeshInfos){

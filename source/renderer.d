@@ -1345,7 +1345,11 @@ struct Renderer(B){
 		}else{
 			B.terrainShadowBackend.bind(null,rc);
 		}
-		foreach(i,mesh;map.meshes){
+		if(rc.shadowMode&&map.shadowMesh){ // (the whole terrain in one mesh; scars change only the texture)
+			map.shadowMesh.render(rc);
+			if(auto mesh=map.meshes[bottomIndex]) mesh.render(rc);
+			if(auto mesh=map.meshes[edgeIndex]) mesh.render(rc);
+		}else foreach(i,mesh;map.meshes){
 			if(!mesh) continue;
 			if(!rc.shadowMode){
 				B.terrainMaterialBackend.bindDiffuse(map.textures[i]);
@@ -1358,7 +1362,7 @@ struct Renderer(B){
 			}
 			mesh.render(rc);
 		}
-		foreach(slot;0..map.scarMeshes.length){ // scarred cells
+		if(!(rc.shadowMode&&map.shadowMesh)) foreach(slot;0..map.scarMeshes.length){ // scarred cells
 			auto mesh=map.scarMeshes[slot],texture=map.scarTextures[slot];
 			if(!mesh||!texture) continue;
 			if(!rc.shadowMode){
