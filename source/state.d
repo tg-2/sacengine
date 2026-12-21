@@ -10015,7 +10015,7 @@ int makeBuilding(B)(int side,char[4] tag,Vector3f position,int flags,ObjectState
 }
 
 bool canStun(B)(ref MovingObject!B object,ObjectState!B state,bool force=false){
-	if(object.isSacDoctor) return false;
+	if(object.isSacDoctor||object.isManahoar) return false;
 	if(!force&&object.creatureStats.effects.stunCooldown!=0) return false;
 	final switch(object.creatureState.mode) with(CreatureMode){
 		case idle,moving,spawning,takeoff,landing,meleeMoving,meleeAttacking,cower,casting,stationaryCasting,castingMoving,shooting,usingAbility,pulling: return true;
