@@ -2116,32 +2116,11 @@ final class Network(B){
 					return false;
 				}
 				assert(!!synchQueue);
-				if(controller) controller.updateCommittedTo(p.synchFrame);
-				if(!synchQueue.check(p.synchFrame,p.synchHash)&&(playing||p.synchFrame<synchQueue.end)){
-					sidechannelChatMessage(ChatMessageType.network,players[sender].settings.name,"desynchronized.",controller);
-					report!true(sender,"desynchronized at frame ",p.synchFrame);
-					if(p.synchFrame>=synchQueue.end){
-						stderr.writeln("tried to synch on non-committed frame (after ",synchQueue.end,") ",players.data.map!((ref p)=>p.committedFrame)," ",players.data.map!((ref p)=>p.status));
-						stderr.flush();
-					}else{
-						stderr.writeln("expected hash ",synchQueue.hashes[p.synchFrame%$],", got ",p.synchHash);
-						stderr.flush();
-					}
-					// (ignore `--no-stutter-on-desynch` for now as it is broken without compensation for race conditions on the command list)
-					/+if(!stutterOnDesynch&&players[sender].status==PlayerStatus.playing){
-						updateStatus(sender,PlayerStatus.playingBadSynch);
-						with(controller.state){
-							import serialize_;
-							committed.serialized((scope ubyte[] stateData){
-								commands.serialized((scope ubyte[] commandData){
-									sendState(sender,stateData,commandData,PlayerStatus.playing); // TODO: setting to playing is a bit dangerous
-								});
-							});
-						}
-						}else+/ if(kickOnDesynch||kickObserversOnDesynch&&!players[sender].allowedToControlState){
-						kickPlayer(sender,controller);
-					}else updateStatus(sender,PlayerStatus.desynched);
-				}//else confirmSynch(sender,p.synchFrame,p.synchHash);
+				if(synchQueue.end<=p.synchFrame&&p.synchFrame<=committedFrame){ // (the committed state of the host has not reached the frame yet)
+					addPendingSynch(sender,p.synchFrame,p.synchHash);
+					return true;
+				}
+				checkSynchHash(sender,p.synchFrame,p.synchHash,controller);
 				return true;
 			case PacketType.logDesynch:
 				if(!isHost){
@@ -3076,11 +3055,85 @@ final class Network(B){
 		assert(!!synchQueue);
 	}do{
 		synchQueue.capReferences(frame);
+		removePendingSynchs(frame+1); // (the host computes the later frames again: their hashes may be from before the reset)
 	}
 	void continueSynchAt(int frame)in{
 		assert(isHost);
 	}do{
 		synchQueue.continueAt(frame);
+		pendingSynchs.length=0;
+	}
+	// hashes that players sent for committed frames that the host has not simulated yet: they are checked once the host
+	// gets there on its own (see checkPendingSynchs), instead of simulating ahead when a hash arrives
+	static struct PendingSynch{
+		int player;
+		int frame;
+		uint hash;
+	}
+	Array!PendingSynch pendingSynchs;
+	enum pendingSynchLimit=SynchQueue.maxLength;
+	void addPendingSynch(int player,int frame,uint hash)in{
+		assert(isHost);
+	}do{
+		if(pendingSynchs.length>=pendingSynchLimit){ // (the oldest one is dropped)
+			foreach(i;1..pendingSynchs.length) pendingSynchs[i-1]=pendingSynchs[i];
+			pendingSynchs.length=pendingSynchs.length-1;
+		}
+		pendingSynchs~=PendingSynch(player,frame,hash);
+	}
+	void removePendingSynchs(int fromFrame){
+		size_t j=0;
+		foreach(i;0..pendingSynchs.length)
+			if(pendingSynchs[i].frame<fromFrame) pendingSynchs[j++]=pendingSynchs[i];
+		pendingSynchs.length=j;
+	}
+	void checkPendingSynchs(Controller!B controller)in{
+		assert(isHost&&!!controller);
+	}do{
+		if(!pendingSynchs.length||!synchQueue) return;
+		size_t j=0;
+		foreach(i;0..pendingSynchs.length){
+			auto pending=pendingSynchs[i];
+			if(pending.frame>=synchQueue.end){ // (not reached yet)
+				pendingSynchs[j++]=pending;
+				continue;
+			}
+			if(!checkDesynch||desynched) continue; // (as when the hash arrived)
+			if(pending.player>=players.length) continue;
+			auto status=players[pending.player].status;
+			if(!isConnectedStatus(status)||status==PlayerStatus.playingBadSynch) continue;
+			checkSynchHash(pending.player,pending.frame,pending.hash,controller);
+		}
+		pendingSynchs.length=j;
+	}
+	void checkSynchHash(int sender,int frame,uint hash,Controller!B controller)in{
+		assert(isHost&&!!synchQueue);
+	}do{
+		if(!synchQueue.check(frame,hash)&&(playing||frame<synchQueue.end)){
+			sidechannelChatMessage(ChatMessageType.network,players[sender].settings.name,"desynchronized.",controller);
+			report!true(sender,"desynchronized at frame ",frame);
+			if(frame>=synchQueue.end){
+				stderr.writeln("tried to synch on non-committed frame (after ",synchQueue.end,") ",players.data.map!((ref p)=>p.committedFrame)," ",players.data.map!((ref p)=>p.status));
+				stderr.flush();
+			}else{
+				stderr.writeln("expected hash ",synchQueue.hashes[frame%$],", got ",hash);
+				stderr.flush();
+			}
+			// (ignore `--no-stutter-on-desynch` for now as it is broken without compensation for race conditions on the command list)
+			/+if(!stutterOnDesynch&&players[sender].status==PlayerStatus.playing){
+				updateStatus(sender,PlayerStatus.playingBadSynch);
+				with(controller.state){
+					import serialize_;
+					committed.serialized((scope ubyte[] stateData){
+						commands.serialized((scope ubyte[] commandData){
+							sendState(sender,stateData,commandData,PlayerStatus.playing); // TODO: setting to playing is a bit dangerous
+						});
+					});
+				}
+				}else+/ if(kickOnDesynch||kickObserversOnDesynch&&!players[sender].allowedToControlState){
+				kickPlayer(sender,controller);
+			}else updateStatus(sender,PlayerStatus.desynched);
+		}//else confirmSynch(sender,frame,hash);
 	}
 	void checkSynch(int frame,uint hash)in{
 		assert(!isHost);

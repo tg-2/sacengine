@@ -293,7 +293,7 @@ final class Controller(B){
 		enforce(state.committedFrame==target,
 		        text(network.activePlayerIds," ",network.players.data.map!((ref p)=>p.committedFrame)," ",
 		             committedFrame," ",state.committedFrame));
-
+		if(network.isHost) network.checkPendingSynchs(this); // (hashes of the frames that were just committed)
 	}
 	void updateCommitted(int limit=-1)in{
 		assert(!!network);
