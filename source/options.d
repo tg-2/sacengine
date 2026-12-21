@@ -245,6 +245,7 @@ string optionName(string memberName){
 	auto m=memberName;
 	if(m.startsWith("_")) m=m["_".length..$];
 	if(m.startsWith("enable")) m=m["enable".length..$];
+	if(m=="SSAO") return "ssao"; // (--ssao)
 	//else if(m.startsWith("disable")) m=m["disable".length..$]; // TODO: flip setting
 	string r;
 	foreach(char c;m){
@@ -257,7 +258,12 @@ string optionName(string memberName){
 
 // settings that the Options screens change (saved to the settings file with --persist-settings)
 enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
-                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter"];
+                    "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter",
+                    // (Engine Options)
+                    "captureMouse","focusOnStart","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
+                    "enableHdr","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
+                    "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
+                    "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
@@ -265,6 +271,10 @@ string settingLine(string member)(ref const Options options){
 	import std.traits: Unqual;
 	auto value=__traits(getMember,options,member);
 	static if(is(Unqual!(typeof(value))==bool)) return (value?"--":"--no-")~optionName(member);
+	else static if(is(Unqual!(typeof(value))==FormFilterMode)){ // (as --form-filter= reads it)
+		static immutable string[] names=[FormFilterMode.sharpBilinear: "sharp",FormFilterMode.nearest: "nearest",FormFilterMode.linear: "linear"];
+		return text("--",optionName(member),"=",names[value]);
+	}
 	else return text("--",optionName(member),"=",value);
 }
 // the user settings that differ from those in previous
