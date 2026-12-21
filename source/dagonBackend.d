@@ -4584,6 +4584,7 @@ final class SacScene: Scene{
 		if(gammaFilter) gammaFilter.inputBuffer=null; // (the filter before it can change, e.g. antialiasing; it is set again when it renders)
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
+		frameprof.beginLogicFrame();
 		if(leaveGamePending){
 			leaveGamePending=false;
 			leaveGameNow();
@@ -4596,6 +4597,7 @@ final class SacScene: Scene{
 			if(options.debugHotkeys&&state&&controller&&!controller.network&&options.playbackFilename=="") stateTestControl();
 		}
 		control(dt);
+		frameprof.markLogic("control");
 		if(!captured) cameraControl(dt);
 		updateLoadingScreen();
 		updateLogicCallbacks();
@@ -4604,7 +4606,9 @@ final class SacScene: Scene{
 			if(controller&&controller.hasStarted){
 				controller.updateMenuPause(gameMenuPauses());
 				updateSpeechHistory(dt);
-				controller.run();
+				frameprof.markLogic("misc");
+				controller.run(); // (the simulation steps and the network)
+				frameprof.markLogic("run");
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
 						if(audio){
@@ -4679,6 +4683,7 @@ final class SacScene: Scene{
 				}+/
 			}//else state.step();
 			// state.commit();
+			frameprof.markLogic("themes");
 			auto dtSeconds=cast(float)(dt.total!"hnsecs"*1e-7);
 			info.triggerCinematicsAmount=advanceTriggerCinematics(info.triggerCinematicsAmount,state.current.trig.cinematics,dtSeconds);
 			if(!updateTriggerCamera()){
@@ -4697,17 +4702,22 @@ final class SacScene: Scene{
 			import animations;
 			// if(sac.numFrames(cast(AnimationState)0)) sac.setFrame(cast(AnimationState)0,cast(size_t)(frame%sac.numFrames(cast(AnimationState)0))); // TODO: fix
 		}
+		frameprof.markLogic("camera");
 		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
 		if(audio&&mapShown()){
 			audio.setGamePaused(controller&&controller.gamePaused); // (the sounds of the game pause with the game state)
 			audio.update(dt,fpview.viewMatrix,state.current,renderSide);
 		}
 		else if(audio&&(state||lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
+		frameprof.markLogic("audio");
 		updateCursor(dt);
 		updateTextCursor(dt);
 		updateTriggerProjection();
+		frameprof.markLogic("cursor");
 		foreach(mod;activeMods) mod.update(this,dt);
+		frameprof.markLogic("mods");
 		super.onUpdate(dt);
+		frameprof.markLogic("scene");
 	}
 	bool mouseTargetValid(Target target){
 		if(mouse.status!=MouseStatus.icon||mouse.dragging) return true;
@@ -4750,7 +4760,9 @@ final class SacScene: Scene{
 		if(mouse.onSpellbook) return renderer.spellbookTarget;
 		if(mouse.onSelectionRoster) return renderer.selectionRosterTarget;
 		if(mouse.onMinimap) return renderer.minimapTarget;
-		auto information=gbuffer.getInformation();
+		frameprof.markLogic("cursor");
+		auto information=gbuffer.getInformation(); // (waits for the GPU to have read the pixel in the last frame)
+		frameprof.markLogic("pixelRead");
 		if(!state) return Target.init;
 		auto cur=state.current;
 		if(information.x==1){
