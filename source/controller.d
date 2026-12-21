@@ -282,7 +282,11 @@ final class Controller(B){
 		if(target<=state.committedFrame) return;
 		state.simulateCommittedTo!((){
 			if(recording) recording.stepCommitted(state.committed);
-			if(network.isHost) network.addSynch(state.committedFrame,state.committed.hash);
+			if(network.isHost){
+				frameprof.markLogic("commit");
+				network.addSynch(state.committedFrame,state.committed.hash);
+				frameprof.markLogic("synch");
+			}
 			network.tryCommit(currentFrame);
 			return false;
 		})(target);
@@ -520,7 +524,11 @@ final class Controller(B){
 		//playAudio=state.firstUpdatedFrame<=state.currentFrame;
 		playAudio=false;
 		scope(exit) playAudio=oldPlayAudio;
-		if(updateNetwork()||state.applyCommands!(()=>updateNetwork())){
+		bool waiting=updateNetwork();
+		frameprof.markLogic("network");
+		if(!waiting) waiting=state.applyCommands!(()=>updateNetwork()); // (resimulates states made outdated by late commands)
+		frameprof.markLogic("lateCommands");
+		if(waiting){
 			if(!waitingOnNetwork){
 				pause();
 				waitingOnNetwork=true;
@@ -547,14 +555,17 @@ final class Controller(B){
 		}
 		if(playback) showPlaybackChatMessages();
 		frameprof.reportCatchUp(state.currentFrame,numSteps,fpSw.peek);
+		frameprof.markLogic("steps"); // (in a network game each step also copies the whole state, see StateHistory.stepAt)
 		if(network){
 			playAudio=false;
 			updateCommitted(1+2*numSteps);
+			frameprof.markLogic("commit");
 			updateNetworkGameState();
 			if(!network.isHost&&lastCheckSynch<state.committedFrame){
 				network.checkSynch(state.committed.frame,state.committed.hash);
 				lastCheckSynch=state.committedFrame;
 			}
+			frameprof.markLogic("synch");
 		}
 		return false;
 	}

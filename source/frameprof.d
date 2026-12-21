@@ -117,6 +117,40 @@ void markRender(string phase){
 	renderPhaseTimes[idx]+=d;
 }
 
+// logic phases of a rendered frame (DagonScene.onUpdate), as the render phases; Controller.run: network (messages),
+// lateCommands (states recomputed after late commands), steps (the simulation steps), commit (committed frames),
+// synch (the state hashes for the desynch check)
+private int numLogicPhases;
+private string[maxRenderPhases] logicPhaseNames;
+private Duration[maxRenderPhases] logicPhaseTimes;
+private StopWatch logicSw;
+private Duration logicLastMark;
+
+void beginLogicFrame(){
+	if(!enabled) return;
+	numLogicPhases=0;
+	logicPhaseTimes[]=Duration.zero;
+	logicSw.reset();
+	logicSw.start();
+	logicLastMark=Duration.zero;
+}
+
+// the time since the last mark goes to phase
+void markLogic(string phase){
+	if(!enabled) return;
+	auto now=logicSw.peek();
+	auto d=now-logicLastMark;
+	logicLastMark=now;
+	int idx=-1;
+	foreach(i;0..numLogicPhases) if(logicPhaseNames[i]==phase){ idx=i; break; }
+	if(idx<0){
+		if(numLogicPhases>=maxRenderPhases) return;
+		idx=numLogicPhases++;
+		logicPhaseNames[idx]=phase;
+	}
+	logicPhaseTimes[idx]+=d;
+}
+
 void beginBotSlot(){
 	if(!enabled) return;
 	botSlotSw.reset();
@@ -273,6 +307,15 @@ void reportRenderedFrame(Duration frameTime,Duration logicTime){
 	if(!enabled) return;
 	if(frameTime.total!"hnsecs"<frameThreshold&&logicTime.total!"hnsecs"<frameThreshold) return;
 	stderr.writef!"slow frame: %.1fms total, %.1fms logic+sim"(ms(frameTime),ms(logicTime));
+	if(numLogicPhases){
+		int[maxRenderPhases] logicOrder;
+		foreach(i;0..numLogicPhases) logicOrder[i]=i;
+		sort!((a,b)=>logicPhaseTimes[a]>logicPhaseTimes[b])(logicOrder[0..numLogicPhases]);
+		stderr.writef!" [logic:";
+		foreach(i;logicOrder[0..numLogicPhases])
+			stderr.writef!" %s=%.1f"(logicPhaseNames[i],ms(logicPhaseTimes[i]));
+		stderr.writef!" ]";
+	}
 	if(numRenderPhases){
 		int[maxRenderPhases] renderOrder;
 		foreach(i;0..numRenderPhases) renderOrder[i]=i;
