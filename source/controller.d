@@ -116,6 +116,9 @@ final class Controller(B){
 		timer.start();
 	}
 
+	// the game state is paused on purpose (game menu, paused network game), not only waiting for other players
+	@property bool gamePaused(){ return menuPaused||network&&network.paused; }
+
 	// the game menu pauses games with a single active (state-controlling) player: without a network the timer stops, in a network game
 	// the host pauses all players (observers too) at the same frame, as when a player has dropped
 	// TODO: pause when the single active player is not the host

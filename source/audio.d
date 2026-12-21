@@ -33,8 +33,9 @@ bool loadAudio(string deviceName=null){ // (deviceName: OpenAL output device, nu
 		listenerPosition=Vector3f(0.0f,0.0f,0.0f);
 		listenerVelocity=Vector3f(0.0f,0.0f,0.0f);
 		listenerOrientation=Quaternionf.identity();
-		//alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
-		alDistanceModel(AL_LINEAR_DISTANCE_CLAMPED);
+		// as the original (Sound.dll over Miles, DirectSound3D provider): full volume up to the minimum distance, then
+		// minimum distance/distance, no further attenuation beyond the maximum distance (see Source.setDistances)
+		alDistanceModel(AL_INVERSE_DISTANCE_CLAMPED);
 		version(SacEngineMPG123){
 			DerelictMPG123.load();
 			mpg123_init();
@@ -106,6 +107,8 @@ private{
 	}
 }
 
+enum minSoundDistance=20.0f, maxSoundDistance=200.0f; // (multiplied by the distance scale of the sample)
+
 struct Buffer{
 	ALuint id=-1;
 	void release(){ if(device&&alIsBuffer(id)){ alDeleteBuffers(1,&id); id=-1; } } // TODO: do this better?
@@ -116,15 +119,17 @@ Buffer makeBuffer(Samp samp){
 	if(!device) return buffer;
 	enforce(samp.header.channels==1||samp.header.channels==2);
 	auto format=samp.header.channels==1?AL_FORMAT_MONO16:AL_FORMAT_STEREO16;
+	alGetError(); // (clears an earlier error)
 	alGenBuffers(1,&buffer.id);
-	alGetError();
-	if(alGetError()==AL_NO_ERROR)
-		alBufferData(buffer.id,format,samp.data.ptr,cast(int)samp.data.length,samp.header.sampleRate);
+	if(alGetError()!=AL_NO_ERROR) return Buffer.init;
+	alBufferData(buffer.id,format,samp.data.ptr,cast(int)samp.data.length,samp.header.sampleRate);
+	if(alGetError()!=AL_NO_ERROR) buffer.release();
 	return buffer;
 }
 
 struct Source{
 	ALuint id=-1;
+	@property bool valid()const{ return id!=0&&id!=ALuint.max; } // (makeSource failed, e.g. no free sources, or released)
 	@property ALenum state(){
 		ALenum result;
 		alGetSourcei(id,AL_SOURCE_STATE,&result);
@@ -137,6 +142,13 @@ struct Source{
 	@property void position(Vector3f pos){ alSourcefv(id,AL_POSITION,pos.arrayof.ptr); }
 	@property void velocity(Vector3f vel){ alSourcefv(id,AL_VELOCITY,vel.arrayof.ptr); }
 	@property void looping(bool lp){ alSourcei(id,AL_LOOPING,lp?AL_TRUE:AL_FALSE); }
+	// distances of a 3D sound as in the original (Sound.dll 0x120042b0, 0x12002bd0): minimum 20·scale, maximum 200·scale,
+	// scale from the SAMP header (SampHeader.distanceScale)
+	void setDistances(float scale){
+		alSourcef(id,AL_REFERENCE_DISTANCE,minSoundDistance*scale);
+		alSourcef(id,AL_MAX_DISTANCE,maxSoundDistance*scale);
+		alSourcef(id,AL_ROLLOFF_FACTOR,1.0f);
+	}
 	@property Buffer buffer(){ ALint bid; alGetSourcei(id,AL_BUFFER,&bid); return Buffer(bid); }
 	@property void buffer(Buffer buffer){ alSourcei(id,AL_BUFFER,buffer.id); }
 	void play(){ alSourcePlay(id); }
@@ -148,18 +160,15 @@ struct Source{
 Source makeSource(){
 	Source source;
 	if(!device) return source;
+	alGetError(); // (clears an earlier error)
 	alGenSources(1,&source.id);
-	alGetError();
-	if(alGetError()==AL_NO_ERROR){
-		source.pitch=1.0f;
-		source.gain=1.0f;
-		source.position=Vector3f(0.0f,0.0f,0.0f);
-		source.velocity=Vector3f(0.0f,0.0f,0.0f);
-		source.looping=false;
-		alSourcef(source.id,AL_REFERENCE_DISTANCE,1.0f);
-		alSourcef(source.id,AL_MAX_DISTANCE,200.0f);
-		alSourcef(source.id,AL_ROLLOFF_FACTOR,1.0f);
-	}
+	if(alGetError()!=AL_NO_ERROR) return Source.init;
+	source.pitch=1.0f;
+	source.gain=1.0f;
+	source.position=Vector3f(0.0f,0.0f,0.0f);
+	source.velocity=Vector3f(0.0f,0.0f,0.0f);
+	source.looping=false;
+	source.setDistances(1.0f);
 	return source;
 }
 

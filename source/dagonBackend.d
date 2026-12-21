@@ -4698,7 +4698,10 @@ final class SacScene: Scene{
 			// if(sac.numFrames(cast(AnimationState)0)) sac.setFrame(cast(AnimationState)0,cast(size_t)(frame%sac.numFrames(cast(AnimationState)0))); // TODO: fix
 		}
 		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
-		if(audio&&mapShown()) audio.update(dt,fpview.viewMatrix,state.current,renderSide);
+		if(audio&&mapShown()){
+			audio.setGamePaused(controller&&controller.gamePaused); // (the sounds of the game pause with the game state)
+			audio.update(dt,fpview.viewMatrix,state.current,renderSide);
+		}
 		else if(audio&&(state||lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
 		updateCursor(dt);
 		updateTextCursor(dt);
@@ -5895,7 +5898,7 @@ static:
 	}
 	void playSound(int side,char[4] sound,float gain=1.0f){
 		if(!audio||side!=-1&&side!=scene.renderSide) return;
-		audio.playSound(sound,gain);
+		audio.playSound(sound,gain,true);
 	}
 	void playSpellbookSound(int side,SpellbookSoundFlags flags,char[4] sound,float gain=1.0f){
 		if(!audio||side!=-1&&side!=scene.renderSide) return;
@@ -5904,7 +5907,7 @@ static:
 			case SpellType.spell: if(flags&SpellbookSoundFlags.spellTab) break; return;
 			case SpellType.structure: if(flags&SpellbookSoundFlags.structureTab) break; return;
 		}
-		audio.playSound(sound,gain);
+		audio.playSound(sound,gain,true);
 	}
 	void playSoundAt(char[4] sound,Vector3f position,float gain=1.0f){
 		if(!audio) return;

@@ -113,7 +113,7 @@ ubyte[] parseWAV(ubyte[] data){
 struct SampHeader{
 	ubyte[4] unknown0;
 	ubyte[4] unknown1;
-	ubyte[4] unknown2;
+	float distanceScale=1.0f; // 3D distances: minimum 20·distanceScale, maximum 200·distanceScale (Sound.dll 0x120042b0)
 	uint size;
 	ushort audioFormat=1;
 	ushort channels=1;
