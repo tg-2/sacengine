@@ -984,6 +984,7 @@ struct PeasantAI{
 	int friendlyTargetId=0;
 	int mode=2;
 	int updateTimer=0;
+	int soundTimer=0; // frames until the next peasant voice may play (original: brain +0x14, see peasantVoice)
 	float alarm=0.0f;
 	mixin Assign;
 }
@@ -9225,8 +9226,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 					}
 				}
 			}
-			if(object.id&&object.frame==0&&!state.uniform(5)) // TODO: figure out the original rule for this
-				playSoundTypeAt(sacObject,object.id,SoundType.idleTalk,state);
+			// idleTalk only exists in peasant SSETs; the peasant AI plays it (peasantVoice)
 			break;
 		case CreatureMode.moving:
 			final switch(object.creatureState.movement) with(CreatureMovement){
@@ -9398,8 +9398,8 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 		case CreatureMode.cower:
 			object.frame=0;
 			object.animationState=sacObject.hasAnimationState(AnimationState.cower)?AnimationState.cower:AnimationState.idle1;
+			// the cower sound is played by the peasant AI (peasantVoice)
 			if(!state.uniform(5)){ // TODO: figure out the original rule for this
-				playSoundTypeAt(sacObject,object.id,SoundType.cower,state);
 				object.animationState=sacObject.hasAnimationState(AnimationState.talkCower)?AnimationState.talkCower:AnimationState.idle1;
 			}
 			break;
@@ -15907,6 +15907,71 @@ void absorbHerdGrudges(B)(ref MovingObject!B object,ObjectState!B state){
 	state.proximity.centers.eachInRange!absorb(state.proximity.version_,object.position,range,&object,state);
 }
 
+// original: peasant brain sound counter 0x454060, one per peasant for idleTalk, cower and run:
+//   if(timer-- > 0) return; voice(type); timer = 120 + rand()*spread/32767;
+// it only counts down on brain turns that reach a voice. a creature gets a brain turn at most every
+// 17 ticks (AI queue 0x473130, +0x364 reset to 16), so here the counter is in frames, times 17.
+enum peasantTurnFrames=17;
+void peasantVoice(B)(ref MovingObject!B object,SoundType soundType,int spread,ObjectState!B state){
+	auto peasant=&object.creatureAI.peasant;
+	if(0<peasant.soundTimer){
+		--peasant.soundTimer;
+		return;
+	}
+	playSoundTypeAt(object.sacObject,object.id,soundType,state);
+	peasant.soundTimer=peasantTurnFrames*(120+state.uniform(spread+1));
+}
+
+struct PeasantHerd{
+	Vector3f sum;
+	int count=1;
+}
+
+// original: peasant brain mode 2 (0x4540d0): the average position of the peasant and of the same-side,
+// same-kind non-wizard creatures within 40 (same filter as absorbHerdGrudges)
+PeasantHerd peasantHerd(B)(ref MovingObject!B object,ObjectState!B state){
+	enum range=40.0f;
+	static void consider(ref CenterProximityEntry entry,MovingObject!B* object,ObjectState!B state,PeasantHerd* herd){
+		if(entry.isStatic||entry.id==object.id||entry.side!=object.side) return;
+		state.movingObjectById!((ref member,object,herd){
+			if(member.isWizard||!member.isAlive) return;
+			if(member.sacObject.manaCost!=object.sacObject.manaCost) return;
+			if(!((member.position-object.position).lengthsqr<=range^^2)) return;
+			herd.sum+=member.position;
+			++herd.count;
+		},(){})(entry.id,object,herd);
+	}
+	auto herd=PeasantHerd(object.position);
+	state.proximity.centers.eachInRange!consider(state.proximity.version_,object.position,2.0f*range,&object,state,&herd);
+	return herd;
+}
+
+// original: peasant brain mode 2 (0x4540d0), not alarmed and no friendly wizard nearby: the peasants
+// of a kind gather and chat. more than 10 from the average of the herd: move there; otherwise, with
+// at least one other peasant in the herd, idle talk (the original plays cower instead if the alarm
+// flag is set, but mode 2 implies a clear alarm flag here)
+bool updatePeasantVillageLife(B)(ref MovingObject!B object,bool hadOrder,CommandType previousCommand,Vector3f previousTargetPosition,ObjectState!B state){
+	auto peasant=&object.creatureAI.peasant;
+	object.absorbHerdGrudges(state);
+	if(object.creatureState.mode==CreatureMode.cower) object.startIdling(state);
+	auto herd=object.peasantHerd(state);
+	auto center=herd.sum/cast(float)herd.count;
+	center.z=state.getHeight(center);
+	if((object.position-center).lengthsqr>10.0f^^2){
+		if(previousCommand!=CommandType.move||previousTargetPosition!=center)
+			object.creatureAI.blockedDestination=Vector3f.init;
+		peasant.autonomousOrder=Order(CommandType.move,OrderTarget(TargetType.terrain,0,center));
+		object.moveTo(center,float.init,state);
+		return true;
+	}
+	if(hadOrder){
+		object.creatureAI.blockedDestination=Vector3f.init;
+		object.stop(state);
+	}
+	if(1<herd.count) object.peasantVoice(SoundType.idleTalk,660,state);
+	return true;
+}
+
 bool isFriendly(B)(ref MovingObject!B receiver,ref MovingObject!B argument,ObjectState!B state){
 	if(receiver.side!=argument.side&&
 	   state.getStance(receiver.side,argument.side)!=Stance.ally&&
@@ -16025,6 +16090,13 @@ void updatePeasant(B)(ref MovingObject!B object,ObjectState!B state){
 		}
 		peasant.friendlyTargetId=0;
 	}
+	if(peasant.alarm<0.2f){
+		// original 0x4543c0 also requires the terrain byte +0x5c4 to be below 9, gives mode 1 without a
+		// target for flags 0x100000/0x40, and mode 3 (do nothing) for a scripted order. scripted orders
+		// are handled in updatePeasantBehavior.
+		peasant.mode=2;
+		return;
+	}
 	peasant.mode=0;
 }
 
@@ -16047,11 +16119,13 @@ bool updatePeasantBehavior(B)(ref MovingObject!B object,ObjectState!B state){
 						object.creatureAI.blockedDestination=Vector3f.init;
 					peasant.autonomousOrder=Order(CommandType.move,OrderTarget(TargetType.terrain,0,destination));
 					object.moveTo(destination,float.init,state);
+					object.peasantVoice(SoundType.run,240,state); // original: 0x454396
 					return true;
 				}
 			}else{
 				if(hadOrder) object.creatureAI.blockedDestination=Vector3f.init;
 				if(object.creatureState.mode!=CreatureMode.cower) object.startCowering(state);
+				object.peasantVoice(SoundType.cower,300,state); // original: 0x454305
 				return true;
 			}
 		}
@@ -16059,6 +16133,7 @@ bool updatePeasantBehavior(B)(ref MovingObject!B object,ObjectState!B state){
 		if(object.creatureState.mode==CreatureMode.cower) object.startIdling(state);
 		return false;
 	}
+	if(peasant.mode==2&&!state.trig.cinematics) return object.updatePeasantVillageLife(hadOrder,previousCommand,previousTargetPosition,state);
 	auto targetId=peasant.friendlyTargetId;
 	if(peasant.mode!=1||targetId==0){
 		if(hadOrder){
@@ -16316,15 +16391,14 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 					if(!state.isValidTarget(object.creatureAI.targetId,TargetType.creature)) object.creatureAI.targetId=0;
 					if(auto enemy=object.creatureAI.targetId){
 						auto enemyPosition=state.movingObjectReadById!((ref objects,i)=>objects.positions[i],function Vector3f(){ assert(0); })(enemy);
-						// TODO: figure out the original rule for this
-						if(object.creatureState.mode==CreatureMode.idle&&object.creatureState.timer>=updateFPS
-						   &&!object.creatureStats.effects.immobilized
-						   &&!object.creatureStats.effects.fixed)
-							playSoundTypeAt(object.sacObject,object.id,SoundType.run,state);
+						if(object.creatureAI.behaviorFlags&(1<<21)) object.peasantVoice(SoundType.run,240,state);
 						object.moveTowards(object.position-(enemyPosition-object.position),0.0f,state);
 					}else object.stop(state);
-				}else if(object.creatureState.mode!=CreatureMode.cower)
-					object.startCowering(state);
+				}else{
+					if(object.creatureState.mode!=CreatureMode.cower)
+						object.startCowering(state);
+					if(object.creatureAI.behaviorFlags&(1<<21)) object.peasantVoice(SoundType.cower,300,state);
+				}
 			}else if(object.isAggressive(state)){
 				if(!object.patrol(state)){
 					object.stopMovement(state);
