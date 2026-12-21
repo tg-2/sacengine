@@ -28741,7 +28741,7 @@ void oilExplosion(B)(ref OilProjectile!B oilProjectile,ObjectState!B state){
 	with(oilProjectile){
 		static bool callback(int target,int attacker,int attackerSide,SacSpell!B ability,ObjectState!B state){
 			auto canOil=state.movingObjectById!((ref obj){
-				auto ok=!obj.creatureStats.effects.oiled&&obj.creatureState.mode.canBeOiled;
+				auto ok=!obj.creatureStats.effects.oiled&&obj.creatureState.mode.canBeOiled&&(state.blindOnShield||!obj.isShielded);
 				if(ok) obj.creatureStats.effects.oiled=true;
 				return ok;
 			},()=>false)(target);
@@ -32803,6 +32803,7 @@ final class ObjectState(B){ // (update logic)
 		bool fasterStandupTimes=true;
 		bool fasterCastingTimes=true;
 		bool alwaysOnMinimap=false;
+		bool blindOnShield=true;
 		bool terrainScars=true;
 	}
 	Settings settings;
@@ -32826,6 +32827,7 @@ final class ObjectState(B){ // (update logic)
 	@property bool greenAllySouls(){ return settings.greenAllySouls; }
 	@property bool fasterStandupTimes(){ return settings.fasterStandupTimes; }
 	@property bool fasterCastingTimes(){ return settings.fasterCastingTimes; }
+	@property bool blindOnShield(){ return settings.blindOnShield; }
 	@property bool alwaysOnMinimap(){ return settings.alwaysOnMinimap; }
 	void disableFogOfWar(){ settings.fogOfWar=false; }
 	void enableFogOfWar3d(){ settings.fogOfWar3d=true; }
@@ -32846,6 +32848,7 @@ final class ObjectState(B){ // (update logic)
 	void enableGreenAllySouls(){ settings.greenAllySouls=true; }
 	void disableFasterStandupTimes(){ settings.fasterStandupTimes=false; }
 	void disableFasterCastingTimes(){ settings.fasterCastingTimes=false; }
+	void disableBlindOnShield(){ settings.blindOnShield=false; }
 	void disableTerrainScars(){ settings.terrainScars=false; }
 	void enableAlwaysOnMinimap(){ settings.alwaysOnMinimap=true; }
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B)){
@@ -35077,6 +35080,7 @@ struct GameInit(B){
 	bool fasterStandupTimes=true;
 	bool fasterCastingTimes=true;
 	bool alwaysOnMinimap=false;
+	bool blindOnShield=true;
 	bool terrainScars=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
@@ -35160,6 +35164,7 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	if(gameInit.greenAllySouls) state.enableGreenAllySouls();
 	if(!gameInit.fasterStandupTimes) state.disableFasterStandupTimes();
 	if(!gameInit.fasterCastingTimes) state.disableFasterCastingTimes();
+	if(!gameInit.blindOnShield) state.disableBlindOnShield();
 	if(!gameInit.terrainScars) state.disableTerrainScars();
 	if(gameInit.aiSides){
 		foreach(i,ref side;state.sides)

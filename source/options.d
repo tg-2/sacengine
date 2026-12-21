@@ -149,6 +149,7 @@ struct Options{
 	bool greenAllySouls=false;
 	bool fasterStandupTimes=true;
 	bool fasterCastingTimes=true;
+	bool blindOnShield=true; // Oil blinds shielded creatures (--no-blind-on-shield: it does not; host setting)
 	bool terrainScars=true; // scars on the terrain in the game state (--no-terrain-scars disables them for everyone)
 	int maxScarTextures=256; // number of scarred terrain cells shown (client option; original: 'mscr', 32 to 256, default 256)
 	bool alwaysOnMinimap=false;
