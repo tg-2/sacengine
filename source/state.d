@@ -1316,6 +1316,11 @@ bool canSelect(B)(int side,int id,ObjectState!B state){
 bool canOrder(B)(ref MovingObject!B obj,int side,ObjectState!B state){
 	return (side==-1||obj.side==side&&!obj.isSacDoctor)&&!obj.creatureState.mode.among(CreatureMode.dead,CreatureMode.dissolving);
 }
+// An oiled creature is blind: no sight, no AI, no orders. With --no-blind-on-shield, shielded creatures are not blinded (they stay oiled).
+bool isBlindedByOil(B)(ref MovingObject!B obj,ObjectState!B state){
+	return obj.creatureStats.effects.oiled&&(state.blindOnShield||!obj.isShielded);
+}
+
 bool isBlindlyRaging(B)(ref MovingObject!B obj,ObjectState!B state){
 	if(obj.creatureStats.effects.numBlindRages==0) return false;
 	if(obj.isManahoar||obj.isSacDoctor) return false;
@@ -16850,7 +16855,7 @@ void updateFollow(B)(ref MovingObject!B object,ObjectState!B state){
 
 void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 	if(!requiresAI(object.creatureState.mode)) return;
-	if(object.creatureStats.effects.oiled) return;
+	if(object.isBlindedByOil(state)) return;
 	if(!object.creatureAI.isOnAIQueue) object.creatureAI.isOnAIQueue=state.pushToAIQueue(object.side,object.id);
 	if(state.frontOfAIQueue(object.side,object.id))
 	{
@@ -19225,7 +19230,7 @@ StatTargets targetStats(B)(ref MovingObject!B object,ObjectState!B state){
 				r.jumpDown[res]=r.jumpUp[res]=true;
 			}
 		}
-		if(effects.oilStatus==OilStatus.oiled) r.values[S.sightRange]=0.0f; // ViscousOilAffectNTT 0x413210: target stat 16 = 0
+		if(effects.oilStatus==OilStatus.oiled&&object.isBlindedByOil(state)) r.values[S.sightRange]=0.0f; // ViscousOilAffectNTT 0x413210: target stat 16 = 0
 		if(object.isWizard&&object.isGhost) r.values[S.runningSpeed]*=2.0f; // wizard vfunc +0xb0 (0x482030) in FSM states with 0x40000
 		if(object.creatureState.mode==CreatureMode.playingDead){ // PlayDeadStart 0x41a8b0: current and target regeneration +1500 HP/min
 			r.values[S.regeneration]+=1500.0f/60.0f;
@@ -29925,7 +29930,7 @@ void igniteOil(B)(ref Oil!B oil,ObjectState!B state){
 bool updateOil(B)(ref Oil!B oil,ObjectState!B state){
 	with(oil){
 		auto status=++frame<=updateFPS*ability.duration?state.movingObjectById!((ref obj,state){
-			if(!obj.isWizard) obj.clearOrderQueue(state);
+			if(!obj.isWizard&&obj.isBlindedByOil(state)) obj.clearOrderQueue(state);
 			return obj.creatureState.mode.canBeOiled?obj.creatureStats.effects.oilStatus:OilStatus.none;
 		},()=>OilStatus.none)(creature,state):OilStatus.none;
 		if(status==OilStatus.ignited){
@@ -34118,6 +34123,7 @@ final class ObjectState(B){ // (update logic)
 		bool fasterStandupTimes=true;
 		bool fasterCastingTimes=true;
 		bool alwaysOnMinimap=false;
+		bool blindOnShield=true;
 		bool terrainScars=true;
 	}
 	Settings settings;
@@ -34142,6 +34148,7 @@ final class ObjectState(B){ // (update logic)
 	@property bool greenAllySouls(){ return settings.greenAllySouls; }
 	@property bool fasterStandupTimes(){ return settings.fasterStandupTimes; }
 	@property bool fasterCastingTimes(){ return settings.fasterCastingTimes; }
+	@property bool blindOnShield(){ return settings.blindOnShield; }
 	@property bool alwaysOnMinimap(){ return settings.alwaysOnMinimap; }
 	void disableFogOfWar(){ settings.fogOfWar=false; }
 	void enableFogOfWar3d(){ settings.fogOfWar3d=true; }
@@ -34162,6 +34169,7 @@ final class ObjectState(B){ // (update logic)
 	void enableGreenAllySouls(){ settings.greenAllySouls=true; }
 	void disableFasterStandupTimes(){ settings.fasterStandupTimes=false; }
 	void disableFasterCastingTimes(){ settings.fasterCastingTimes=false; }
+	void disableBlindOnShield(){ settings.blindOnShield=false; }
 	void disableTerrainScars(){ settings.terrainScars=false; }
 	void enableAlwaysOnMinimap(){ settings.alwaysOnMinimap=true; }
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B)){
@@ -36631,6 +36639,7 @@ struct GameInit(B){
 	bool fasterStandupTimes=true;
 	bool fasterCastingTimes=true;
 	bool alwaysOnMinimap=false;
+	bool blindOnShield=true;
 	bool terrainScars=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
@@ -36733,6 +36742,7 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	if(gameInit.greenAllySouls) state.enableGreenAllySouls();
 	if(!gameInit.fasterStandupTimes) state.disableFasterStandupTimes();
 	if(!gameInit.fasterCastingTimes) state.disableFasterCastingTimes();
+	if(!gameInit.blindOnShield) state.disableBlindOnShield();
 	if(!gameInit.terrainScars) state.disableTerrainScars();
 	if(gameInit.aiSides){
 		foreach(i,ref side;state.sides)
