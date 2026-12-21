@@ -2565,7 +2565,7 @@ final class SacScene: Scene{
 		if(deviceChanged) reopenAudioDevice(null);
 		if(options.persistSettings){
 			try{
-				removeSettings(options.settingsFile,userSettingKeys());
+				resetUserSettings(options);
 				copyUserSettings(savedOptions,defaults);
 			}catch(Exception e){
 				import std.stdio: stderr;
