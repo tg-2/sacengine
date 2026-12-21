@@ -28584,7 +28584,9 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 				auto thread=tobj.center-((*obj).center+0.5f*forwardDir);
 				auto threadDir=thread.normalized;
 				auto velocity=-pullSpeed*threadDir;
-				if(numPulls>=1 && boxPointDistance(tobj.hitbox,(*obj).center)<minThreadLength && (pullFrames<=0||thread.z>=-0.5f*minThreadLength))
+				// original: CagePullRun checks the distance (< 5 between positions) only while waiting for the next trigger,
+				// which includes the time between arrival and the first pull. The sacengine distance test is kept.
+				if(boxPointDistance(tobj.hitbox,(*obj).center)<minThreadLength && (pullFrames<=0||thread.z>=-0.5f*minThreadLength))
 					return false;
 				if(tobj.creatureState.movement==CreatureMovement.tumbling){
 					auto dist=thread.length;
@@ -28654,12 +28656,16 @@ bool updateCagePull(B)(ref CagePull!B cagePull,ObjectState!B state){ return upda
 
 enum stickyBombSize=0.25f;
 static immutable Vector3f[2] stickyBombHitbox=[-0.5f*stickyBombSize*Vector3f(1.0f,1.0f,1.0f),0.5f*stickyBombSize*Vector3f(1.0f,1.0f,1.0f)];
-int stickyBombCollisionTarget(B)(Vector3f position,int side,ObjectState!B state){
-	static bool filter(ProximityEntry entry,ObjectState!B state,int side){
-		return entry.isProjectileObstacle&&state.isValidTarget(entry.id,TargetType.building)&&state.staticObjectById!((ref obj,side)=>obj.side(state)!=side,()=>false)(entry.id,side)||
-			state.isValidTarget(entry.id,TargetType.creature)&&state.movingObjectById!((ref obj,side)=>obj.side!=side&&obj.creatureState.mode.canBeStickyBombed,()=>false)(entry.id,side);
+int stickyBombCollisionTarget(B)(Vector3f position,int creature,int side,ObjectState!B state){
+	static bool filter(ProximityEntry entry,ObjectState!B state,int creature){
+		// original: IcarusRun sets the collision mask to 0x114015 at launch (0x412b20), overwriting the "skip own side" bit
+		// (0x20000) that friendly-fire handling sets on spell objects (0x474fb0). So bombs stick to creatures and wizards of
+		// any side, but skip their owner (bit 0x10000). Any building makes them vanish.
+		if(entry.id==creature) return false;
+		return entry.isProjectileObstacle&&state.isValidTarget(entry.id,TargetType.building)||
+			state.isValidTarget(entry.id,TargetType.creature)&&state.movingObjectById!((ref obj)=>obj.creatureState.mode.canBeStickyBombed,()=>false)(entry.id);
 	}
-	return collisionTarget!(stickyBombHitbox,filter)(side,position,state,side);
+	return collisionTarget!(stickyBombHitbox,filter)(side,position,state,creature);
 }
 bool updateStickyBomb(B)(ref StickyBomb!B stickyBomb,ObjectState!B state){
 	with(stickyBomb){
@@ -28691,7 +28697,7 @@ bool updateStickyBomb(B)(ref StickyBomb!B stickyBomb,ObjectState!B state){
 					return vanish();
 				}
 			}
-			if(auto collisionTarget=stickyBombCollisionTarget(position,side,state)){
+			if(auto collisionTarget=stickyBombCollisionTarget(position,creature,side,state)){
 				auto targetPositionTargetRotation=state.movingObjectById!((ref obj){
 						obj.creatureStats.effects.numStickyBombs+=1;
 						return tuple(obj.position,obj.rotation);
