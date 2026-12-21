@@ -759,7 +759,14 @@ class Lobby(B){
 	enum joinRetryInterval=200.msecs;
 
 	import zerotier: ZerotierConnector;
-	ZerotierConnector zerotier;
+	// shared by all lobbies: the ZeroTier node and network connection live until the process exits
+	static ZerotierConnector zerotier;
+	static bool stepZerotier(ref Options options){
+		if(!options.zerotierNetwork||zerotier.ready) return true;
+		zerotier.identityFolder=options.zerotierIdentity;
+		zerotier.netId=options.zerotierNetwork;
+		return zerotier.step();
+	}
 
 	// --delay-start (for easier recording): count down once per second before connecting
 	int delayStartLeft=-1; // (-1: not initialized yet)
@@ -780,11 +787,7 @@ class Lobby(B){
 		assert(state==LobbyState.initialized);
 	}do{
 		bool useZerotier=!!options.zerotierNetwork;
-		if(useZerotier&&(options.host||options.joinIP!="")&&!zerotier.ready){
-			zerotier.identityFolder=options.zerotierIdentity;
-			zerotier.netId=options.zerotierNetwork;
-			if(!zerotier.step()) return false;
-		}
+		if(useZerotier&&(options.host||options.joinIP!="")&&!stepZerotier(options)) return false;
 		if(waitDelayStart(options)) return false;
 		if(options.host){
 			if(!network) createNetwork(options);

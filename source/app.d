@@ -645,6 +645,9 @@ int run(string[] args){
 	auto lobbyRandomGod=options.god==God.none; // (a lobby opened from the main menu: god chosen when the game starts, as with --host)
 	if(auto r=finalizeSettings(options,mainMenu)) return r;
 	writeln("SacEngine build ",__DATE__," ",__TIME__,commit.length?text(", commit ",commit):"");
+	alias B=DagonBackend;
+	// non-blocking: the node can connect while audio, WADs and the other data are loaded
+	Lobby!B.stepZerotier(options);
 	import audio;
 	if(!loadAudio(options.audioDevice)){
 		stderr.writeln("failed to initialize audio");
@@ -655,6 +658,7 @@ int run(string[] args){
 		wadManager=new WadManager;
 		wadManager.indexWADs("data");
 	}
+	Lobby!B.stepZerotier(options);
 	import nttData:initNTTData;
 	initNTTData(options.enableReadFromWads,options.voiceFolder);
 	import hotkeys_:initHotkeys,defaultHotkeys,loadHotkeys;
@@ -662,8 +666,9 @@ int run(string[] args){
 	if(options.hotkeyFilename.length){
 		options.hotkeys=loadHotkeys(options.hotkeyFilename);
 	}else options.hotkeys=defaultHotkeys();
-	alias B=DagonBackend;
 	B.initialize(options);
+	if(!Lobby!B.stepZerotier(options))
+		B.addLogicCallback(()=>!Lobby!B.stepZerotier(options));
 	if(options.map.startsWith("export-speech:")){
 		options.map=options.map["export-speech:".length..$];
 		exportSpeech!B(options);
