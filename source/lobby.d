@@ -1176,6 +1176,8 @@ class Lobby(B){
 			if(state==LobbyState.connected){
 				if(!trySynch())
 					return false;
+				if(network.hostingOnRelay) // (the joined address was a relay, see Network.becomeRelayHost)
+					options.numSlots=max(options.numSlots,2); // (as Create in the main menu)
 			}
 			//writeln(2);
 			if(isHost) updateSettings(options);

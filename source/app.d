@@ -637,6 +637,10 @@ int run(string[] args){
 	options.slot=int.min;
 	if(auto r=applySettings(args[1..$],options)) return r;
 	options.settingsFile=settingsFile; // (the one that was read)
+	if(options.relay){ // (no game, graphics or sound)
+		import relay: runRelay;
+		return runRelay(options);
+	}
 	if(options.localChristmas) options.enableHdr=true;
 	import mods : configure;
 	configure(options);

@@ -157,6 +157,12 @@ enum PacketType{
 	lobbyMessage,
 	// host query
 	lobbyAction,
+	// relay (see relay.d): between the relay and the host of the game, which the other players reach through the relay
+	relayHost, // relay to the first player who connects: it hosts the game
+	relayPeerJoined, // relay to the host: a player connected
+	relayPeerLeft, // relay to the host: a player disconnected
+	relayData, // relay to the host and back: data of a player
+	relayClose, // host to the relay: disconnect a player
 }
 
 enum arrayLengthLimit=4096;
@@ -166,6 +172,7 @@ PacketPurpose purposeFromType(PacketType type){
 		case nop,disconnect,ping,ack: return peerToPeer;
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction: return hostQuery;
+		case relayHost,relayPeerJoined,relayPeerLeft,relayData,relayClose: return peerToPeer; // (not forwarded)
 		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress: return broadcast;
 	}
 }
@@ -188,6 +195,8 @@ bool isHeaderType(PacketType type){
 		case jsonCommand,jsonResponse: return true;
 		case updateLoadingProgress: return false;
 		case lobbyState,lobbyMessage,lobbyAction: return true;
+		case relayHost,relayPeerJoined,relayPeerLeft,relayClose: return false;
+		case relayData: return true;
 	}
 }
 
@@ -266,6 +275,11 @@ struct Packet{
 			case lobbyState: return text("Packet.lobbyState(",rawDataSize,"...)");
 			case lobbyMessage: return text("Packet.lobbyMessage(",rawDataSize,"...)");
 			case lobbyAction: return text("Packet.lobbyAction(",rawDataSize,"...)");
+			case relayHost: return "Packet.relayHost()";
+			case relayPeerJoined: return text("Packet.relayPeerJoined(",relayPeer,")");
+			case relayPeerLeft: return text("Packet.relayPeerLeft(",relayPeer,")");
+			case relayData: return text("Packet.relayData(",relayPeer,",",rawDataSize,"...)");
+			case relayClose: return text("Packet.relayClose(",relayPeer,")");
 		}
 	}
 	int size=0;
@@ -316,6 +330,10 @@ struct Packet{
 		struct{ // commit, resetCommitted
 			int commitPlayer;
 			int commitFrame;
+		}
+		struct{ // relayPeerJoined, relayPeerLeft, relayData, relayClose
+			ulong relayDataSize; // (relayData: rawDataSize)
+			int relayPeer; // (numbered by the relay)
 		}
 	}
 	private template memberSize(Members...){
@@ -630,6 +648,30 @@ struct Packet{
 		p.size=memberSize!(type,rawDataSize);
 		return p;
 	}
+	static Packet relayHost(){
+		Packet p;
+		p.type=PacketType.relayHost;
+		p.size=memberSize!type;
+		return p;
+	}
+	private static Packet relayPeerPacket(PacketType type,int peer){
+		Packet p;
+		p.type=type;
+		p.relayPeer=peer;
+		p.size=memberSize!(type,relayPeer);
+		return p;
+	}
+	static Packet relayPeerJoined(int peer){ return relayPeerPacket(PacketType.relayPeerJoined,peer); }
+	static Packet relayPeerLeft(int peer){ return relayPeerPacket(PacketType.relayPeerLeft,peer); }
+	static Packet relayClose(int peer){ return relayPeerPacket(PacketType.relayClose,peer); }
+	static Packet relayData(int peer,ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.relayData;
+		p.rawDataSize=rawDataSize;
+		p.relayPeer=peer;
+		p.size=memberSize!(type,rawDataSize,relayPeer);
+		return p;
+	}
 }
 
 abstract class Connection{
@@ -649,6 +691,10 @@ abstract class ConnectionImpl: Connection{
 	protected abstract bool checkAlive();
 	protected abstract long tryReceive(scope ubyte[] data);
 	protected abstract long trySend(scope ubyte[] data);
+	bool detectClose=false; // the connection dies when the other side closes it (otherwise only on errors, see the relay)
+	// (the relay passes on the data of the players as it is)
+	final long receiveBytes(scope ubyte[] data){ return alive?tryReceive(data):0; }
+	final void sendBytes(scope ubyte[] data){ send(data); }
 
 	bool alive_=true;
 	override bool alive(){
@@ -807,6 +853,10 @@ class TCPConnection: ConnectionImpl{
 			tcpSocket.close();
 			return 0;
 		}
+		if(ret==0&&data.length&&detectClose){ // (closed by the other side)
+			alive_=false;
+			tcpSocket.close();
+		}
 		return ret;
 	}
 	override protected long trySend(scope ubyte[] data){
@@ -863,6 +913,11 @@ class ZerotierTCPConnection: ConnectionImpl{
 			zts_bsd_close(fd);
 			fd=-1;
 			return 0;
+		}
+		if(ret==0&&data.length&&detectClose){ // (closed by the other side)
+			alive_=false;
+			zts_bsd_close(fd);
+			fd=-1;
 		}
 		return ret;
 	}
@@ -1051,6 +1106,12 @@ struct Joiner{
 }
 
 struct Listener{
+	import relay: RelayLink;
+	RelayLink relay=null; // (the host of a game on a relay: the other players arrive through it)
+	void makeRelay(RelayLink relay){
+		enforce(!accepting,"listener already exists");
+		this.relay=relay;
+	}
 	int fd=-1;
 	void makeZerotier(){
 		enforce(fd==-1,"zerotier listener already exists");
@@ -1107,6 +1168,7 @@ struct Listener{
 		return new ZerotierTCPConnection(nfd);
 	}
 	Connection accept(){
+		if(relay) return relay.accept();
 		if(fd!=-1){
 			if(auto connection=acceptZerotier())
 				return connection;
@@ -1122,6 +1184,10 @@ struct Listener{
 		return new TCPConnection(socket);
 	}
 	void close(){
+		if(relay){
+			relay.close();
+			relay=null;
+		}
 		if(fd!=-1){
 			zts_bsd_close(fd);
 			fd=-1;
@@ -1132,7 +1198,7 @@ struct Listener{
 		}
 	}
 	bool accepting(){
-		return fd!=-1||listener;
+		return fd!=-1||listener||relay;
 	}
 }
 
@@ -1653,9 +1719,11 @@ final class Network(B){
 		if(checkDesynch) synchQueue=new SynchQueue();
 	}
 	Joiner joiner;
+	Settings joinSettings; // (for becomeRelayHost)
 	bool joinGame(string hostIP, ushort port, Settings playerSettings,bool useZerotier=false)in{
 		assert(!players.length);
 	}do{
+		joinSettings=playerSettings;
 		if(hostIP=="255.255.255.255"){
 			broadcaster.make(zerotier_net_id,useZerotier);
 			ubyte[advertisePacketSize] buffer;
@@ -1676,6 +1744,25 @@ final class Network(B){
 			players[host].connection.send(Packet.join(settingsData.length),settingsData);
 		});
 		return true;
+	}
+	// the address of a joined game was a relay (see relay.d) that made this player the host of the game: it gets the other
+	// players through the relay, as if they had connected to it (as with hostGame, but the relay advertises the game)
+	bool hostingOnRelay=false;
+	void becomeRelayHost()in{
+		assert(!isHost&&me==-1&&players.length==1);
+	}do{
+		import relay: RelayLink;
+		auto connection=cast(ConnectionImpl)players[host].connection;
+		enforce(!!connection,"relay not supported on this connection");
+		players[host].connection=null;
+		players.length=0;
+		listener.makeRelay(new RelayLink(connection));
+		players~=Player(PlayerStatus.synched,joinSettings,joinSettings.slot,null);
+		me=0;
+		if(checkDesynch) synchQueue=new SynchQueue();
+		hostingOnRelay=true;
+		writeln("hosting the game on the relay");
+		stdout.flush();
 	}
 	void abortJoin(){ // (joining from the main menu was canceled, see joinGame)
 		joiner.abort();
@@ -1923,6 +2010,19 @@ final class Network(B){
 			stdout.flush();
 		}+/
 		final switch(p.type){
+			// relay (see relay.d):
+			case PacketType.relayHost:
+				if(sender!=host||me!=-1||players.length!=1){
+					stderr.writeln("unexpected relay packet from player ",sender,": ",p);
+					stderr.flush();
+					return false;
+				}
+				becomeRelayHost();
+				return false;
+			case PacketType.relayPeerJoined,PacketType.relayPeerLeft,PacketType.relayData,PacketType.relayClose:
+				stderr.writeln("unexpected relay packet from player ",sender,": ",p);
+				stderr.flush();
+				return false;
 			// peer to peer:
 			case PacketType.nop: return true;
 			case PacketType.disconnect:
@@ -2547,7 +2647,7 @@ final class Network(B){
 		if(!acceptingNewConnections||!listener.accepting) return;
 		if(isHost){
 			if(players.length>=playerLimit) return;
-			if(advertiseGame){
+			if(advertiseGame&&!hostingOnRelay){
 				auto time=B.time();
 				auto sinceLastAdvert=time-advertiseTime;
 				if(advertiseDelay<=sinceLastAdvert){
