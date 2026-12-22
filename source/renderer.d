@@ -1226,6 +1226,27 @@ struct Renderer(B){
 		HudOpt hudOpt={freetypeFonts: options.freetypeFonts};
 		initializeHUD(hudOpt);
 	}
+	// Engine Options: pixel-perfect forms and FreeType fonts can change at any time, from the next frame on
+	void setPixelPerfectForms(bool enable){
+		if(pixelPerfectForms==enable) return;
+		pixelPerfectForms=enable;
+		formTexelInset=pixelPerfectForms?0.0f:0.5f;
+		SacForm!B.rebuildAll();
+		createHudQuads();
+	}
+	void setFreetypeFonts(bool enable){
+		if(enable&&!freetypeFontsLoaded){
+			freetypeFonts[FontType.fn08]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // (as fnwt, with the color gradient of fn08, see drawText)
+			freetypeFonts[FontType.fn10]=B.loadFont(10*fontScaleFactor,"fonts/bookA.ttf");
+			freetypeFonts[FontType.fn12]=B.loadFont(12*fontScaleFactor,"fonts/elgar.ttf");
+			freetypeFonts[FontType.fndb]=null; // TODO: find font
+			freetypeFonts[FontType.fnwt]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // TODO: improve rendering
+			freetypeFonts[FontType.ft12]=B.loadFont(12*fontScaleFactor,"fonts/bookA.ttf");
+			freetypeFontsLoaded=true;
+		}
+		if(enable) fonts=freetypeFonts;
+		else fonts[]=null;
+	}
 
 	struct EnvOpt{
 		float sunFactor;
@@ -4184,7 +4205,9 @@ struct Renderer(B){
 	B.SubQuad minimapAltarRing,minimapManalith,minimapWizard,minimapManafount,minimapShrine;
 	B.SubQuad minimapCreatureArrow,minimapStructureArrow;
 	B.SubQuad[7] minimapHighlight;
-	B.Font[FontType.max+1] fonts;
+	B.Font[FontType.max+1] fonts; // (high-resolution versions of the fonts that are used, see setFreetypeFonts)
+	B.Font[FontType.max+1] freetypeFonts; // (loaded when they are first used)
+	bool freetypeFontsLoaded=false;
 	static struct HudOpt{ bool freetypeFonts; }
 	void initializeHUD(HudOpt options){
 		import txtr;
@@ -4195,26 +4218,17 @@ struct Renderer(B){
 		triggerContinueIcon=B.makeInterfaceTexture(loadTXTR("extracted/main/MAIN.WAD!/icon.FLDR/Mnxt.ICON"));
 		border=B.makeCreatureFrame();
 		sacHud=new SacHud!B();
-		// (the HUD drawn pixel-perfectly, see renderHudPart: whole texels, without the insets against the neighboring texels that
-		// linear filtering at the screen's scale shows)
-		auto pixelPerfect=pixelPerfectForms;
-		selectionRoster=pixelPerfect?B.makeSubQuad(-64.0f/128.0f,0.0f,64.0f/128.0f,2.0f):B.makeSubQuad(-63.5f/128.0f,0.0f,63.5f/128.0f,2.0f);
+		createHudQuads();
 		healthColorTexture=B.makeInterfaceTexture(makeOnePixelImage(healthColor));
 		manaColorTexture=B.makeInterfaceTexture(makeOnePixelImage(manaColor));
 		minimapFrame=B.makeSubQuad(0.5f,0.5f,1.5f,1.5f);
 		minimapCompass=B.makeSubQuad(101.0f/128.0f,24.0f/128.0f,122.0f/128.0f,3.0f/128.0f);
 		statsFrame=B.makeStatsFrame();
-		auto tabInset=pixelPerfect?0.0f:1.0f/128.0f; // (48×48 texels each)
-		creatureTab=B.makeSubQuad(tabInset,0.0f,48.0f/128-tabInset,48.0f/128.0f);
-		spellTab=B.makeSubQuad(48.0f/128.0f+tabInset,0.0f,96.0f/128.0f-tabInset,48.0f/128.0f);
-		structureTab=B.makeSubQuad(tabInset,48.0f/128.0f,48.0f/128-tabInset,96.0f/128.0f);
-		tabSelector=B.makeSubQuad(48.0f/128.0f+tabInset,48.0f/128.0f,96.0f/128-tabInset,96.0f/128.0f);
 		creaturePage=B.makeSubQuad(0.0f,0.0f,0.5f,0.5f);
 		spellPage=B.makeSubQuad(0.5f,0.0f,1.0f,0.5f);
 		structurePage=B.makeSubQuad(0.0f,0.5f,0.5f,1.0f);
 		cooldown=B.makeCooldown();
 		spellbookFrame1=B.makeSubQuad(0.5f,40.0f/128.0f,0.625f,48.0f/128.0f);
-		spellbookFrame2=pixelPerfect?B.makeSubQuad(80.0f/128.0f,32.0f/128.0f,1.0f,48.0f/128.0f):B.makeSubQuad(80.5f/128.0f,32.5f/128.0f,1.0f,48.0f/128.0f);
 		assert(!!sacSoul.texture);
 		hudSoulMaterial=B.makeMaterial(B.hudMaterialBackend2);
 		hudSoulMaterial.blending=B.Blending.Transparent;
@@ -4259,15 +4273,19 @@ struct Renderer(B){
 			B.makeSubQuad(24.0f/64.0f,24.0/64.0f,35.0f/64.0f,36.0f/64.0f),
 			B.makeSubQuad(36.0f/64.0f,24.0/64.0f,47.0f/64.0f,36.0f/64.0f),
 		];
-		// freetype fonts
-		if(options.freetypeFonts){
-			fonts[FontType.fn08]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // (as fnwt, with the color gradient of fn08, see drawText)
-			fonts[FontType.fn10]=B.loadFont(10*fontScaleFactor,"fonts/bookA.ttf");
-			fonts[FontType.fn12]=B.loadFont(12*fontScaleFactor,"fonts/elgar.ttf");
-			fonts[FontType.fndb]=null; // TODO: find font
-			fonts[FontType.fnwt]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // TODO: improve rendering
-			fonts[FontType.ft12]=B.loadFont(12*fontScaleFactor,"fonts/bookA.ttf");
-		}
+		setFreetypeFonts(options.freetypeFonts);
+	}
+	// parts of the HUD textures that depend on pixelPerfectForms: drawn pixel-perfectly (see renderHudPart) whole texels,
+	// otherwise without the insets against the neighboring texels that linear filtering at the screen's scale shows
+	void createHudQuads(){
+		auto pixelPerfect=pixelPerfectForms;
+		selectionRoster=pixelPerfect?B.makeSubQuad(-64.0f/128.0f,0.0f,64.0f/128.0f,2.0f):B.makeSubQuad(-63.5f/128.0f,0.0f,63.5f/128.0f,2.0f);
+		auto tabInset=pixelPerfect?0.0f:1.0f/128.0f; // (48×48 texels each)
+		creatureTab=B.makeSubQuad(tabInset,0.0f,48.0f/128-tabInset,48.0f/128.0f);
+		spellTab=B.makeSubQuad(48.0f/128.0f+tabInset,0.0f,96.0f/128.0f-tabInset,48.0f/128.0f);
+		structureTab=B.makeSubQuad(tabInset,48.0f/128.0f,48.0f/128-tabInset,96.0f/128.0f);
+		tabSelector=B.makeSubQuad(48.0f/128.0f+tabInset,48.0f/128.0f,96.0f/128-tabInset,96.0f/128.0f);
+		spellbookFrame2=pixelPerfect?B.makeSubQuad(80.0f/128.0f,32.0f/128.0f,1.0f,48.0f/128.0f):B.makeSubQuad(80.5f/128.0f,32.5f/128.0f,1.0f,48.0f/128.0f);
 	}
 	enum fontScaleFactor=64;
 
@@ -5054,11 +5072,14 @@ struct Renderer(B){
 		auto souls=wizard?wizard.souls:0;
 		foreach(i,entry;enumerate(spells)){
 			auto factor=min(1.0f,mana/entry.spell.manaCost);
-			auto spellScaling=factor*pageScaling;
-			auto spellPosition=Vector3f((i+0.5f)*pageScaling.x-0.5f*spellScaling.x,info.height-0.5f*pageScaling.y-0.5f*spellScaling.y,0.0f);
-			if(factor>0.0f) renderIcon(spellPosition,spellScaling,32,32,(position,scaling,rc){
+			// (the icon shrinks with the mana inside its cell, which is drawn at its native size and scaled to the screen as the
+			// other parts, so that the scale of the cell on the screen stays the same while the mana changes)
+			auto pagePosition=Vector3f(i*pageScaling.x,info.height-pageScaling.y,0.0f);
+			if(factor>0.0f) renderIcon(pagePosition,pageScaling,32,32,(position,scaling,rc){
+				auto iconScaling=factor*scaling;
+				auto iconPosition=position+0.5f*(scaling-iconScaling);
 				B.hudMaterialBackend.bind(null,rc);
-				B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),scaling,rc);
+				B.hudMaterialBackend.setTransformationScaled(iconPosition,Quaternionf.identity(),iconScaling,rc);
 				B.hudMaterialBackend.bindDiffuse(entry.spell.icon);
 				B.hudMaterialBackend.setAlpha(factor);
 				quad.render(rc);
