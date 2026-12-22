@@ -5908,10 +5908,6 @@ static:
 		if(sound !in samps) return;
 		AudioBackend!DagonBackend.getBuffer(sound);
 	}
-	void playSound(int side,char[4] sound,float gain=1.0f){
-		if(!audio||side!=-1&&side!=scene.renderSide) return;
-		audio.playSound(sound,gain,true);
-	}
 	void playSpellbookSound(int side,SpellbookSoundFlags flags,char[4] sound,float gain=1.0f){
 		if(!audio||side!=-1&&side!=scene.renderSide) return;
 		final switch(scene.spellbookTab){
@@ -5920,14 +5916,6 @@ static:
 			case SpellType.structure: if(flags&SpellbookSoundFlags.structureTab) break; return;
 		}
 		audio.playSound(sound,gain,true);
-	}
-	void playSoundAt(char[4] sound,Vector3f position,float gain=1.0f){
-		if(!audio) return;
-		audio.playSoundAt(sound,position,gain);
-	}
-	void playSoundAt(char[4] sound,int id,float gain=1.0f){
-		if(!audio) return;
-		audio.playSoundAt(sound,id,gain);
 	}
 	void stopSoundsAt(int id){
 		if(!audio) return;

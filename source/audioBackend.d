@@ -4,7 +4,7 @@
 
 import dlib.math;
 import std.algorithm: sort, swap, among, min;
-import derelict.openal.al: AL_PAUSED, AL_STOPPED;
+import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
 import trig_state: genericSpeechSample;
@@ -79,8 +79,8 @@ final class AudioBackend(B){
 		themes[Theme.menu]=MP3("data/music/menu.mp3");
 		sacrifice1=MP3("data/music/Sacrifice 1.mp3");
 
-		sounds1.reserve(20);
-		sounds2.reserve(20);
+		eventSounds.reserve(64);
+		newEventSounds.reserve(64);
 		sounds3.reserve(20);
 		oldSounds3.reserve(20);
 
@@ -110,8 +110,8 @@ final class AudioBackend(B){
 		soundGain=volume*soundVolume;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
 		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
-		foreach(ref sound;sounds1.data) sound.source.gain=soundGain*sound.gain;
-		foreach(ref sound;sounds2.data) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;eventSounds.data) if(sound.source.valid) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;endedEventSounds.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;triggerSounds.data) sound.source.gain=soundGain;
 		dialogSource.gain=soundGain;
@@ -135,8 +135,8 @@ final class AudioBackend(B){
 			}else if(source.state==AL_PAUSED||source.isInitial&&source.buffer.id!=0) source.play();
 		}
 		foreach(ref sound;sounds0.data) if(sound.game) pauseOrResume(sound.source,paused);
-		foreach(ref sound;sounds1.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused); // (not started yet: updateSounds)
-		foreach(ref sound;sounds2.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
+		foreach(ref sound;eventSounds.data) if(sound.started) pauseOrResume(sound.source,paused); // (not started yet: reconcileEventSounds)
+		foreach(ref sound;endedEventSounds.data) pauseOrResume(sound.source,paused);
 		foreach(ref sound;sounds3.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
 		foreach(ref sound;triggerSounds.data) pauseOrResume(sound.source,paused);
 		if(paused||currentDialogSound!=DialogSound.init) pauseOrResume(dialogSource,paused);
@@ -275,12 +275,14 @@ final class AudioBackend(B){
 		char[4] sample;
 		int startTick;
 		string mapFolder;
+		int duration=-1; // trigger ticks (-1: until the speech is removed)
+		bool ended=false; // removed from the trigger state after its duration: plays out (a longer localized voice is not cut)
 	}
 	Array!TriggerSound triggerSounds;
 	static bool triggerSoundMatches(ref TriggerSound sound,int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
 		return sound.kind==kind&&sound.id==id&&sound.side==side&&sound.sample==sample&&sound.startTick==startTick&&sound.mapFolder==mapFolder;
 	}
-	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
+	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration){
 		auto filename=genericSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		auto source=makeSource();
@@ -288,10 +290,20 @@ final class AudioBackend(B){
 		source.gain=soundGain;
 		source.buffer=getBuffer(filename);
 		if(!gamePaused) source.play(); // (otherwise once the game continues)
-		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder);
+		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder,duration);
 	}
 	void reconcileTriggerSounds(ObjectState!B state,int renderSide){
 		for(int i=0;i<triggerSounds.length;){
+			if(triggerSounds[i].ended){
+				if(!finished(triggerSounds[i].source)){
+					i++;
+					continue;
+				}
+				triggerSounds[i].source.release();
+				swap(triggerSounds[i],triggerSounds[$-1]);
+				triggerSounds.length=triggerSounds.length-1;
+				continue;
+			}
 			bool keep=false;
 			foreach(ref speech;state.trig.speeches){
 				if(speech.startTick>=0&&triggerSoundMatches(triggerSounds[i],0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder)){
@@ -309,6 +321,13 @@ final class AudioBackend(B){
 				i++;
 				continue;
 			}
+			// removed after its duration (not skipped or undone by a rollback): it plays out
+			auto duration=triggerSounds[i].duration;
+			if(duration>=0&&state.trig.tick-triggerSounds[i].startTick>=duration&&!finished(triggerSounds[i].source)){
+				triggerSounds[i].ended=true;
+				i++;
+				continue;
+			}
 			triggerSounds[i].source.release();
 			swap(triggerSounds[i],triggerSounds[$-1]);
 			triggerSounds.length=triggerSounds.length-1;
@@ -317,22 +336,22 @@ final class AudioBackend(B){
 			if(speech.startTick<0) continue;
 			bool found=false;
 			foreach(ref sound;triggerSounds.data){
-				if(triggerSoundMatches(sound,0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder)){
+				if(!sound.ended&&triggerSoundMatches(sound,0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder)){
 					found=true;
 					break;
 				}
 			}
-			if(!found) startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder);
+			if(!found) startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.duration);
 		}
 		foreach(ref event;state.trig.audioEvents){
 			bool found=false;
 			foreach(ref sound;triggerSounds.data){
-				if(triggerSoundMatches(sound,1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder)){
+				if(!sound.ended&&triggerSoundMatches(sound,1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder)){
 					found=true;
 					break;
 				}
 			}
-			if(!found) startTriggerSound(1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder);
+			if(!found) startTriggerSound(1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder,event.duration);
 		}
 	}
 	void playTriggerSample(char[4] sample,string mapFolder){
@@ -451,36 +470,25 @@ final class AudioBackend(B){
 		source.setDistances(buffer.distanceScale);
 		return source;
 	}
-	struct Sound1{
-		Source source;
-		Vector3f position;
-		float gain=1.0f;
-		float distanceScale=1.0f;
-	}
-	Array!Sound1 sounds1;
-	void playSoundAt(char[4] sound,Vector3f position,float gain=1.0f){
-		gain=soundGainFactor(gain);
-		auto buffer=getBufferWithDuration(sound);
-		auto source=makeSource3D(buffer,gain);
-		if(!source.valid) return;
-		sounds1~=Sound1(source,position,gain,buffer.distanceScale);
-	}
-	struct Sound2{
-		Source source;
+	// sounds of the game state (ObjectState.obj.soundEvents), see reconcileEventSounds
+	struct EventSound{
 		int id;
+		char[4] sample;
+		int startFrame;
+		int duration;
+		int object;
+		bool flat;
+		bool loop;
+		bool started=false; // started (or skipped: too far, heard by another side, already over)
+		Source source; // (invalid once the sound has ended or if it is not played)
+		Vector3f position=Vector3f(0.0f,0.0f,0.0f); // (in the view space for 3D sounds)
 		float gain=1.0f;
 		float distanceScale=1.0f;
+		int localDuration=0; // frames, of the local sample
 	}
-	Array!Sound2 sounds2;
-	void playSoundAt(char[4] sound,int id,float gain=1.0f)in{
-		assert(id>0);
-	}do{
-		gain=soundGainFactor(gain);
-		auto buffer=getBufferWithDuration(sound);
-		auto source=makeSource3D(buffer,gain);
-		if(!source.valid) return;
-		sounds2~=Sound2(source,id,gain,buffer.distanceScale);
-	}
+	Array!EventSound eventSounds; // (sorted by id, as the events)
+	Array!EventSound newEventSounds;
+	Array!EventSound endedEventSounds; // events that have ended in the state while the sound still plays
 	struct LoopSound{
 		Source source;
 		int id;
@@ -506,10 +514,7 @@ final class AudioBackend(B){
 	}
 	// leaving a game: its sounds stop (the music continues)
 	void stopGameSounds(){ // (sounds0, e.g. the click of the button, play out)
-		foreach(i;0..sounds1.length) sounds1[i].source.release();
-		sounds1.length=0;
-		foreach(i;0..sounds2.length) sounds2[i].source.release();
-		sounds2.length=0;
+		releaseEventSounds();
 		foreach(i;0..sounds3.length) sounds3[i].source.release();
 		sounds3.length=0;
 		foreach(i;0..oldSounds3.length) oldSounds3[i].source.release();
@@ -528,16 +533,13 @@ final class AudioBackend(B){
 			sounds3[i].source.release();
 		sounds3.length=0;
 	}
-	void stopSoundsAt(int id){ // TODO: linear search good?
-		for(int i=0;i<sounds2.length;){
-			if(sounds2[i].id==id){
-				sounds2[i].source.release();
-				swap(sounds2[i],sounds2[$-1]);
-				sounds2.length=sounds2.length-1;
-				continue;
-			}
-			i++;
-		}
+	void releaseEventSounds(){
+		foreach(ref sound;eventSounds.data) sound.source.release();
+		eventSounds.length=0;
+		foreach(ref sound;endedEventSounds.data) sound.source.release();
+		endedEventSounds.length=0;
+	}
+	void stopSoundsAt(int id){ // looping sounds (the other sounds of the object are sound events)
 		for(int i=0;i<sounds3.length;){
 			if(sounds3[i].id==id){
 				sounds3[i].source.release();
@@ -594,43 +596,7 @@ final class AudioBackend(B){
 			}
 		}
 		releaseFinishedSounds0();
-		for(int i=0;i<sounds1.length;){
-			auto position=sounds1[i].position*viewMatrix;
-			sounds1[i].source.position=position;
-			if(sounds1[i].source.isInitial){
-				if(!gamePaused){
-					if(tooFarToStart(position,sounds1[i].distanceScale)) sounds1[i].source.stop(); // (removed below)
-					else sounds1[i].source.play();
-				}
-			}
-			if(finished(sounds1[i].source)){
-				swap(sounds1[i],sounds1[$-1]);
-				sounds1[$-1].source.release();
-				sounds1.length=sounds1.length-1;
-				continue;
-			}
-			i++;
-		}
-		for(int i=0;i<sounds2.length;){
-			auto position=Vector3f(0.0f,0.0f,0.0f);
-			if(state.targetTypeFromId(sounds2[i].id).among(TargetType.creature,TargetType.building)){
-				position=state.objectById!((obj)=>obj.center)(sounds2[i].id)*viewMatrix;
-				sounds2[i].source.position=position;
-			}
-			if(sounds2[i].source.isInitial){
-				if(!gamePaused){
-					if(tooFarToStart(position,sounds2[i].distanceScale)) sounds2[i].source.stop(); // (removed below)
-					else sounds2[i].source.play();
-				}
-			}
-			if(finished(sounds2[i].source)){
-				swap(sounds2[i],sounds2[$-1]);
-				sounds2[$-1].source.release();
-				sounds2.length=sounds2.length-1;
-				continue;
-			}
-			i++;
-		}
+		reconcileEventSounds(viewMatrix,state,renderSide);
 		for(int i=0;i<sounds3.length;){
 			if(!state.targetTypeFromId(sounds3[i].id).among(TargetType.creature,TargetType.building)){
 				swap(sounds3[i],sounds3[$-1]);
@@ -654,6 +620,98 @@ final class AudioBackend(B){
 		}
 	}
 	enum loopHysteresis=5.0f;
+
+	// the sounds of the game state: the events (sorted by id) are matched with the sounds (sorted by id as well) by id,
+	// sample and start frame. A new event starts at the point it has reached (frames caught up, rollbacks, replays);
+	// a sound whose event is removed before its end (stopSound, a rollback) stops at once; a sound whose event has ended
+	// (e.g. a longer localized voice) plays out
+	void reconcileEventSounds(Matrix4f viewMatrix,ObjectState!B state,int renderSide){
+		auto events=state.obj.soundEvents.data;
+		auto frame=state.frame;
+		newEventSounds.length=0;
+		size_t j=0;
+		void endSound(ref EventSound sound){
+			if(!sound.source.valid) return;
+			if(sound.started&&!sound.loop&&frame>=sound.startFrame+sound.duration&&!finished(sound.source)){
+				endedEventSounds~=sound; // (plays out)
+				return;
+			}
+			sound.source.release();
+		}
+		foreach(ref event;events){
+			while(j<eventSounds.length&&eventSounds[j].id<event.id) endSound(eventSounds[j++]);
+			if(j<eventSounds.length&&eventSounds[j].id==event.id){
+				auto sound=&eventSounds[j++];
+				if(sound.sample==event.sample&&sound.startFrame==event.startFrame){
+					newEventSounds~=*sound;
+					continue;
+				}
+				sound.source.release(); // (a different event after a rollback)
+			}
+			newEventSounds~=makeEventSound(event,renderSide);
+		}
+		while(j<eventSounds.length) endSound(eventSounds[j++]);
+		swap(eventSounds,newEventSounds);
+		newEventSounds.length=0;
+		assert(eventSounds.length==events.length);
+		foreach(i,ref sound;eventSounds.data){
+			if(!sound.source.valid) continue;
+			if(!sound.flat){
+				if(sound.object){
+					if(state.targetTypeFromId(sound.object).among(TargetType.creature,TargetType.building))
+						sound.position=state.objectById!((obj)=>obj.center)(sound.object)*viewMatrix;
+				}else sound.position=events[i].position*viewMatrix;
+				sound.source.position=sound.position;
+			}
+			if(!sound.started){
+				if(gamePaused) continue; // (starts once the game continues, at the point it has reached then)
+				startEventSound(sound,frame);
+			}else if(finished(sound.source)) sound.source.release();
+		}
+		for(int i=0;i<endedEventSounds.length;){
+			if(finished(endedEventSounds[i].source)){
+				endedEventSounds[i].source.release();
+				swap(endedEventSounds[i],endedEventSounds[$-1]);
+				endedEventSounds.length=endedEventSounds.length-1;
+				continue;
+			}
+			i++;
+		}
+	}
+	EventSound makeEventSound(ref SoundEvent event,int renderSide){
+		auto flat=!!(event.flags&SoundEventFlags.flat), loop=!!(event.flags&SoundEventFlags.loop);
+		auto sound=EventSound(event.id,event.sample,event.startFrame,event.duration,event.object,flat,loop);
+		if(flat&&event.side!=-1&&event.side!=renderSide){
+			sound.started=true; // (not heard by this side)
+			return sound;
+		}
+		auto buffer=getBufferWithDuration(event.sample);
+		sound.gain=soundGainFactor(event.gain);
+		sound.distanceScale=buffer.distanceScale;
+		sound.localDuration=buffer.duration;
+		if(flat){
+			sound.source=makeSource();
+			if(!sound.source.valid) return sound;
+			sound.source.gain=soundGain*sound.gain;
+			sound.source.buffer=buffer;
+		}else sound.source=makeSource3D(buffer,sound.gain);
+		if(sound.source.valid&&loop) sound.source.looping=true;
+		return sound;
+	}
+	void startEventSound(ref EventSound sound,int frame){
+		sound.started=true;
+		auto elapsed=frame-sound.startFrame; // (frames, > 0 if the event started in frames that were caught up)
+		if(!sound.loop&&elapsed>=sound.localDuration||!sound.flat&&!sound.loop&&tooFarToStart(sound.position,sound.distanceScale)){
+			sound.source.release();
+			return;
+		}
+		if(elapsed>0){
+			auto offset=sound.loop&&sound.localDuration>0?elapsed%sound.localDuration:elapsed;
+			alSourcef(sound.source.id,AL_SEC_OFFSET,cast(float)offset/updateFPS);
+		}
+		sound.source.play();
+	}
+
 	// as in the original (Sound.dll 0x12004150): a 3D sound that is not looping does not start farther than 1.25·maximum distance
 	// (listener at the origin of the view space)
 	static bool tooFarToStart(Vector3f viewPosition,float distanceScale){
@@ -671,10 +729,7 @@ final class AudioBackend(B){
 		victory.release();
 		foreach(i;0..sounds0.length) sounds0[i].source.release();
 		sounds0.length=0;
-		foreach(i;0..sounds1.length) sounds1[i].source.release();
-		sounds1.length=0;
-		foreach(i;0..sounds2.length) sounds2[i].source.release();
-		sounds2.length=0;
+		releaseEventSounds();
 		foreach(i;0..sounds3.length) sounds3[i].source.release();
 		sounds3.length=0;
 		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
