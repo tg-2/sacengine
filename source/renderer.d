@@ -141,6 +141,14 @@ float advanceTriggerCinematics(float amount,bool active,float dt){
 	return max(amount-dt,target);
 }
 
+// a list of the keyboard options: lines separated by '\n', a name and keys separated by '\t'
+struct KeyboardList{
+	Array!char lines;
+	int numLines=0;
+	int selection=-1;
+	int scroll=0, scrollMax=0;
+}
+
 struct RenderInfo(B){
 	int renderSlot=-1;
 	int renderSide=-1;
@@ -193,6 +201,8 @@ struct RenderInfo(B){
 	string optionsAudioDevice; // (Options, sound: textbox prov)
 	bool optionsAudioDeviceShown;
 	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
+	KeyboardList[4] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; see Renderer.keyboardListIds)
+	bool keyboardListsShown; // (Options in the main menu: the keyboard subform is shown)
 	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
 	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
@@ -6413,6 +6423,79 @@ struct Renderer(B){
 		});
 		unbindFont(font,rc);
 	}
+	// Options, Keyboard (kopt in the main menu, ikop in the game) and Add New Binding (nbnd): the lists of the textboxes keym (Control
+	// Keys), keyo (Command Bindings), clst (categories) and slst (commands), a line per row, names and keys in two columns
+	// (Sacrifice.exe 0x40ded0, 0x40dfc0, 0x40e0b0, 0x40e110)
+	static immutable char[4][4] keyboardListIds=["myek","oyek","tslc","tsls"];
+	enum keyboardKeysColumn=152.0f; // (x of the keys in the text area, as the original's tab stops)
+	static int keyboardListIndex(char[4] id){
+		foreach(i,x;keyboardListIds) if(x==id) return cast(int)i;
+		return -1;
+	}
+	static bool keyboardListBox(SacForm!B sacForm,char[4] id,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
+		Vector2f offset;
+		auto element=findFormElement(sacForm,id,offset);
+		if(!element) return false;
+		position=offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
+		size=element.size-Vector2f(2.0f*lobbyTextBorder+lobbyTextScrollbarWidth,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
+		return true;
+	}
+	static int keyboardListRows(Vector2f size){ return max(1,cast(int)(size.y/formSacFont!B(FormFont.standard).lineHeight)); }
+	static bool keyboardListsForm(SacForm!B sacForm,ref RenderInfo!B info,out int first,out int last){
+		if(sacForm.tag=="stpo"&&info.keyboardListsShown||sacForm.tag=="poki"){ first=0; last=2; return true; }
+		if(sacForm.tag=="dnbn"){ first=2; last=4; return true; }
+		return false;
+	}
+	void renderKeyboardLists(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
+		int first,last;
+		if(!keyboardListsForm(form.sacForm,info,first,last)) return;
+		foreach(i;first..last) renderKeyboardList(form.sacForm,i,info,rc);
+	}
+	void renderKeyboardList(SacForm!B sacForm,int index,ref RenderInfo!B info,B.RenderContext rc){
+		Vector2f position,size;
+		if(!keyboardListBox(sacForm,keyboardListIds[index],position,size)) return;
+		auto list=&info.keyboardLists[index];
+		auto font=formSacFont!B(FormFont.standard);
+		auto maxRows=keyboardListRows(size);
+		list.scrollMax=max(0,list.numLines-maxRows);
+		list.scroll=min(max(list.scroll,0),list.scrollMax);
+		auto scaling=defaultFormScaling(sacForm,info);
+		auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*position;
+		auto row=list.selection-list.scroll;
+		if(list.selection!=-1&&0<=row&&row<maxRows){
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
+			B.colorHUDMaterialBackend.setColor(lobbySelectionColor);
+			auto top=max(row*font.lineHeight+lobbyHighlightShift(font),0.0f), bottom=min((row+1)*font.lineHeight+lobbyHighlightShift(font),size.y);
+			B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(offset.x,offset.y+scaling*top,0.0f),Quaternionf.identity(),Vector3f(scaling*size.x,scaling*(bottom-top),0.0f),rc);
+			quad.render(rc);
+			B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
+			B.colorHUDMaterialBackend.unbind(null,rc);
+		}
+		FormatSettings settings={flowType:FlowType.left,scale:scaling};
+		bindFont(font,rc);
+		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+		import std.math: round;
+		import std.string: indexOf;
+		foreach(i,line;enumerate(list.lines.data.splitter('\n'))){
+			auto r=cast(int)i-list.scroll;
+			if(r<0) continue;
+			if(r>=maxRows) break;
+			auto y=round(offset.y+scaling*r*font.lineHeight);
+			auto tab=line.indexOf('\t');
+			drawText(font,tab==-1?line:line[0..tab],round(offset.x),y,settings,info,rc);
+			if(tab!=-1) drawText(font,line[tab+1..$],round(offset.x+scaling*keyboardKeysColumn),y,settings,info,rc);
+		}
+		unbindFont(font,rc);
+	}
+	// line of a keyboard list at a position relative to the top of its text area (-1: none)
+	static int keyboardListLineAt(ref KeyboardList list,Vector2f size,float y){
+		if(y<0.0f||y>=size.y) return -1;
+		auto row=cast(int)(y/formSacFont!B(FormFont.standard).lineHeight);
+		if(row>=keyboardListRows(size)) return -1;
+		auto line=row+list.scroll;
+		return line<list.numLines?line:-1;
+	}
 	// game settings form: the maps that the host can choose, in the textbox spam (below its title, as the game configuration)
 	// textboxes that show the list of maps (game settings, scenario screen), or another list in the same way (Options: OpenAL devices)
 	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"; }
@@ -6573,6 +6656,7 @@ struct Renderer(B){
 			renderLobbyChat(form,info,rc); // (below the forms that follow, e.g. a dialog)
 			renderGameSettingsMaps(form,info,rc);
 			renderMenuTexts(form,info,rc);
+			renderKeyboardLists(form,info,rc);
 			renderLobbySlotNumbers(form,info,rc);
 		}
 	}

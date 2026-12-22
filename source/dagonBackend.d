@@ -22,6 +22,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import engineoptions;
+import hotkeys_;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
@@ -267,6 +268,9 @@ final class SacScene: Scene{
 			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
 			case "oggi": return FormSound.click; // graphics in the game (0x4508f5) // mission objectives (0x47e2e0), speech history (0x474a00): Resume too
 			case gameEngineOptionsFormTag: return FormSound.click; // (Engine Options in the game, as graphics)
+			case "poki": return FormSound.click; // keyboard in the game (0x4508f5)
+			case "tcbk","dnbn": return id=="yeki"?FormSound.back:FormSound.click; // press a key, choose a command: Cancel (0x40e458)
+			case "?rbk": return FormSound.none; // reset to default? (0x40e7b0)
 			default: break;
 		}
 		switch(id){
@@ -408,7 +412,7 @@ final class SacScene: Scene{
 		info.loadingScreenVisible=loadingScreenVisible();
 		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen); // (also while waiting for the game start)
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
-		info.topFormModal=mainMenuOpen;
+		info.topFormModal=mainMenuOpen||keyboardDialogOpen; // (also the keyboard's dialogs in the game)
 		info.screenFade=screenFade;
 		info.loadingProgress=loadingStatus.progress;
 		info.loadingMapFolder=loadingStatus.mapFolder;
@@ -724,11 +728,13 @@ final class SacScene: Scene{
 	override void onTextInput(dchar d){
 		if(triggerInputCaptured()) return;
 		if(!mouse.menuMode) return;
-		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
+		auto formIndex=mainMenuOpen||keyboardDialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
+		if(keyboardCaptureControl()) return;
+		updateKeyboardScrollbars();
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		if(!formTargetValid()) mouse.target=Target.init;
-		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
+		if(mouse.target.type==TargetType.formElement&&(!(mainMenuOpen||keyboardDialogOpen)||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
 		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
 		if(d!=' ') form.focusType(.form.ElementType.entrybox);
@@ -2148,7 +2154,7 @@ final class SacScene: Scene{
 	// (see Controller.updateMenuPause)
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
-		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","rrus",gameEngineOptionsFormTag);
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","poki","rrus",gameEngineOptionsFormTag);
 	}
 
 	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (forms igop and iggo) and in
@@ -2237,7 +2243,7 @@ final class SacScene: Scene{
 		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
 		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","etar", // (graphics, not in sacengine)
 		                 "sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
-		                 "poki","tpok","tpmc"); // (keyboard, compatibility: TODO)
+		                 "tpmc"); // (compatibility: TODO)
 	}
 	// the SacForm of a subform element of an options form
 	SacForm!DagonBackend subformSacForm(int formIndex,int elementIndex){
@@ -2427,6 +2433,24 @@ final class SacScene: Scene{
 		setOptionsElements(cast(int)forms.length-1);
 	}
 	void gameOptionsChanged(int formIndex,int elementIndex){
+		if(forms[formIndex].sacForm.tag=="poki"){ // keyboard (ikop): OK goes back to the options (Sacrifice.exe 0x4508f5)
+			if(forms[formIndex].elements[elementIndex].id=="koki"){
+				forms.length=0;
+				formsReplaced();
+				openGameOptions();
+				return;
+			}
+			keyboardElementClicked(formIndex,elementIndex);
+			return;
+		}
+		if(forms[formIndex].sacForm.tag=="pogi"&&forms[formIndex].elements[elementIndex].id=="poki"){
+			rememberMenuFocus();
+			forms.length=0;
+			forms~=sacFormInstance!DagonBackend("poki");
+			formsReplaced();
+			updateKeyboardLists();
+			return;
+		}
 		if(forms[formIndex].sacForm.tag==gameEngineOptionsFormTag){ // Engine Options: OK goes back to the options
 			if(forms[formIndex].elements[elementIndex].id==gameEngineOptionsOkId){
 				forms.length=0;
@@ -2497,6 +2521,8 @@ final class SacScene: Scene{
 	}
 	void showOptionsSubform(char[4] subform){
 		optionsSubform=subform;
+		info.keyboardListsShown=subform=="TPOK";
+		if(info.keyboardListsShown) updateKeyboardLists();
 		foreach(i,ref element;forms[0].elements.data)
 			if(element.type==.form.ElementType.form&&element.parent==0)
 				element.visible=subformElementId(0,cast(int)i)==subform;
@@ -2533,6 +2559,7 @@ final class SacScene: Scene{
 					break;
 				}
 				if(id=="vrpc"){ openAudioDeviceForm(); break; } // change provider
+				if(keyboardElementClicked(formIndex,elementIndex)) break;
 				optionsElementChanged(formIndex,elementIndex);
 				break;
 			case "tlfd": // defaults?
@@ -2623,8 +2650,254 @@ final class SacScene: Scene{
 
 	// --persist-settings: the settings of the Options screens that changed are written to the settings file (see persistSettings)
 	Options savedOptions; // (the settings when they were read or saved last)
+	// Options, Keyboard (kopt in the main menu, ikop in the game; Sacrifice.exe 0x40e340): Control Keys (keym) and Command Bindings
+	// (keyo) list the keys; clicking a line asks for a key (kbct: Press Key To Bind, Cancel, Remove Binding); Add New Binding (key+)
+	// first asks for the command (nbnd: categories clst, commands slst); Reset To Default (keyr) asks (kbr?). As the original, a key is
+	// bound to one command only, and a command keeps the new key and at most one of its previous keys (Hotkeys.bind). With
+	// --persist-settings, changed bindings are written to the --hotkeys file (a new hotkeys.txt if there is none) when the settings are
+	// saved; after Reset To Default, the previous file is kept as a backup if it had other bindings
+	bool hotkeysChanged=false, hotkeysReset=false;
+	Bindable keyboardAction; // (the command whose key is asked for)
+	string keyboardParameter;
+	BindableCategory keyboardCategory;
+	Bindable[] keyboardControlRows; // (lines of Control Keys: the original's, and sacengine's when they have keys)
+	CommandKeys[] keyboardCommandRows; // (lines of Command Bindings)
+	Bindable[] keyboardCategoryRows; // (lines of the commands of a category)
+	@property bool keyboardCaptureOpen(){ return forms.length&&forms[$-1].sacForm.tag=="tcbk"; }
+	@property bool keyboardDialogOpen(){ return forms.length>1&&!!forms[$-1].sacForm.tag.among("tcbk","dnbn","?rbk")&&!mainMenuOpen; }
+	static immutable BindableCategory[] keyboardCategories=[BindableCategory.orders,BindableCategory.miscellaneous,
+		BindableCategory.formations,BindableCategory.taunts,BindableCategory.creationSpells,BindableCategory.spells,
+		BindableCategory.neutralSpells,BindableCategory.controlKeys]; // (Control Keys: also sacengine's, e.g. Move Up)
+	void updateKeyboardLists(){
+		static void setLines(ref KeyboardList list,scope void delegate(scope void delegate(const(char)[])) lines){
+			list.lines.length=0;
+			list.numLines=0;
+			lines((const(char)[] line){
+				if(list.numLines) list.lines~='\n';
+				foreach(c;line) list.lines~=c;
+				list.numLines++;
+			});
+			if(list.selection>=list.numLines) list.selection=-1;
+		}
+		keyboardControlRows=[];
+		foreach(i,bindable;controlKeys) if(i<6||options.hotkeys.keysOf(bindable).length) keyboardControlRows~=bindable;
+		setLines(info.keyboardLists[0],(scope dg){
+			foreach(bindable;keyboardControlRows) dg(bindableText(bindable)~"\t"~keysText(options.hotkeys.keysOf(bindable)));
+		});
+		keyboardCommandRows=[];
+		foreach(category;keyboardCategories) if(category!=BindableCategory.controlKeys) foreach(bindable;categoryBindables(category))
+			foreach(ref command;options.hotkeys.commands)
+				if(command.action==bindable&&command.keys.length) keyboardCommandRows~=command;
+		foreach(ref command;options.hotkeys.commands) // (others, e.g. Send Chat Message with a text)
+			if(command.keys.length&&!isControlKey(command.action)&&!keyboardCommandRows.canFind!(c=>c.action==command.action&&c.parameter==command.parameter))
+				keyboardCommandRows~=command;
+		setLines(info.keyboardLists[1],(scope dg){
+			foreach(ref command;keyboardCommandRows){
+				auto name=bindableText(command.action);
+				if(command.parameter.length) name~=" \""~command.parameter~"\"";
+				dg(name~"\t"~keysText(command.keys));
+			}
+		});
+		setLines(info.keyboardLists[2],(scope dg){ foreach(category;keyboardCategories) dg(categoryText(category)); });
+		setLines(info.keyboardLists[3],(scope dg){ foreach(bindable;keyboardCategoryRows) dg(bindableText(bindable)); });
+	}
+	KeyboardList* keyboardList(int formIndex,char[4] id){
+		auto index=Renderer!DagonBackend.keyboardListIndex(id);
+		int first,last;
+		if(index==-1||!Renderer!DagonBackend.keyboardListsForm(forms[formIndex].sacForm,info,first,last)||index<first||index>=last) return null;
+		return &info.keyboardLists[index];
+	}
+	void updateKeyboardScrollbars(){ // (knobs from the scroll)
+		foreach(formIndex,ref form;forms.data){
+			foreach(ref element;form.elements.data){
+				auto list=keyboardList(cast(int)formIndex,element.id);
+				if(!list) continue;
+				element.knobSteps=max(1,list.scrollMax);
+				element.knobPosition=list.scrollMax?float(list.scroll)/list.scrollMax:0.0f;
+			}
+		}
+	}
+	// mouse button pressed on a list: a line, or the scrollbar (as a slider)
+	bool keyboardListPressed(int formIndex,int elementIndex){
+		auto id=forms[formIndex].elements[elementIndex].id;
+		auto list=keyboardList(formIndex,id);
+		if(!list) return false;
+		Vector2f position,size;
+		if(!Renderer!DagonBackend.keyboardListBox(forms[formIndex].sacForm,id,position,size)) return false;
+		auto mouse=lobbyMousePosition(formIndex);
+		if(mouse.x>=position.x+size.x){
+			pressSlider(formIndex,elementIndex);
+			return false;
+		}
+		if(mouse.x<position.x) return false;
+		auto line=Renderer!DagonBackend.keyboardListLineAt(*list,size,mouse.y-position.y);
+		if(line==-1) return true;
+		list.selection=line;
+		playFormSound(FormSound.click);
+		switch(Renderer!DagonBackend.keyboardListIndex(id)){
+			case 0: askKey(keyboardControlRows[line],null); break; // Control Keys
+			case 1: askKey(keyboardCommandRows[line].action,keyboardCommandRows[line].parameter); break; // Command Bindings
+			case 2: // categories: their commands
+				keyboardCategory=keyboardCategories[line];
+				keyboardCategoryRows=categoryBindables(keyboardCategory);
+				info.keyboardLists[3].selection=-1;
+				info.keyboardLists[3].scroll=0;
+				updateKeyboardLists();
+				break;
+			case 3: // a command: its key
+				auto action=keyboardCategoryRows[line];
+				forms.length=forms.length-1; // (closes nbnd)
+				formsReplaced();
+				askKey(action,null);
+				break;
+			default: break;
+		}
+		return true;
+	}
+	void askKey(Bindable action,string parameter){
+		keyboardAction=action;
+		keyboardParameter=parameter;
+		rememberMenuFocus();
+		forms~=sacFormInstance!DagonBackend("tcbk");
+		formsReplaced();
+	}
+	void closeKeyboardDialog(){
+		if(forms.length<=1) return;
+		forms.length=forms.length-1;
+		formsReplaced();
+		updateKeyboardLists();
+	}
+	// kbct: the first key pressed (not Ctrl or Shift, which are taken as modifiers; Sacrifice.exe 0x40e392) is bound
+	bool keyboardCaptureControl(){
+		if(!keyboardCaptureOpen) return false;
+		foreach(keycode,count;keyDown){
+			if(!count||keycode.among(KEY_LCTRL,KEY_RCTRL,KEY_LSHIFT,KEY_RSHIFT)) continue;
+			if(keycode==KEY_CAPSLOCK&&options.hotkeys.capsIsCtrl&&ctrlPressed()) continue;
+			Modifiers modifiers;
+			if(ctrlPressed()&&keycode!=KEY_CAPSLOCK) modifiers|=Modifiers.ctrl;
+			if(shiftPressed()) modifiers|=Modifiers.shift;
+			options.hotkeys.bind(keyboardAction,keyboardParameter,ModKeycode(modifiers,cast(int)keycode));
+			hotkeysChanged=true;
+			keyDown[]=0;
+			playFormSound(FormSound.click);
+			closeKeyboardDialog();
+			selectKeyboardCommand(keyboardAction,keyboardParameter);
+			return true;
+		}
+		return false;
+	}
+	void selectKeyboardCommand(Bindable action,string parameter){ // (the changed line, in view; as 0x40e5cd)
+		auto index=isControlKey(action)?0:1;
+		auto list=&info.keyboardLists[index];
+		list.selection=-1;
+		if(index==0){
+			foreach(i,bindable;keyboardControlRows) if(bindable==action) list.selection=cast(int)i;
+		}else{
+			foreach(i,ref command;keyboardCommandRows) if(command.action==action&&command.parameter==parameter) list.selection=cast(int)i;
+		}
+		if(list.selection==-1) return;
+		if(list.selection<list.scroll) list.scroll=list.selection;
+		Vector2f position,size;
+		foreach(ref form;forms.data){
+			if(!Renderer!DagonBackend.keyboardListBox(form.sacForm,Renderer!DagonBackend.keyboardListIds[index],position,size)) continue;
+			auto rows=Renderer!DagonBackend.keyboardListRows(size);
+			if(list.selection>=list.scroll+rows) list.scroll=list.selection-rows+1;
+		}
+	}
+	// buttons and list scrollbars of the keyboard options (main menu subform TPOK, in the game ikop)
+	bool keyboardElementClicked(int formIndex,int elementIndex){
+		auto element=&forms[formIndex].elements[elementIndex];
+		if(auto list=keyboardList(formIndex,element.id)){ // (scrollbar)
+			import std.math: round;
+			list.scroll=cast(int)round(element.knobPosition*list.scrollMax);
+			return true;
+		}
+		switch(element.id){
+			case "+yek": // Add New Binding
+				rememberMenuFocus();
+				keyboardCategoryRows=[];
+				foreach(i;2..4) info.keyboardLists[i]=KeyboardList.init;
+				forms~=sacFormInstance!DagonBackend("dnbn");
+				formsReplaced();
+				updateKeyboardLists();
+				return true;
+			case "ryek": // Reset To Default
+				rememberMenuFocus();
+				if("?rbk" !in formTexts) (cast(string[char[4]])formTexts)["?rbk"]="Reset all key bindings to the default?"; // (not in the WADs)
+				forms~=sacFormInstance!DagonBackend("?rbk");
+				formsReplaced();
+				return true;
+			default: return false;
+		}
+	}
+	void keyboardDialogChanged(int formIndex,int elementIndex){
+		auto element=&forms[formIndex].elements[elementIndex];
+		switch(forms[formIndex].sacForm.tag){
+			case "tcbk": // press a key
+				if(element.id=="-yek"){ // Remove Binding
+					options.hotkeys.unbind(keyboardAction,keyboardParameter);
+					hotkeysChanged=true;
+					foreach(i;0..2) info.keyboardLists[i].selection=-1;
+				}
+				if(element.id.among("-yek","yeki")) closeKeyboardDialog(); // (yeki: Cancel)
+				break;
+			case "dnbn": // choose a command
+				if(auto list=keyboardList(formIndex,element.id)){ // (scrollbar)
+					import std.math: round;
+					list.scroll=cast(int)round(element.knobPosition*list.scrollMax);
+					break;
+				}
+				if(element.id=="yeki") closeKeyboardDialog(); // Cancel
+				break;
+			case "?rbk": // reset to default?
+				if(element.id=="__ko"){
+					options.hotkeys=defaultHotkeys();
+					hotkeysChanged=hotkeysReset=true;
+					foreach(ref list;info.keyboardLists) list.selection=-1;
+				}
+				if(element.id.among("__ko","lcnc")) closeKeyboardDialog();
+				break;
+			default: break;
+		}
+	}
+	void saveHotkeys(){
+		if(!hotkeysChanged) return;
+		import std.file: exists, readText, write, rename, copy;
+		import std.conv: text;
+		auto filename=options.hotkeyFilename;
+		bool newFile=!filename.length;
+		if(newFile){ // (a file that is not used yet: hotkeys.txt, or hotkeys2.txt, ...)
+			filename="hotkeys.txt";
+			for(int i=2;exists(filename);i++) filename=text("hotkeys",i,".txt");
+		}
+		try{
+			if(hotkeysReset&&exists(filename)){ // (a backup of other bindings)
+				auto previous=readText(filename);
+				auto defaults=defaultHotkeys();
+				auto parsed=parseHotkeys(previous);
+				if(formatHotkeys(parsed)!=formatHotkeys(defaults)){
+					string backup=filename~".backup";
+					for(int i=2;exists(backup);i++) backup=text(filename,".backup",i);
+					copy(filename,backup);
+				}
+			}
+			auto temporary=filename~".tmp";
+			write(temporary,formatHotkeys(options.hotkeys));
+			rename(temporary,filename);
+			hotkeysChanged=hotkeysReset=false;
+			if(newFile){
+				options.hotkeyFilename=filename;
+				persistSettings(options.settingsFile,["--hotkeys="~filename]);
+			}
+		}catch(Exception e){
+			import std.stdio: stderr;
+			stderr.writeln("error: could not save the hotkeys to '",filename,"': ",e.msg);
+		}
+	}
+
 	void saveUserSettings(){
 		if(!options.persistSettings) return;
+		saveHotkeys();
 		auto lines=changedUserSettingLines(options,savedOptions);
 		if(!lines.length) return;
 		try{
@@ -2910,7 +3183,7 @@ final class SacScene: Scene{
 			return;
 		}
 		deferClicksOnMovedMouse();
-		surrenderHotkeyPressed=surrenderHotkeyControl(); // (before the game menu, also while it is open)
+		surrenderHotkeyPressed=!keyboardCaptureOpen&&surrenderHotkeyControl(); // (before the game menu, also while it is open)
 		bool captured=triggerControl(dt);
 		if(captured){
 			// Modal trigger input and local history must not click through into game controls.
@@ -2974,7 +3247,10 @@ final class SacScene: Scene{
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
 				break;
-			case "pogi","oggi",gameEngineOptionsFormTag: // options in the game, graphics, Engine Options
+			case "tcbk","dnbn","?rbk": // keyboard: press a key, choose a command, reset to default?
+				if(elementIndex<forms[formIndex].elements.length) keyboardDialogChanged(formIndex,elementIndex);
+				break;
+			case "pogi","oggi","poki",gameEngineOptionsFormTag: // options in the game, graphics, keyboard, Engine Options
 				if(elementIndex<forms[formIndex].elements.length) gameOptionsChanged(formIndex,elementIndex);
 				break;
 			case "unmg","rrus","jbom","tsih": // game menu, surrender?, mission objectives, speech history
@@ -3038,6 +3314,7 @@ final class SacScene: Scene{
 					pressSlider(formIndex,elementIndex);
 				if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
+				if(mouseButtonDown[MB_LEFT]&&keyboardListPressed(formIndex,elementIndex)) skipRelease=true;
 				if(form.sacForm.tag=="ybol"&&element.type==.form.ElementType.picture&&isLobbyPressPicture(element.id)){
 					if(lobbyElementClicked(elementIndex)) playMenuActionSound();
 					lobbyPressHandled=anyUp==0;
@@ -3049,6 +3326,8 @@ final class SacScene: Scene{
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
 			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
 				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
+			if(auto list=keyboardList(formIndex,element.id))
+				list.scroll=min(max(list.scroll-lobbyWheelRows*eventManager.mouseWheelY,0),list.scrollMax);
 			if(mbUp!=0&&!scrollbarPressed&&!skipRelease){
 				if(elementIndex==form.activeIndex){
 					if(element.activate()){
