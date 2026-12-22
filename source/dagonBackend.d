@@ -8,7 +8,7 @@ import dlib.math.portable;
 import options,util;
 import std.stdio;
 import std.algorithm, std.range, std.exception, std.typecons, std.conv;
-import core.time: Duration, seconds, MonoTime;
+import core.time: Duration, seconds, msecs, MonoTime;
 
 import lobby;
 import sacobject, sacspell, mrmm, nttData, sacmap, levl, state, form, sacform, controller, network;
@@ -4191,17 +4191,42 @@ final class SacScene: Scene{
 		auto window=DagonBackend.app.window;
 		if(SDL_GetWindowFlags(window)&SDL_WINDOW_MAXIMIZED) return;
 		SDL_SetWindowSize(window,max(1,cast(int)(width*options.scale)),max(1,cast(int)(height*options.scale)));
+		checkingWindowSize=true;
+		windowSizeCheckEnd=MonoTime.currTime+500.msecs;
+	}
+	// The window manager can give the window another size than the one asked for (e.g. a tiled window keeps its size). SDL does
+	// not always notice (X11, seen with SDL 2.0.10 to 2.26.5: it reports the size asked for until the window is resized again),
+	// so for a moment the size is taken from the window itself, then SDL gets that size if it still has another one.
+	bool checkingWindowSize=false;
+	MonoTime windowSizeCheckEnd;
+	void checkWindowSize(){
+		if(!checkingWindowSize) return;
+		int actualWidth,actualHeight;
+		if(!DagonBackend.actualWindowSize(actualWidth,actualHeight)){
+			checkingWindowSize=false;
+			return;
+		}
+		eventManager.windowWidth=actualWidth;
+		eventManager.windowHeight=actualHeight;
+		if(MonoTime.currTime<windowSizeCheckEnd) return;
+		checkingWindowSize=false;
+		if(DagonBackend.isFullscreen) return;
+		auto window=DagonBackend.app.window;
+		int sdlWidth,sdlHeight;
+		SDL_GetWindowSize(window,&sdlWidth,&sdlHeight);
+		if(sdlWidth!=actualWidth||sdlHeight!=actualHeight) SDL_SetWindowSize(window,actualWidth,actualHeight);
 	}
 
 	override void onViewUpdate(Duration dt){
 		camera.width=width;
 		camera.height=height;
+		updateWindowScale();
+		checkWindowSize();
 		info.windowWidth=eventManager.windowWidth;
 		info.windowHeight=eventManager.windowHeight;
 		centerViewport=options.centerViewport;
 		info.centerViewport=centerViewport;
 		info.hudScaling=info.height/480.0f;
-		updateWindowScale();
 		updateScreenScaling();
 		// NTT mode takes priority if both modes are requested.
 		if(options.enableLights) dynamicLighting.update!DagonBackend(this);
@@ -5363,6 +5388,36 @@ static:
 		return !!(SDL_GetWindowFlags(app.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP));
 	}
 	void grabFocus(){ SDL_RaiseWindow(app.window); }
+	// the size of the window according to the X server (false: not X11, or not available)
+	bool actualWindowSize(out int width,out int height){
+		version(linux){
+			import core.sys.posix.dlfcn;
+			import core.stdc.config: c_ulong;
+			alias XGetGeometry=extern(C) int function(void* display,c_ulong drawable,c_ulong* root,int* x,int* y,uint* width,uint* height,uint* borderWidth,uint* depth);
+			static XGetGeometry getGeometry=null;
+			static bool loaded=false;
+			if(!loaded){
+				loaded=true;
+				if(auto libX11=dlopen("libX11.so.6",RTLD_LAZY)) getGeometry=cast(XGetGeometry)dlsym(libX11,"XGetGeometry");
+			}
+			if(!getGeometry) return false;
+			union Info{
+				SDL_SysWMinfo info;
+				ubyte[256] padding; // (the struct is larger in newer versions of SDL)
+			}
+			Info wm;
+			wm.padding[]=0;
+			SDL_GetVersion(&wm.info.version_);
+			if(SDL_GetWindowWMInfo(app.window,&wm.info)!=SDL_TRUE||wm.info.subsystem!=SDL_SYSWM_X11) return false;
+			c_ulong root;
+			int x,y;
+			uint w,h,borderWidth,depth;
+			if(!getGeometry(wm.info.info.x11.display,wm.info.info.x11.window,&root,&x,&y,&w,&h,&borderWidth,&depth)) return false;
+			width=cast(int)w;
+			height=cast(int)h;
+			return true;
+		}else return false;
+	}
 	void captureMouse(){ SDL_SetWindowGrab(app.window, SDL_TRUE); }
 	bool isMouseCaptured(){ return !!SDL_GetWindowGrab(app.window); }
 	void releaseMouse(){ SDL_SetWindowGrab(app.window, SDL_FALSE); }
