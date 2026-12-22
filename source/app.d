@@ -762,6 +762,12 @@ int run(string[] args){
 		Options scenarioOptions=options;
 		Options multiplayerOptions=options;
 		multiplayerOptions.lobby=true;
+		// multiplayerOptions is used for all games of the menu: without this, Join after Create hosted another game, and Local or
+		// Create after Join could still use the address (as Lobby.tryConnect does what these two options say)
+		void setMultiplayerConnection(bool host){
+			multiplayerOptions.host=host;
+			multiplayerOptions.joinIP=""; // (set by joinFromMainMenu)
+		}
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
@@ -791,6 +797,7 @@ int run(string[] args){
 			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
+				setMultiplayerConnection(options.host); // (with --host=0 as host that accepts observers)
 				multiplayerOptions.lobby=true; // (a local game stops in the lobby, computer players can be added)
 				multiplayerOptions.numSlots=max(multiplayerOptions.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
 				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
@@ -798,15 +805,15 @@ int run(string[] args){
 				return true;
 			},
 			hostGame: (){
-				if(!multiplayerOptions.host){
-					multiplayerOptions.host=true;
-					multiplayerOptions.numSlots=2; // (as --host)
-				}
+				if(!multiplayerOptions.host) multiplayerOptions.numSlots=2; // (as --host)
+				setMultiplayerConnection(true);
 				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				startLobby(multiplayerOptions);
 				return true;
 			},
 			joinGame: (string address){
+				if(joiningLobby||lobby) return false;
+				setMultiplayerConnection(false);
 				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				return joinFromMainMenu(address,multiplayerOptions);
 			},
