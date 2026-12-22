@@ -903,7 +903,12 @@ final class SacMap(B){
 	// next (updateEdgeMeshes)
 	void setMapBottom(bool enableMapBottom){
 		if(this.enableMapBottom==enableMapBottom||!meshes.length) return;
-		foreach(ref mesh;meshes) if(mesh) B.destroyTerrainMesh(mesh);
+		foreach(i;0..meshes.length){
+			auto mesh=meshes[i];
+			if(!mesh) continue;
+			foreach(ref other;meshes[i..$]) if(other is mesh) other=null; // (textures can share a mesh, destroy it only once)
+			B.destroyTerrainMesh(mesh);
+		}
 		foreach(ref chunk;fallingLandChunkMeshes.data){ // (made again by updateFallingLandChunkMeshes)
 			foreach(ref mesh;chunk.topMeshes) if(mesh) B.destroyTerrainMesh(mesh);
 			foreach(ref mesh;chunk.bottomMeshes) if(mesh) B.destroyTerrainMesh(mesh);
