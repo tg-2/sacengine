@@ -14897,10 +14897,8 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 			if(target&&state.movingObjectById!((ref obj,side)=>obj.side==side,()=>false)(target,object.side))
 				target=0;
 		}
-		bool shooting;
-		if(ra.tag==SpellTag.scarabShoot) shooting=!target||object.rangedMeleeAttackDistance(state)^^2<boxBoxDistanceSqr(hitbox,targetHitbox);
-		else shooting=object.creatureStats.mana>=ra.manaCost; // 0x494466, cast_check: shoot while the shot can be paid for (also in melee contact), otherwise melee
-		if(shooting) return object.shoot(ra,targetId,state);
+		if(!target||object.rangedMeleeAttackDistance(state)^^2<boxBoxDistanceSqr(hitbox,targetHitbox))
+			return object.shoot(ra,targetId,state);
 	}
 	auto targetDistance=(position-meleeHitboxCenter).xy.length;
 	if(target||!object.moveWithinRange(movementPosition,2.8f*targetDistance,state,!object.isMeleeAttacking(state),false,false,targetId)){
