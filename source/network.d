@@ -768,8 +768,7 @@ abstract class ConnectionImpl: Connection{
 		data[packet.size..$]=0;
 		if(isHeaderType(packet.type)){
 			if(rawData.length==0) rawData.length=packet.rawDataSize;
-			assert(rawDataIndex<rawData.length);
-			rawDataIndex+=tryReceive(rawData.data[rawDataIndex..$]);
+			if(rawDataIndex<rawData.length) rawDataIndex+=tryReceive(rawData.data[rawDataIndex..$]); // (the raw data can be empty)
 			if(rawDataIndex==rawData.length)
 				ready_=true;
 		}else ready_=true;
