@@ -575,33 +575,33 @@ struct Renderer(B){
 	SacVolcanoLava!B volcanoLava;
 	SacVolcanoLava!B createVolcanoLava(){
 		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
+		auto mat=B.makeMaterial(B.volcanoMaterialBackend);
 		mat.blending=B.Blending.Transparent;
 		mat.energy=10.0f;
 		mat.diffuse=texture;
-		auto frames=typeof(return).createMeshes();
-		return SacVolcanoLava!B(texture,mat,frames);
+		auto mesh=typeof(return).createMesh();
+		return SacVolcanoLava!B(texture,mat,mesh);
 	}
 	SacVolcanoCloud!B volcanoCloud;
 	SacVolcanoCloud!B createVolcanoCloud(){
 		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
+		auto mat=B.makeMaterial(B.volcanoMaterialBackend);
 		mat.blending=B.Blending.Transparent;
 		mat.energy=1.0f;
 		mat.diffuse=texture;
-		auto frames=typeof(return).createMeshes();
-		return SacVolcanoCloud!B(texture,mat,frames);
+		auto mesh=typeof(return).createMesh();
+		return SacVolcanoCloud!B(texture,mat,mesh);
 	}
 	SacVolcanoSpatter!B volcanoSpatter;
 	SacVolcanoSpatter!B createVolcanoSpatter(){
 		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
+		auto mat=B.makeMaterial(B.volcanoMaterialBackend);
 		mat.depthWrite=false;
 		mat.blending=B.Blending.Transparent;
 		mat.energy=10.0f;
 		mat.diffuse=texture;
-		auto frames=typeof(return).createMeshes();
-		return SacVolcanoSpatter!B(texture,mat,frames);
+		auto mesh=typeof(return).createMesh();
+		return SacVolcanoSpatter!B(texture,mat,mesh);
 	}
 	SacTornado!B tornado;
 	SacTornado!B createTornado(){
@@ -1114,7 +1114,7 @@ struct Renderer(B){
 	SacFrozenGround!B frozenGround;
 	SacFrozenGround!B createFrozenGround(){
 		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
+		auto mat=B.makeMaterial(B.frozenGroundMaterialBackend);
 		mat.depthWrite=false;
 		mat.blending=B.Blending.Transparent;
 		mat.energy=10.0f;
@@ -3393,20 +3393,21 @@ struct Renderer(B){
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.frozenGrounds.length){
 					auto mat=self.frozenGround.material;
+					self.widgetRenderer.prepare(state); // (the map table of the current frame)
 					mat.bind(rc);
 					mat.backend.setTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),rc); // TODO: don't create rotation matrix
 					scope(success) mat.unbind(rc);
+					auto mapTable=&self.widgetRenderer.mapTable;
+					B.setEffectTerrain(mat,mapTable.table,mapTable.columns,mapTable.rows,state.map.n,state.map.m);
 					auto mesh=self.frozenGround.mesh;
 					foreach(ref frozenGround;objects.frozenGrounds.data){
-						auto maxRadius=frozenGround.maxRadius;
-						auto minRadius=frozenGround.minRadius;
-						auto curRadius=frozenGround.curRadius;
-						mesh.prepare(frozenGround.center,minRadius,curRadius,maxRadius,state,0.5f);
+						self.frozenGround.setParameters(frozenGround.center,frozenGround.minRadius,frozenGround.curRadius,frozenGround.maxRadius);
 						mesh.render(rc);
 					}
 				}
 				}else{
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.volcanos.length){
+					self.widgetRenderer.prepare(state); // (the map table of the current frame)
 					foreach(ref volcano;objects.volcanos.data){
 						if(volcano.frame<volcano.volcanoFrame) continue;
 						auto eruptFrame=volcano.frame-volcano.volcanoFrame;
@@ -3417,19 +3418,19 @@ struct Renderer(B){
 							auto mat=self.volcanoLava.material;
 							mat.bind(rc);
 							scope(success) mat.unbind(rc);
-							auto mesh=self.volcanoLava.getFrame(eruptFrame,remaining);
 							mat.backend.setTransformation(position,Quaternionf.identity(),rc);
-							mesh.render(rc);
+							self.volcanoLava.setParameters(position,eruptFrame,remaining);
+							self.volcanoLava.mesh.render(rc);
 						}
 						{
-							auto alpha=min(1.0f,1.1f*eruptFrame/self.volcanoLava.numExtendFrames)*min(1.0f,max(0.0f,remaining)/updateFPS);
+							auto alpha=min(1.0f,1.1f*eruptFrame/self.volcanoCloud.fadeFrames)*min(1.0f,max(0.0f,remaining)/updateFPS);
 							auto mat=self.volcanoCloud.material;
 							mat.bind(rc);
 							scope(success) mat.unbind(rc);
 							mat.backend.setAlpha(alpha);
-							auto mesh=self.volcanoCloud.getFrame(eruptFrame);
 							mat.backend.setTransformation(position,Quaternionf.identity(),rc);
-							mesh.render(rc);
+							self.volcanoCloud.setParameters(position,eruptFrame);
+							self.volcanoCloud.mesh.render(rc);
 						}
 						{
 							auto mat=self.volcanoSpatter.material;
@@ -3440,8 +3441,10 @@ struct Renderer(B){
 								mat.unbind(rc);
 							}
 							mat.backend.setTransformation(position,Quaternionf.identity(),rc);
-							auto mesh=self.volcanoSpatter.prepare(position,eruptFrame,state);
-							mesh.render(rc);
+							auto mapTable=&self.widgetRenderer.mapTable;
+							B.setEffectTerrain(mat,mapTable.table,mapTable.columns,mapTable.rows,state.map.n,state.map.m);
+							self.volcanoSpatter.setParameters(position,eruptFrame);
+							self.volcanoSpatter.mesh.render(rc);
 						}
 					}
 				}

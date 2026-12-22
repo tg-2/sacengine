@@ -3068,13 +3068,36 @@ struct SacFrozenGround(B){
 		return B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Stra.FLDR/txtr.FLDR/icec.TXTR"));
 	}
 	B.Material material;
-	B.GroundPatch mesh;
+	B.Mesh mesh;
 	enum numSegmentsU=32;
 	enum numSegmentsV=32;
 	enum numRepetitionsU=12;
 	enum numRepetitionsV=6;
-	static B.GroundPatch createMesh(){
-		return B.makeGroundPatch(numSegmentsU,numSegmentsV,numRepetitionsU,numRepetitionsV);
+	enum floatHeight=0.5f;
+	// static grid of rings (va_Vertex = (segment j, ring i, 0)); the vertex shader (dagon FrozenGroundBackend) puts
+	// it on the terrain
+	static B.Mesh createMesh(){
+		enum u=numSegmentsU,v=numSegmentsV;
+		auto mesh=B.makeMesh((u+1)*(v+1),2*u*v);
+		foreach(i;0..v){
+			foreach(j;0..u){
+				mesh.indices[2*(i*u+j)]=[i*(u+1)+j,(i+1)*(u+1)+j,(i+1)*(u+1)+j+1];
+				mesh.indices[2*(i*u+j)+1]=[i*(u+1)+j,(i+1)*(u+1)+j+1,i*(u+1)+j+1];
+			}
+		}
+		foreach(i;0..v+1){
+			foreach(j;0..u+1){
+				mesh.vertices[i*(u+1)+j]=Vector3f(j,i,0.0f);
+				mesh.normals[i*(u+1)+j]=Vector3f(0.0f,0.0f,1.0f);
+				mesh.texcoords[i*(u+1)+j]=Vector2f(float(numRepetitionsU)*j/u,0.0f);
+			}
+		}
+		B.finalizeMesh(mesh);
+		return mesh;
+	}
+	// (the material is bound) one frozen ground
+	void setParameters(Vector3f center,float minRadius,float curRadius,float maxRadius){
+		B.setFrozenGround(center,minRadius,curRadius,maxRadius,floatHeight,numSegmentsU,numSegmentsV,numRepetitionsV);
 	}
 }
 
@@ -3483,54 +3506,64 @@ struct SacVolcano(B){
 	}
 }
 
-B.Mesh[][] makeVolcanoLavaMeshes(B)(Vector3f[4] knots,float[4] radii,int numGeometryFrames,bool extend,
-                                      int nU,int nV,int uRepeat,int numRings=24,int numSegments=24){
-	auto meshes=new B.Mesh[][](numGeometryFrames,nU*nV);
+// surface of revolution around a cubic Bezier curve
+B.Mesh makeBezierTubeMesh(B)(Vector3f[4] knots,float[4] radii,int uRepeat,int numRings=24,int numSegments=24){
 	assert(uRepeat>=2&&uRepeat%2==0&&numSegments%uRepeat==0);
-	auto mirrorPeriod=numSegments/uRepeat;
-	foreach(f,ref geometry;meshes){
-		auto t0=extend?1.0f-cast(float)f/(numGeometryFrames-1):0.0f;
-		foreach(textureFrame,ref mesh;geometry){
-			auto frameU=cast(int)textureFrame%nU, frameV=cast(int)textureFrame/nU;
-			auto uTexel=0.5f/(256.0f/nU), vTexel=0.5f/(256.0f/nV);
-			auto u0=cast(float)frameU/nU+uTexel, v0=cast(float)frameV/nV+vTexel;
-			auto u1=cast(float)(frameU+1)/nU-uTexel, v1=cast(float)(frameV+1)/nV-vTexel;
-			auto uw=u1-u0, vh=v1-v0;
-			mesh=B.makeMesh((numRings+1)*(numSegments+1),2*numRings*numSegments);
-			int numFaces=0;
-			void addFace(uint[3] face...){
-				mesh.indices[numFaces++]=face;
-			}
-			int idx(int i,int j){
-				return (numSegments+1)*i+j;
-			}
-			foreach(i;0..numRings+1){
-				auto s=cast(float)i/numRings;
-				auto t=t0+(1.0f-t0)*s;
-				auto b=1.0f-t;
-				auto p=b*b*b*knots[0]+3.0f*b*b*t*knots[1]+3.0f*b*t*t*knots[2]+t*t*t*knots[3];
-				auto r=b*b*b*radii[0]+3.0f*b*b*t*radii[1]+3.0f*b*t*t*radii[2]+t*t*t*radii[3];
-				auto v=v0+vh*s;
-				foreach(j;0..numSegments+1){
-					auto φ=0.5f*pi!float+2.0f*pi!float*j/numSegments;
-					auto repetition=j/mirrorPeriod;
-					auto m=j%mirrorPeriod;
-					if((repetition&1)!=0) m=mirrorPeriod-m;
-					auto u_=u0+uw*(cast(float)m/mirrorPeriod);
-					mesh.vertices[idx(i,j)]=p+r*Vector3f(cos(φ),sin(φ),0.0f);
-					mesh.texcoords[idx(i,j)]=Vector2f(u_,v);
-					if(i!=0&&j!=numSegments){
-						addFace([idx(i,j),idx(i,j+1),idx(i-1,j)]);
-						addFace([idx(i,j+1),idx(i-1,j+1),idx(i-1,j)]);
-					}
-				}
-			}
-			assert(numFaces==2*numRings*numSegments);
-			mesh.generateNormals();
-			B.finalizeMesh(mesh);
+	enum texel=0.5f/256.0f;
+	auto mesh=makeTubeGrid!B(uRepeat,numRings,numSegments);
+	foreach(i;0..numRings+1){
+		auto t=cast(float)i/numRings;
+		auto b=1.0f-t;
+		auto p=b*b*b*knots[0]+3.0f*b*b*t*knots[1]+3.0f*b*t*t*knots[2]+t*t*t*knots[3];
+		auto r=b*b*b*radii[0]+3.0f*b*b*t*radii[1]+3.0f*b*t*t*radii[2]+t*t*t*radii[3];
+		foreach(j;0..numSegments+1){
+			auto φ=0.5f*pi!float+2.0f*pi!float*j/numSegments;
+			auto index=(numSegments+1)*i+j;
+			mesh.vertices[index]=p+r*Vector3f(cos(φ),sin(φ),0.0f);
+			mesh.texcoords[index]=Vector2f(texel,texel)+(1.0f-2.0f*texel)*mesh.texcoords[index];
 		}
 	}
-	return meshes;
+	mesh.generateNormals();
+	B.finalizeMesh(mesh);
+	return mesh;
+}
+// grid of numRings+1 rings: vertices (segment j, ring i, 0), texcoords (u, i/numRings) in [0,1]; u is mirrored in
+// every other one of the uRepeat repetitions
+B.Mesh makeTubeGrid(B)(int uRepeat,int numRings,int numSegments){
+	auto mirrorPeriod=numSegments/uRepeat;
+	auto mesh=B.makeMesh((numRings+1)*(numSegments+1),2*numRings*numSegments);
+	int numFaces=0;
+	int idx(int i,int j){ return (numSegments+1)*i+j; }
+	foreach(i;0..numRings+1){
+		foreach(j;0..numSegments+1){
+			auto repetition=j/mirrorPeriod;
+			auto m=j%mirrorPeriod;
+			if((repetition&1)!=0) m=mirrorPeriod-m;
+			mesh.vertices[idx(i,j)]=Vector3f(j,i,0.0f);
+			mesh.normals[idx(i,j)]=Vector3f(0.0f,0.0f,1.0f);
+			mesh.texcoords[idx(i,j)]=Vector2f(cast(float)m/mirrorPeriod,cast(float)i/numRings);
+			if(i!=0&&j!=numSegments){
+				mesh.indices[numFaces++]=[idx(i,j),idx(i,j+1),idx(i-1,j)];
+				mesh.indices[numFaces++]=[idx(i,j+1),idx(i-1,j+1),idx(i-1,j)];
+			}
+		}
+	}
+	assert(numFaces==2*numRings*numSegments);
+	return mesh;
+}
+
+// the lava, the smoke and the spatter of Volcano are surfaces of revolution; the meshes are static grids, the vertex
+// shader (dagon VolcanoBackend) computes the positions from Bezier curves of the height and the radius
+B.Mesh makeVolcanoMesh(B)(int uRepeat,int numRings,int numSegments){
+	auto mesh=makeTubeGrid!B(uRepeat,numRings,numSegments);
+	B.finalizeMesh(mesh);
+	return mesh;
+}
+Vector4f volcanoTextureFrame(int frame,int nU,int nV){ // offset, size
+	auto uTexel=0.5f/(256.0f/nU), vTexel=0.5f/(256.0f/nV);
+	auto u0=cast(float)(frame%nU)/nU+uTexel, v0=cast(float)(frame/nU)/nV+vTexel;
+	auto u1=cast(float)(frame%nU+1)/nU-uTexel, v1=cast(float)(frame/nU+1)/nV-vTexel;
+	return Vector4f(u0,v0,u1-u0,v1-v0);
 }
 
 struct SacVolcanoLava(B){
@@ -3539,11 +3572,10 @@ struct SacVolcanoLava(B){
 		return B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/sprt.TXTR"));
 	}
 	B.Material material;
-	B.Mesh[][] frames;
-	static immutable Vector3f[4] knots=[Vector3f(0.0f,0.0f,310.0f),Vector3f(0.0f,0.0f,262.0f),
-	                                    Vector3f(0.0f,0.0f,265.0f),Vector3f(0.0f,0.0f,-5.0f)];
-	static immutable float[4] radii=[140.0f,2.0f,20.0f,10.0f];
-	enum numExtendFrames=16;
+	B.Mesh mesh;
+	static immutable Vector2f[4] knots=[Vector2f(310.0f,140.0f),Vector2f(262.0f,2.0f),
+	                                    Vector2f(265.0f,20.0f),Vector2f(-5.0f,10.0f)]; // height, radius
+	enum extendFrames=updateFPS;
 	enum nU=4,nV=2;
 	enum uRepeat=2;
 	enum numRings=48;
@@ -3551,20 +3583,12 @@ struct SacVolcanoLava(B){
 	static assert(numSegments%uRepeat==0);
 	enum numTextureFrames=nU*nV;
 	enum textureFrameDelay=4;
-	static B.Mesh[][] createMeshes(){
-		return makeVolcanoLavaMeshes!B(knots,radii,numExtendFrames,true,nU,nV,uRepeat,numRings,numSegments);
-	}
-	B.Mesh getFrame(int eruptFrame,float remaining){
-		int geometry;
-		if(remaining<updateFPS)
-			geometry=cast(int)((numExtendFrames-1)*max(0.0f,remaining)/updateFPS);
-		else if(eruptFrame<updateFPS)
-			geometry=eruptFrame*(numExtendFrames-1)/updateFPS;
-		else geometry=numExtendFrames-1;
-		if(geometry<0) geometry=0;
-		if(geometry>=numExtendFrames) geometry=numExtendFrames-1;
+	static B.Mesh createMesh(){ return makeVolcanoMesh!B(uRepeat,numRings,numSegments); }
+	// (the material is bound)
+	void setParameters(Vector3f position,int eruptFrame,float remaining){
+		auto extension=min(1.0f,max(0.0f,min(eruptFrame,remaining)/extendFrames)); // (at the end it retracts)
 		auto textureFrame=(eruptFrame/textureFrameDelay)%numTextureFrames;
-		return frames[geometry][textureFrame];
+		B.setVolcano(position,knots,1.0f-extension,false,numSegments,numRings,volcanoTextureFrame(textureFrame,nU,nV));
 	}
 }
 
@@ -3574,10 +3598,9 @@ struct SacVolcanoCloud(B){
 		return B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Pyro.FLDR/txtr.FLDR/vsmk.TXTR"));
 	}
 	B.Material material;
-	B.Mesh[] frames;
-	static immutable Vector3f[4] knots=[Vector3f(0.0f,0.0f,318.0f),Vector3f(0.0f,0.0f,293.0f),
-	                                    Vector3f(0.0f,0.0f,325.0f),Vector3f(0.0f,0.0f,268.0f)];
-	static immutable float[4] radii=[246.0f,190.0f,137.0f,52.0f];
+	B.Mesh mesh;
+	static immutable Vector2f[4] knots=[Vector2f(318.0f,246.0f),Vector2f(293.0f,190.0f),
+	                                    Vector2f(325.0f,137.0f),Vector2f(268.0f,52.0f)]; // height, radius
 	enum nU=4,nV=4;
 	enum uRepeat=4;
 	enum numRings=24;
@@ -3585,12 +3608,13 @@ struct SacVolcanoCloud(B){
 	static assert(numSegments%uRepeat==0);
 	enum numTextureFrames=nU*nV;
 	enum textureCycleTicks=120;
-	static B.Mesh[] createMeshes(){
-		return makeVolcanoLavaMeshes!B(knots,radii,1,false,nU,nV,uRepeat,numRings,numSegments)[0];
-	}
-	B.Mesh getFrame(int frame){
+	enum fadeFrames=16;
+	static B.Mesh createMesh(){ return makeVolcanoMesh!B(uRepeat,numRings,numSegments); }
+	// (the material is bound)
+	void setParameters(Vector3f position,int frame){
 		auto m=frame%textureCycleTicks;
-		return frames[cast(int)(m*(2.0f/15.0f))];
+		auto textureFrame=cast(int)(m*(2.0f/15.0f));
+		B.setVolcano(position,knots,0.0f,false,numSegments,numRings,volcanoTextureFrame(textureFrame,nU,nV));
 	}
 }
 
@@ -3600,8 +3624,8 @@ struct SacVolcanoSpatter(B){
 		return B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Pyro.FLDR/txtr.FLDR/sptr.TXTR"));
 	}
 	B.Material material;
-	B.Mesh[] frames;
-	enum numRings=24;
+	B.Mesh mesh;
+	enum numRings=23;
 	enum numSegments=64;
 	enum uRepeat=8;
 	static assert(numSegments%uRepeat==0);
@@ -3633,67 +3657,19 @@ struct SacVolcanoSpatter(B){
 			default: return 0.0f;
 		}
 	}
-	static void profile(float p,float s,out float radius,out float lift){
-		auto q=time(p);
-		radius=bezier(s,knotRadius(0,q),knotRadius(1,q),knotRadius(2,q),knotRadius(3,q))*1.1f;
-		lift=bezier(s,knotLift(0,q),knotLift(1,q),knotLift(2,q),knotLift(3,q))*1.1f+0.25f;
-	}
 	static int textureFrame(int eruptFrame){
 		auto p=cast(float)(eruptFrame%pulseTicks)/pulseTicks;
 		return min(numTextureFrames-1,cast(int)(numTextureFrames*p));
 	}
-	static B.Mesh[] createMeshes(){
-		auto frames=new B.Mesh[](numTextureFrames);
-		auto mirrorPeriod=numSegments/uRepeat;
-		foreach(textureFrame,ref mesh;frames){
-			auto frameU=textureFrame%nU, frameV=textureFrame/nU;
-			auto uTexel=0.5f/(256.0f/nU), vTexel=0.5f/(256.0f/nV);
-			auto u0=cast(float)frameU/nU+uTexel, v0=cast(float)frameV/nV+vTexel;
-			auto u1=cast(float)(frameU+1)/nU-uTexel, v1=cast(float)(frameV+1)/nV-vTexel;
-			auto uw=u1-u0, vh=v1-v0;
-			mesh=B.makeMesh(numRings*(numSegments+1),2*(numRings-1)*numSegments);
-			int numFaces=0;
-			int idx(int i,int j){ return (numSegments+1)*i+j; }
-			foreach(i;0..numRings){
-				auto s=cast(float)i/(numRings-1);
-				auto v=v0+vh*(1.0f-s);
-				foreach(j;0..numSegments+1){
-					mesh.vertices[idx(i,j)]=Vector3f(0.0f,0.0f,0.0f);
-					auto repetition=j/mirrorPeriod;
-					auto m=j%mirrorPeriod;
-					if((repetition&1)!=0) m=mirrorPeriod-m;
-					auto u=u0+uw*(cast(float)m/mirrorPeriod);
-					mesh.texcoords[idx(i,j)]=Vector2f(u,v);
-					if(i!=0&&j!=numSegments){
-						mesh.indices[numFaces++]=[idx(i,j),idx(i,j+1),idx(i-1,j)];
-						mesh.indices[numFaces++]=[idx(i,j+1),idx(i-1,j+1),idx(i-1,j)];
-					}
-				}
-			}
-			assert(numFaces==2*(numRings-1)*numSegments);
-			mesh.generateNormals();
-			B.finalizeMesh(mesh);
-		}
-		return frames;
-	}
-	B.Mesh prepare(TState)(Vector3f position,int eruptFrame,TState state){
-		auto mesh=frames[textureFrame(eruptFrame)];
-		auto p=cast(float)(eruptFrame%pulseTicks)/pulseTicks;
-		foreach(i;0..numRings){
-			auto s=cast(float)i/(numRings-1);
-			float radius,lift;
-			profile(p,s,radius,lift);
-			foreach(j;0..numSegments+1){
-				auto φ=0.5f*pi!float+2.0f*pi!float*j/numSegments;
-				auto local=Vector3f(radius*cos(φ),radius*sin(φ),0.0f);
-				auto world=Vector3f(position.x+local.x,position.y+local.y,0.0f);
-				local.z=state.getHeight(world)-position.z+lift;
-				mesh.vertices[(numSegments+1)*i+j]=local;
-			}
-		}
-		mesh.generateNormals();
-		B.finalizeMesh(mesh);
-		return mesh;
+	static B.Mesh createMesh(){ return makeVolcanoMesh!B(uRepeat,numRings,numSegments); }
+	// (the material is bound, with the terrain)
+	void setParameters(Vector3f position,int eruptFrame){
+		auto q=time(cast(float)(eruptFrame%pulseTicks)/pulseTicks);
+		Vector2f[4] knots; // height above the terrain, radius
+		foreach(knot;0..4) knots[knot]=Vector2f(knotLift(knot,q)*1.1f+0.25f,knotRadius(knot,q)*1.1f);
+		auto frame=volcanoTextureFrame(textureFrame(eruptFrame),nU,nV);
+		frame.y+=frame.w; frame.w=-frame.w; // (upside down)
+		B.setVolcano(position,knots,0.0f,true,numSegments,numRings,frame);
 	}
 }
 
@@ -4235,7 +4211,7 @@ struct SacBuildingPortal(B){
 		knots[3].x=0.75f*fadeRadius*cos(phases[2]+phases[1]);
 		knots[3].y=0.75f*fadeRadius*cos(phases[0]+phases[3]);
 		float[4] radii=[fadeRadius,0.5f*fadeRadius,0.25f*fadeRadius,0.05f*fadeRadius];
-		return makeVolcanoLavaMeshes!B(knots,radii,1,false,1,1,uRepeat,numRings,numSegments)[0][0];
+		return makeBezierTubeMesh!B(knots,radii,uRepeat,numRings,numSegments);
 	}
 	static B.Mesh[] createMeshes(){
 		auto result=new B.Mesh[](numFrames);
