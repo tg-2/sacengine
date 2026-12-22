@@ -47,7 +47,7 @@ struct SacFormPart(B){
 
 // half a texel cut from the texture rectangles of the form parts at both sides, so that they do not pick up the neighboring
 // texels when the forms are drawn scaled with linear filtering; 0 when the forms are drawn pixel-perfectly at their native
-// size into a texture (Options.pixelPerfectForms), set before the forms are created
+// size into a texture (Options.pixelPerfectForms; when it changes, the forms are made again, see SacForm.rebuildAll)
 float formTexelInset=0.0f;
 
 enum FormFont{
@@ -839,6 +839,14 @@ final class SacForm(B){
 		this.tag=tag;
 		this.form=form;
 		enforce(!!form);
+		build();
+		allForms~=this;
+	}
+	// all forms made so far (cached or not), so that their meshes can be made again (rebuildAll)
+	private static SacForm!B[] allForms;
+	// the meshes of the elements (they depend on formTexelInset)
+	private void build(){
+		sacElements=[];
 		auto title=!!(form.flags&FormFlags.title)?formTextFromTag(form.title):null;
 		auto background=!!(form.flags&FormFlags.background1);
 		auto border=!!(form.flags&FormFlags.border);
@@ -851,6 +859,11 @@ final class SacForm(B){
 		foreach(i,ref e;form.elements){
 			sacElements~=makeSacFormElement!B(globalOffset,size,e,to!int(i));
 		}
+	}
+	// formTexelInset changed (pixel-perfect forms switched in Engine Options): the meshes of all forms are made again, in place, so
+	// that the form states that use them stay valid (the elements are the same; the old meshes belong to the asset manager)
+	static void rebuildAll(){
+		foreach(form;allForms.dup) form.build();
 	}
 
 	static SacForm!B[char[4]] sacForms;

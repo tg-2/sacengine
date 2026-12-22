@@ -203,7 +203,7 @@ final class SacScene: Scene{
 	@property ref SpellType spellbookTab(){ return info.spellbookTab; }
 	Renderer!DagonBackend renderer;
 	DynamicLighting dynamicLighting;
-	bool hdrActive=false; // (options.enableHdr when the game started)
+	bool hdrActive=false; // (options.enableHdr for the lighting of the map, see setupMapEnvironment)
 	void switchSpellbookTab(SpellType newTab){
 		if(spellbookTab==newTab) return;
 		if(audio) audio.playSound("okub");
@@ -431,13 +431,7 @@ final class SacScene: Scene{
 		deferredEnvPass.landFloorTexture=0;
 		deferredEnvPass.landTintTexture=0;
 		if(state){
-			// (HDR lighting: as when the map was loaded, see createMaterial; a change in Engine Options applies from the next game)
-			hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
-			Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
-			                                     ambientFactor: options.ambientFactor,
-			                                     enableFog: options.enableFog,
-			                                     enableHdr: options.enableHdr};
-			renderer.setupEnvironment(envOpt,state.current.map);
+			setupMapEnvironment();
 			deferredEnvPass.landFloorTexture=state.current.map.lightFloor.tex;
 			deferredEnvPass.landTintTexture=state.current.map.color.tex;
 			auto landEnv=&state.current.map.envi;
@@ -449,6 +443,19 @@ final class SacScene: Scene{
 			mapThemePending=true; // (the map music starts once the map is visible, see startMapTheme)
 		}
 		foreach(mod;activeMods) mod.stateChanged(this);
+	}
+
+	// lighting of the map (also when HDR lighting is switched in Engine Options during the game)
+	void setupMapEnvironment(){
+		hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
+		if(!state) return;
+		auto map=state.current.map;
+		Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
+		                                     ambientFactor: options.ambientFactor,
+		                                     enableFog: options.enableFog,
+		                                     enableHdr: options.enableHdr};
+		renderer.setupEnvironment(envOpt,map);
+		if(map.material) DagonBackend.setTerrainMaterial(map.material,map,options.enableHdr);
 	}
 
 	// the music of the map starts when the map is shown: once the game has started (not while the loading screen
@@ -546,7 +553,7 @@ final class SacScene: Scene{
 		centerViewport=options.centerViewport;
 		info.centerViewport=centerViewport;
 		info.hudScaling=info.height/480.0f;
-		if(options.scaleToFit) screenScaling=super.screenScaling=min(float(eventManager.windowWidth)/width,float(eventManager.windowHeight)/height);
+		updateScreenScaling();
 		initializeMouse();
 		Renderer!DagonBackend.InitOpt initOpt={
 			freetypeFonts: options.freetypeFonts,
@@ -2210,7 +2217,7 @@ final class SacScene: Scene{
 			case "rcsm": options.maxScarTextures=value; break;
 			case "amag": options.gamma=0.001f*value; updateGamma(); break;
 			case "~scl": options.scale=0.01f*value; break; // (applied by onViewUpdate)
-			case "~asp": options.aspectDistortion=aspectDistortion=0.01f*value; break;
+			case "~asp": options.aspectDistortion=0.01f*value; updateProjection(); break;
 			case "~glb": options.glowBrightness=0.01f*value; glow.brightness=options.glowBrightness; break;
 			case "~csz": options.cursorSize=value?value:-1; break;
 			case "~xhs": options.xmenuHiddenScale=0.01f*value; break;
@@ -2366,7 +2373,7 @@ final class SacScene: Scene{
 					WorldTexture.filter=options.textureFilter;
 					setElementText(*element,textureFilterText(options.textureFilter));
 					break;
-				// Engine Options (applied at once unless the mouseover text says otherwise)
+				// Engine Options (all applied at once)
 				case "~cpm":
 					options.captureMouse=element.checked;
 					if(state){
@@ -2377,11 +2384,11 @@ final class SacScene: Scene{
 				case "~fos": options.focusOnStart=element.checked; break;
 				case "~stf": options.scaleToFit=element.checked; break; // (applied by onViewUpdate)
 				case "~ctv": options.centerViewport=element.checked; break; // (applied by onViewUpdate)
-				case "~ftf": options.freetypeFonts=element.checked; break; // (after restarting)
-				case "~ppf": options.pixelPerfectForms=element.checked; break; // (after restarting)
+				case "~ftf": options.freetypeFonts=element.checked; renderer.setFreetypeFonts(options.freetypeFonts); break;
+				case "~ppf": options.pixelPerfectForms=element.checked; renderer.setPixelPerfectForms(options.pixelPerfectForms); break;
 				case "~obo": options.objectivesOverlay=element.checked; break;
 				case "~xmn": options.xmenu=element.checked; break;
-				case "~hdr": options.enableHdr=element.checked; break; // (from the next game, see setState)
+				case "~hdr": options.enableHdr=element.checked; setupMapEnvironment(); break;
 				case "~lit":
 					options.enableLights=element.checked;
 					if(!options.enableLights) dynamicLighting.clear();
@@ -2389,7 +2396,7 @@ final class SacScene: Scene{
 				case "~ntl": options.enableNttLighting=deferredEnvPass.enableNttLighting=element.checked; break;
 				case "~glw": options.enableGlow=element.checked; glow.enabled=options.enableGlow; break;
 				case "~sao": options.enableSSAO=element.checked; ssao.enabled=options.enableSSAO; break;
-				case "~mpb": options.enableMapBottom=element.checked; break; // (from the next game)
+				case "~mpb": options.enableMapBottom=element.checked; if(state) state.current.map.setMapBottom(options.enableMapBottom); break;
 				case "~lbm": options.lobbyMusic=element.checked; break;
 				case "~lbt": options.lobbyTunnel=element.checked; break;
 				case "~ffl":
@@ -2397,10 +2404,11 @@ final class SacScene: Scene{
 					DagonBackend.formFilter=cast(.FormFilter)options.formFilter;
 					setElementText(*element,formFilterText(options.formFilter));
 					break;
-				case "~smr": // (after restarting)
+				case "~smr":
 					int next=shadowMapResolutions[0];
 					foreach(resolution;shadowMapResolutions) if(resolution>options.shadowMapResolution){ next=resolution; break; }
 					options.shadowMapResolution=next;
+					setShadowMapResolution(options.shadowMapResolution);
 					setElementText(*element,shadowMapResolutionText(options.shadowMapResolution));
 					break;
 				default: result=false; break;
@@ -4151,6 +4159,40 @@ final class SacScene: Scene{
 		}
 	}
 
+	// scale of the image in the window: fits the window (--scale-to-fit) or --scale; the viewport (Scene.screenScaling) and the
+	// transformation of the mouse (info.screenScaling, info.xOffset, info.yOffset) use the same value
+	void updateScreenScaling(){
+		auto scaling=options.scaleToFit?min(float(eventManager.windowWidth)/width,float(eventManager.windowHeight)/height):options.scale;
+		screenScaling=super.screenScaling=scaling;
+	}
+	// as Scene.prepareViewport, but with the offsets of the image in the window computed with signed numbers: without
+	// --scale-to-fit, the image can be larger than the window (eventManager.windowWidth is unsigned, so the image was moved out
+	// of the window, the screen was black)
+	override void prepareViewport(Framebuffer b=null,bool move=false){
+		if(b||!move) return super.prepareViewport(b,move);
+		glEnable(GL_SCISSOR_TEST);
+		int width=cast(int)(this.width*screenScaling), height=cast(int)(this.height*screenScaling);
+		int windowWidth=cast(int)eventManager.windowWidth, windowHeight=cast(int)eventManager.windowHeight;
+		int xOffset=centerViewport?(windowWidth-width)/2:0;
+		int yOffset=centerViewport?(windowHeight-height)/2:windowHeight-height;
+		glScissor(xOffset,yOffset,width,height);
+		glViewport(xOffset,yOffset,width,height);
+		if(environment) glClearColor(environment.backgroundColor.r,environment.backgroundColor.g,environment.backgroundColor.b,0.0f);
+	}
+	// --scale changed in Engine Options: the window gets the size of the image at that scale (as when sacengine starts), once the
+	// slider is no longer dragged (the window changing under the mouse would move the slider)
+	float windowScale=float.nan; // (--scale of the window's size)
+	void updateWindowScale(){
+		import std.math: isNaN;
+		if(isNaN(windowScale)) windowScale=options.scale; // (the window was made with this size)
+		if(options.scale==windowScale||eventManager.mouseButtonPressed[MB_LEFT]) return;
+		windowScale=options.scale;
+		if(DagonBackend.isFullscreen) return;
+		auto window=DagonBackend.app.window;
+		if(SDL_GetWindowFlags(window)&SDL_WINDOW_MAXIMIZED) return;
+		SDL_SetWindowSize(window,max(1,cast(int)(width*options.scale)),max(1,cast(int)(height*options.scale)));
+	}
+
 	override void onViewUpdate(Duration dt){
 		camera.width=width;
 		camera.height=height;
@@ -4159,8 +4201,8 @@ final class SacScene: Scene{
 		centerViewport=options.centerViewport;
 		info.centerViewport=centerViewport;
 		info.hudScaling=info.height/480.0f;
-		if(options.scaleToFit) screenScaling=super.screenScaling=min(float(info.windowWidth)/width,float(info.windowHeight)/height);
-		else screenScaling=options.scale;
+		updateWindowScale();
+		updateScreenScaling();
 		// NTT mode takes priority if both modes are requested.
 		if(options.enableLights) dynamicLighting.update!DagonBackend(this);
 		super.onViewUpdate(dt);
@@ -4756,7 +4798,12 @@ final class SacScene: Scene{
 		WorldTexture.filter=options.textureFilter;
 		updateGamma();
 		// (Engine Options)
-		aspectDistortion=options.aspectDistortion;
+		updateProjection(); // (--scale: by onViewUpdate)
+		renderer.setFreetypeFonts(options.freetypeFonts);
+		renderer.setPixelPerfectForms(options.pixelPerfectForms);
+		setupMapEnvironment();
+		if(state) state.current.map.setMapBottom(options.enableMapBottom);
+		setShadowMapResolution(options.shadowMapResolution);
 		glow.enabled=options.enableGlow;
 		glow.brightness=options.glowBrightness;
 		ssao.enabled=options.enableSSAO;
@@ -4767,6 +4814,28 @@ final class SacScene: Scene{
 			if(options.captureMouse) DagonBackend.captureMouse();
 			else if(!DagonBackend.isFullscreen) DagonBackend.releaseMouse();
 		}
+	}
+	// projection of the 3D view with the aspect distortion (--aspect-distortion; as Scene's constructor)
+	void updateProjection(){
+		aspectDistortion=options.aspectDistortion;
+		rc3d.projectionMatrix=perspectiveMatrix(62.0f,cast(float)width/cast(float)height*aspectDistortion,0.1f,10000.0f);
+		if(triggerProjectionValid) triggerUnshakenProjection=rc3d.projectionMatrix;
+	}
+	// resolution of the shadow maps (--shadow-map-resolution): the depth texture of the cascades gets the new size
+	void setShadowMapResolution(int resolution){
+		shadowMapResolution=resolution;
+		if(!shadowMap||shadowMap.size==resolution) return;
+		shadowMap.size=resolution;
+		GLint savedFramebuffer;
+		glGetIntegerv(GL_FRAMEBUFFER_BINDING,&savedFramebuffer);
+		glBindTexture(GL_TEXTURE_2D_ARRAY,shadowMap.depthTexture);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_DEPTH_COMPONENT24,resolution,resolution,3,0,GL_DEPTH_COMPONENT,GL_FLOAT,null);
+		glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+		foreach(GLint i;0..cast(GLint)shadowMap.framebuffer.length){
+			glBindFramebuffer(GL_FRAMEBUFFER,shadowMap.framebuffer[i]);
+			glFramebufferTextureLayer(GL_FRAMEBUFFER,GL_DEPTH_ATTACHMENT,shadowMap.depthTexture,0,i);
+		}
+		glBindFramebuffer(GL_FRAMEBUFFER,savedFramebuffer);
 	}
 	void updateGamma(){
 		if(!gammaFilter) return;
@@ -6017,17 +6086,23 @@ static:
 	Material createMaterial(SacMap!DagonBackend map){
 		auto mat=makeMaterial(scene.terrainMaterialBackend);
 		mat.roughness=1.0f;
-		if(scene.options.enableHdr){
+		setTerrainMaterial(mat,map,scene.options.enableHdr);
+		return mat;
+	}
+	// the terrain material for HDR lighting or not (the material's defaults otherwise, see GenericMaterial and TerrainBackend2)
+	void setTerrainMaterial(Material mat,SacMap!DagonBackend map,bool enableHdr){
+		if(enableHdr){
 			auto specu=0.1f*map.envi.landscapeSpecularity;
 			mat.specular=Color4f(specu*map.envi.specularityRed/255.0f,specu*map.envi.specularityGreen/255.0f,specu*map.envi.specularityBlue/255.0f);
 			mat.metallic=0.1f;
 			mat.energy=0.05;
-			if(map.tileset==Tileset.james) mat.detailFactor=0.0f;
+			mat.detailFactor=map.tileset==Tileset.james?0.0f:1.5e-4f;
 		}else{
+			mat.specular=Color4f(1.0f,1.0f,1.0f,1.0f);
 			mat.metallic=0.0f;
 			mat.energy=0.0f;
+			mat.detailFactor=1.5e-4f;
 		}
-		return mat;
 	}
 
 	Material createMaterial(SacSoul!DagonBackend soul){

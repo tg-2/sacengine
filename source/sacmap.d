@@ -884,6 +884,20 @@ final class SacMap(B){
 		scarPool.changedSlots.length=0;
 	}
 
+	// the underside of the map switched in Engine Options during the game: the meshes of the terrain (and those of the falling
+	// land chunks) are made again as when the map was loaded, the changed edges are applied to them again when they are drawn
+	// next (updateEdgeMeshes)
+	void setMapBottom(bool enableMapBottom){
+		if(this.enableMapBottom==enableMapBottom||!meshes.length) return;
+		foreach(ref mesh;meshes) if(mesh) B.destroyTerrainMesh(mesh);
+		foreach(ref chunk;fallingLandChunkMeshes.data){ // (made again by updateFallingLandChunkMeshes)
+			foreach(ref mesh;chunk.topMeshes) if(mesh) B.destroyTerrainMesh(mesh);
+			foreach(ref mesh;chunk.bottomMeshes) if(mesh) B.destroyTerrainMesh(mesh);
+			if(chunk.edgeMesh) B.destroyTerrainMesh(chunk.edgeMesh);
+		}
+		fallingLandChunkMeshes.length=0;
+		makeMeshes(enableMapBottom);
+	}
 	void makeMeshes(bool enableMapBottom){
 		this.enableMapBottom=enableMapBottom;
 		auto detailLayers=iota(numMapTextures).map!(t=>t<dti.length&&dti[t]<details.length?cast(int)dti[t]:-1).array;
