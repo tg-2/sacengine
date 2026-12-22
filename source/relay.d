@@ -59,7 +59,7 @@ final class RelayLink{
 		return newPeers.removeFront();
 	}
 	void send(int peer,scope ubyte[] data){
-		if(alive&&data.length) control.send(Packet.relayData(peer,data.length),data); // (no empty raw data: see ConnectionImpl.receiveData)
+		if(alive&&data.length) control.send(Packet.relayData(peer,data.length),data);
 	}
 	void closePeer(int peer){
 		peers.remove(peer);
