@@ -1336,23 +1336,42 @@ void serialized(T)(T value,scope void delegate(scope ubyte[] data) dg)if(is(T==c
 	dg(data.data);
 }
 
-uint crc32(T)(ref T value)if(!is(T==class)){
+// CRC32 of serialized data: the many small parts (single values) are collected in a buffer and hashed in blocks
+// (same result as hashing them one by one)
+struct CRC32Sink{
 	import std.digest.crc;
 	CRC32 crc;
-	crc.start();
-	serialize!((scope ubyte[] data){ copy(data,&crc); })(value);
-	auto result=crc.finish();
-	static assert(result.sizeof==uint.sizeof);
-	return *cast(uint*)&result;
+	ubyte[4096] buffer=void;
+	size_t used=0;
+	void start(){ crc.start(); used=0; }
+	void put(scope const(ubyte)[] data){
+		if(used+data.length>buffer.length){
+			flush();
+			if(data.length>buffer.length){ crc.put(data); return; }
+		}
+		auto dst=buffer.ptr+used,src=data.ptr; // (most parts are a few bytes: a loop instead of a runtime call)
+		foreach(i;0..data.length) dst[i]=src[i];
+		used+=data.length;
+	}
+	void flush(){ crc.put(buffer[0..used]); used=0; }
+	uint finish(){
+		flush();
+		auto result=crc.finish();
+		static assert(result.sizeof==uint.sizeof);
+		return *cast(uint*)&result;
+	}
+}
+
+uint crc32(T)(ref T value)if(!is(T==class)){
+	CRC32Sink sink;
+	sink.start();
+	serialize!((scope ubyte[] data){ sink.put(data); })(value);
+	return sink.finish();
 }
 
 uint crc32(T)(T value)if(is(T==class)){ // TODO: get rid of code duplication
-	import std.digest.crc;
-	// CRC32 crc;
-	static CRC32 crc; crc=CRC32.init; // hack to avoid a closure
-	crc.start();
-	serialize!((scope ubyte[] data){ copy(data,&crc); })(value);
-	auto result=crc.finish();
-	static assert(result.sizeof==uint.sizeof);
-	return *cast(uint*)&result;
+	static CRC32Sink sink; // hack to avoid a closure
+	sink.start();
+	serialize!((scope ubyte[] data){ sink.put(data); })(value);
+	return sink.finish();
 }
