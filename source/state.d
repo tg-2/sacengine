@@ -8826,6 +8826,8 @@ struct ObjectManager(B){
 	Array!Id ids;
 	Objects!(B,RenderMode.opaque) opaqueObjects;
 	Objects!(B,RenderMode.transparent) transparentObjects;
+	Array!SoundEvent soundEvents; // sounds of the game state, sorted by id (see addSoundEvent)
+	int lastSoundEventId=0;
 	mixin Assign;
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B))in{
 		assert(object.id==0);
@@ -32720,6 +32722,7 @@ final class ObjectState(B){ // (update logic)
 			//cachedState=null;
 		}+/
 		frame+=1;
+		updateSoundEvents(this);
 		frameprof.beginStep();
 		proximity.start();
 		sid.startVision();
@@ -34621,8 +34624,72 @@ int getSoundDuration(B)(char[4] sound,ObjectState!B state){
 	if(duration!=-1) return duration;
 	return B.getSoundDuration(sound);
 }
+// sounds of the game state: the state records which sounds play (and since when); the audio backend reconciles them with
+// what it plays every frame, so sounds are right after a rollback, start at the right point when frames are caught up
+// and can be moved or stopped later through their id
+enum SoundEventFlags:ubyte{
+	none=0,
+	flat=1, // not positional (2D), heard by one side (or by all sides if side is -1)
+	loop=2, // plays until stopped
+}
+struct SoundEvent{
+	int id;
+	char[4] sample;
+	int startFrame;
+	int duration; // frames (getSoundDuration: fixed reference durations for localized samples), int.max for loops
+	int side=-1; // flat sounds: the side that hears it (-1: all sides)
+	int object=0; // the sound follows this object (0: none)
+	Vector3f position=Vector3f(0.0f,0.0f,0.0f); // if it follows no object
+	float gain=1.0f;
+	SoundEventFlags flags;
+	// the event is removed from the state at startFrame+duration: the backend lets a sound play out (e.g. a longer localized
+	// voice, --voice-folder) if its event ended this way, but stops it if its event is removed earlier (stopSound, rollback)
+	bool endsNaturallyBy(int frame)const{ return duration!=int.max&&frame>=startFrame+duration; }
+}
+int addSoundEvent(B)(char[4] sample,int side,int object,Vector3f position,float gain,SoundEventFlags flags,ObjectState!B state){
+	if(sample!in samps) return 0;
+	auto duration=flags&SoundEventFlags.loop?int.max:getSoundDuration(sample,state);
+	if(duration<=0) return 0;
+	auto id=++state.obj.lastSoundEventId;
+	state.obj.soundEvents~=SoundEvent(id,sample,state.frame,duration,side,object,position,gain,flags);
+	return id;
+}
+// index of the sound event with this id, -1 if there is none (the events are sorted by id)
+ptrdiff_t soundEventIndex(B)(int id,ObjectState!B state){
+	auto events=state.obj.soundEvents.data;
+	size_t l=0,r=events.length;
+	while(l<r){
+		auto m=l+(r-l)/2;
+		if(events[m].id<id) l=m+1;
+		else r=m;
+	}
+	return l<events.length&&events[l].id==id?cast(ptrdiff_t)l:-1;
+}
+void setSoundPosition(B)(int id,Vector3f position,ObjectState!B state){
+	auto i=soundEventIndex(id,state);
+	if(i!=-1) state.obj.soundEvents[i].position=position;
+}
+void stopSound(B)(int id,ObjectState!B state){
+	auto i=soundEventIndex(id,state);
+	if(i==-1) return;
+	auto events=&state.obj.soundEvents;
+	foreach(j;i+1..events.length) (*events)[j-1]=(*events)[j];
+	events.length=events.length-1;
+}
+// removes the sound events that have ended (once per frame)
+void updateSoundEvents(B)(ObjectState!B state){
+	auto events=&state.obj.soundEvents;
+	size_t j=0;
+	foreach(i;0..events.length){
+		if((*events)[i].endsNaturallyBy(state.frame)) continue;
+		if(i!=j) (*events)[j]=(*events)[i];
+		j++;
+	}
+	events.length=j;
+}
+
 void playSound(B)(int side,char[4] sound,ObjectState!B state,float gain=1.0f){
-	static if(B.hasAudio) if(playAudio) B.playSound(side,sound,gain);
+	addSoundEvent(sound,side,0,Vector3f(0.0f,0.0f,0.0f),gain,SoundEventFlags.flat,state);
 }
 void playSoundType(B)(int side,SacObject!B sacObject,SoundType soundType,ObjectState!B state){
 	void playSset(immutable(Sset)* sset){
@@ -34636,16 +34703,14 @@ void playSoundType(B)(int side,SacObject!B sacObject,SoundType soundType,ObjectS
 	if(auto sset=sacObject.meleeSset) playSset(sset);
 }
 auto playSoundAt(bool getDuration=false,B)(char[4] sound,Vector3f position,ObjectState!B state,float gain=1.0f){
-	static if(B.hasAudio) if(playAudio) B.playSoundAt(sound,position,gain);
+	addSoundEvent(sound,-1,0,position,gain,SoundEventFlags.none,state);
 	static if(getDuration) return getSoundDuration(sound,state);
 }
 auto playSoundAtRange(bool getDuration=false,B)(char[4] sound,Vector3f a,Vector3f b,ObjectState!B state,float gain){
 	enum numSounds=8;
-	static if(B.hasAudio) if(playAudio){
-		foreach(k;0..numSounds){
-			auto position=(numSounds-1-k)*1.0f/(numSounds-1)*a+k*1.0f/(numSounds-1)*b;
-			B.playSoundAt(sound,position,gain/numSounds);
-		}
+	foreach(k;0..numSounds){
+		auto position=(numSounds-1-k)*1.0f/(numSounds-1)*a+k*1.0f/(numSounds-1)*b;
+		addSoundEvent(sound,-1,0,position,gain/numSounds,SoundEventFlags.none,state);
 	}
 	static if(getDuration) return getSoundDuration(sound,state);
 }
@@ -34669,7 +34734,7 @@ auto playSpellSoundTypeAt(bool getDuration=false,B,T,L...)(SoundType soundType,T
 }
 
 auto playSoundAt(bool getDuration=false,B)(char[4] sound,int id,ObjectState!B state,float gain=1.0f){
-	static if(B.hasAudio) if(playAudio) B.playSoundAt(sound,id,gain);
+	addSoundEvent(sound,-1,id,Vector3f(0.0f,0.0f,0.0f),gain,SoundEventFlags.none,state);
 	static if(getDuration) return getSoundDuration(sound,state);
 }
 auto playSoundTypeAt(bool getDuration=false,B,T...)(SacObject!B sacObject,int id,SoundType soundType,ObjectState!B state,T limit)if(T.length<=(getDuration?1:0)){
@@ -34692,8 +34757,17 @@ auto playSoundTypeAt(bool getDuration=false,B,T...)(SacObject!B sacObject,int id
 	if(auto sset=sacObject.meleeSset) playSset(sset);
 	static if(getDuration) return duration;
 }
+// stops the sounds that follow the object with this id
 auto stopSoundsAt(B)(int id,ObjectState!B state){
-	static if(B.hasAudio) if(playAudio) B.stopSoundsAt(id);
+	auto events=&state.obj.soundEvents;
+	size_t j=0;
+	foreach(i;0..events.length){
+		if((*events)[i].object==id) continue;
+		if(i!=j) (*events)[j]=(*events)[i];
+		j++;
+	}
+	events.length=j;
+	static if(B.hasAudio) if(playAudio) B.stopSoundsAt(id); // (looping sounds of buildings)
 }
 
 enum CommandType{

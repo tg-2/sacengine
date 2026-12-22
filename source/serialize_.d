@@ -1060,6 +1060,8 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Obj
 void serialize(alias sink)(ref Id id){ serializeStruct!sink(id); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Id)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink)(ref SoundEvent event){ serializeStruct!sink(event); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==SoundEvent)){ deserializeStruct(result,state,data); }
 void serialize(alias sink,B)(ref ObjectManager!B objects){ serializeStruct!sink(objects); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==ObjectManager!B)){ deserializeStruct(result,state,data); }
 
