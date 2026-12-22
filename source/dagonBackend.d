@@ -99,6 +99,73 @@ final class WorldTexture: Texture{
 	override void unbind(){ glBindTexture(GL_TEXTURE_2D,0); }
 }
 
+// Textures of the same size in one GL_TEXTURE_2D_ARRAY (the terrain, see TerrainBackend2), sampled as the WorldTextures
+// they replace: RGBA8, mirrored repeat, mipmaps and the texture filtering option. The mipmaps of changed layers are
+// generated before the next bind.
+final class WorldTextureArray: Owner{
+	GLuint tex;
+	int width,height,numLayers;
+	private bool mipmapsDirty=true;
+	this(Owner o,int width,int height,int numLayers){
+		super(o);
+		this.width=width;
+		this.height=height;
+		this.numLayers=numLayers;
+		glGenTextures(1,&tex);
+		glBindTexture(GL_TEXTURE_2D_ARRAY,tex);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_S,GL_MIRRORED_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_WRAP_T,GL_MIRRORED_REPEAT);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+		glTexImage3D(GL_TEXTURE_2D_ARRAY,0,GL_RGBA8,width,height,numLayers,0,GL_RGBA,GL_UNSIGNED_BYTE,null);
+		glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+	}
+	~this(){ glDeleteTextures(1,&tex); }
+	private ubyte[] scratch; // (RGBA8 data of a layer)
+	// an RGB8 or RGBA8 image of the size of the array
+	void setLayer(int layer,SuperImage image){
+		enforce(0<=layer&&layer<numLayers&&image.width==width&&image.height==height);
+		auto data=image.data;
+		if(image.pixelFormat==PixelFormat.RGBA8){
+			enforce(data.length>=4*width*height);
+		}else{
+			enforce(image.pixelFormat==PixelFormat.RGB8&&data.length>=3*width*height,"unsupported texture format");
+			scratch.length=4*width*height; // (uses GC once per size)
+			foreach(k;0..width*height){
+				scratch[4*k..4*k+3]=data[3*k..3*k+3];
+				scratch[4*k+3]=255;
+			}
+			data=scratch;
+		}
+		glBindTexture(GL_TEXTURE_2D_ARRAY,tex);
+		glTexSubImage3D(GL_TEXTURE_2D_ARRAY,0,0,0,layer,width,height,1,GL_RGBA,GL_UNSIGNED_BYTE,data.ptr);
+		glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+		mipmapsDirty=true;
+	}
+	void bind(){
+		glBindTexture(GL_TEXTURE_2D_ARRAY,tex);
+		if(mipmapsDirty){
+			glGenerateMipmap(GL_TEXTURE_2D_ARRAY);
+			mipmapsDirty=false;
+		}
+		final switch(WorldTexture.filter){ // (as WorldTexture.bind)
+			case TextureFilterMode.point:
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_NEAREST_MIPMAP_NEAREST);
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_NEAREST);
+				break;
+			case TextureFilterMode.bilinear:
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_NEAREST);
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+				break;
+			case TextureFilterMode.trilinear:
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MIN_FILTER,GL_LINEAR_MIPMAP_LINEAR);
+				glTexParameteri(GL_TEXTURE_2D_ARRAY,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+				break;
+		}
+	}
+	void unbind(){ glBindTexture(GL_TEXTURE_2D_ARRAY,0); }
+}
+
 final class SacScene: Scene{
 	//OBJAsset aOBJ;
 	//Texture txta;
@@ -5230,14 +5297,66 @@ static:
 		mesh.dataReady=true;
 		mesh.prepareVAO();
 	}
-	TerrainMesh makeTerrainMesh(size_t numVertices, size_t numFaces){
+	TerrainMesh makeTerrainMesh(size_t numVertices, size_t numFaces, bool withLayers=false){
 		auto m=New!TerrainMesh(scene.assetManager);
 		m.vertices=New!(Vector3f[])(numVertices);
 		m.normals=New!(Vector3f[])(numVertices);
 		m.texcoords=New!(Vector2f[])(numVertices);
 		m.coords=New!(Vector2f[])(numVertices);
+		if(withLayers) m.layers=New!(Vector3f[])(numVertices);
 		m.indices=New!(uint[3][])(numFaces);
 		return m;
+	}
+	void updateTerrainMeshLayers(TerrainMesh mesh,size_t vertexOffset,Vector3f[] layers){
+		if(!mesh||!mesh.canRender||!mesh.lbo) return;
+		glBindBuffer(GL_ARRAY_BUFFER,mesh.lbo);
+		glBufferSubData(GL_ARRAY_BUFFER,vertexOffset*float.sizeof*3,layers.length*float.sizeof*3,layers.ptr);
+	}
+	// texture arrays of the terrain (TerrainBackend2)
+	alias TextureArray=WorldTextureArray;
+	TextureArray makeTextureArray(int width,int height,int numLayers){
+		return New!WorldTextureArray(scene.assetManager,width,height,numLayers);
+	}
+	TextureArray makeTextureArray(SuperImage[] images){
+		if(!images.length) return null;
+		auto array=makeTextureArray(images[0].width,images[0].height,cast(int)images.length);
+		foreach(layer,image;images) array.setLayer(cast(int)layer,image);
+		return array;
+	}
+	void setTextureArrayLayer(TextureArray array,int layer,SuperImage image){ array.setLayer(layer,image); }
+	void destroyTextureArray(ref TextureArray array){
+		if(array) Delete(array);
+		array=null;
+	}
+	int maxTextureArrayLayers(){
+		GLint result;
+		glGetIntegerv(GL_MAX_ARRAY_TEXTURE_LAYERS,&result);
+		return result;
+	}
+	// (the terrain material is bound) the following terrain draws take their textures from the arrays and the layers
+	// of the vertices; a null array is not bound (its layers are not used)
+	void bindTerrainTextureArrays(TextureArray tiles,TextureArray scars,TextureArray details){
+		static void bindAt(int unit,TextureArray array){
+			glActiveTexture(GL_TEXTURE0+unit);
+			if(array) array.bind();
+			else glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+		}
+		bindAt(TerrainBackend2.tileArrayUnit,tiles);
+		bindAt(TerrainBackend2.scarArrayUnit,scars);
+		bindAt(TerrainBackend2.detailArrayUnit,details);
+		glActiveTexture(GL_TEXTURE0);
+		terrainMaterialBackend.setTextureArrays(true);
+	}
+	void unbindTerrainTextureArrays(){
+		terrainMaterialBackend.setTextureArrays(false);
+		static void unbindAt(int unit){
+			glActiveTexture(GL_TEXTURE0+unit);
+			glBindTexture(GL_TEXTURE_2D_ARRAY,0);
+		}
+		unbindAt(TerrainBackend2.tileArrayUnit);
+		unbindAt(TerrainBackend2.scarArrayUnit);
+		unbindAt(TerrainBackend2.detailArrayUnit);
+		glActiveTexture(GL_TEXTURE0);
 	}
 	void finalizeTerrainMesh(TerrainMesh mesh){
 		mesh.dataReady=true;
@@ -5581,6 +5700,9 @@ static:
 	}
 	void modTerrainTexture(SacMap!DagonBackend map,int tile,bool scarred=false){
 		foreach(mod;activeMods) mod.terrainTexture(map,tile,scarred);
+	}
+	void modTerrainTextureArrays(SacMap!DagonBackend map){
+		foreach(mod;activeMods) mod.terrainTextureArrays(map);
 	}
 	void modCreatures(bool opaquePass,ObjectState!DagonBackend state,ref RenderInfo!DagonBackend info,RenderContext rc,
 		ref CreatureOverride!DagonBackend[] overrides){

@@ -39,6 +39,8 @@ abstract class Mod{
 	GeometryPassBackend sceneryBackend(){ return null; }          // opaque pass of static scenery
 	WidgetBackend widgetBackend(){ return null; }                 // opaque pass of widgets (instanced)
 	void terrainTexture(SacMap!B map,int tile,bool scarred){}     // terrain texture about to be drawn (-1: done)
+	void terrainTextureArrays(SacMap!B map){}                    // the tiles about to be drawn from texture arrays
+	                                                             // (tile and scar per vertex, see TerrainBackend2)
 
 	// Models: the original model only, never a replacement model; called after
 	// loading, before the meshes are made (parts, positions and textures may change)

@@ -1349,31 +1349,27 @@ struct Renderer(B){
 			map.shadowMesh.render(rc);
 			if(auto mesh=map.meshes[bottomIndex]) mesh.render(rc);
 			if(auto mesh=map.meshes[edgeIndex]) mesh.render(rc);
-		}else foreach(i,mesh;map.meshes){
-			if(!mesh) continue;
-			if(!rc.shadowMode){
-				B.terrainMaterialBackend.bindDiffuse(map.textures[i]);
-				if(i<map.dti.length && map.dti[i]<map.details.length){
-					assert(!!map.details[map.dti[i]]);
-					B.terrainMaterialBackend.bindDetail(map.details[map.dti[i]]);
-				}else B.terrainMaterialBackend.bindDetail(null);
-				B.terrainMaterialBackend.bindEmission(map.textures[i]);
-				static if(__traits(hasMember,B,"modTerrainTexture")) B.modTerrainTexture(map,cast(int)i);
+		}else{
+			if(map.tileMesh){ // (all tiles in one mesh: the textures come from texture arrays and the layers of the vertices)
+				if(!rc.shadowMode){
+					B.bindTerrainTextureArrays(map.tileTextureArray,map.scarTextureArray,map.detailTextureArray);
+					static if(__traits(hasMember,B,"modTerrainTextureArrays")) B.modTerrainTextureArrays(map);
+				}
+				map.tileMesh.render(rc);
+				if(!rc.shadowMode) B.unbindTerrainTextureArrays();
 			}
-			mesh.render(rc);
-		}
-		if(!(rc.shadowMode&&map.shadowMesh)) foreach(slot;0..map.scarMeshes.length){ // scarred cells
-			auto mesh=map.scarMeshes[slot],texture=map.scarTextures[slot];
-			if(!mesh||!texture) continue;
-			if(!rc.shadowMode){
-				auto baseTile=map.scarPool.slots[slot].baseTile;
-				B.terrainMaterialBackend.bindDiffuse(texture);
-				if(baseTile<map.dti.length && map.dti[baseTile]<map.details.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[baseTile]]);
-				else B.terrainMaterialBackend.bindDetail(null);
-				B.terrainMaterialBackend.bindEmission(texture);
-				static if(__traits(hasMember,B,"modTerrainTexture")) B.modTerrainTexture(map,baseTile,true);
+			foreach(i;bottomIndex..map.meshes.length){ // the bottom and the edge walls
+				auto mesh=map.meshes[i];
+				if(!mesh) continue;
+				if(!rc.shadowMode){
+					B.terrainMaterialBackend.bindDiffuse(map.textures[i]);
+					if(i<map.dti.length && map.dti[i]<map.details.length) B.terrainMaterialBackend.bindDetail(map.details[map.dti[i]]);
+					else B.terrainMaterialBackend.bindDetail(null);
+					B.terrainMaterialBackend.bindEmission(map.textures[i]);
+					static if(__traits(hasMember,B,"modTerrainTexture")) B.modTerrainTexture(map,cast(int)i);
+				}
+				mesh.render(rc);
 			}
-			mesh.render(rc);
 		}
 		if(map.dynamicEdgeMesh){
 			if(!rc.shadowMode){

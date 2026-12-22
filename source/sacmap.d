@@ -707,7 +707,9 @@ final class SacMap(B){
 		B.TerrainMesh edgeMesh;
 	}
 	Array!FallingLandChunkMesh fallingLandChunkMeshes;
-	B.TerrainMesh[] meshes;
+	B.TerrainMesh[] meshes; // by texture: for the tiles (0..bottomIndex) all the same mesh, tileMesh
+	B.TerrainMesh tileMesh; // all tiles, drawn with texture arrays (layers per vertex, see createMeshes)
+	B.TextureArray tileTextureArray,detailTextureArray; // (layers: the tile textures, details)
 	B.TerrainMesh shadowMesh; // the whole terrain in one mesh for the shadow pass, see createShadowMesh
 	B.MinimapMesh[] minimapMeshes;
 	B.Texture[] textures;
@@ -724,9 +726,9 @@ final class SacMap(B){
 	ScarTerrain scarTerrain;
 	ScarView scarView;
 	@property ref ScarPool scarPool(){ return scarView.pool; }
-	Array!(B.Texture) scarTextures; // for each slot of the pool
-	Array!(B.TerrainMesh) scarMeshes; // the cell of the slot, drawn with its texture instead of the tile texture
-	Array!int scarMeshCells;
+	Array!(B.Texture) scarTextures; // for each slot of the pool (falling land chunks, see cellTexture)
+	B.TextureArray scarTextureArray; // the same, one layer per slot (the slots that have a layer, see scarLayers)
+	Array!int scarCells; // the cell shown with the texture of each slot (its vertices have the scar layer), or -1
 
 	this(LMap)(string path,string mapFolder,uint crc32,Levl levl,Envi envi,HMap hmap,TMap tmap,LMap lmap,Side[] sids,NTTs ntts,Trig trig){
 		this.path=path;
@@ -770,6 +772,8 @@ final class SacMap(B){
 		auto mirroredRepeat=iota(numSacMapTextures).map!(i=>i!=skyIndex);
 		textures=zip(chain(mapts,only(edge,edge,sky_,skyb,skyt,sun_,undr)),mirroredRepeat).map!(x=>B.makeTexture(x.expand)).array;
 		details=bumps.map!(B.makeTexture).array;
+		tileTextureArray=B.makeTextureArray(mapts); // (all 64x64, as the scar textures)
+		detailTextureArray=B.makeTextureArray(bumps);
 		// Preserve the original LMAP for --hdr; the new path adds the altitude strip.
 		hdrColor=B.makeTexture(lmap.dup);
 		// Combine the original LMAP and the BGR altitude strip once per map.
@@ -800,7 +804,7 @@ final class SacMap(B){
 	private int cellScarSlot(int j,int i){
 		if(!scarView.initialized||j<0||j>=256||i<0||i>=256) return -1;
 		auto slot=scarPool.cellSlots[256*j+i]-1;
-		if(slot<0||slot>=scarMeshCells.length||scarMeshCells[slot]!=256*j+i) return -1;
+		if(slot<0||slot>=scarCells.length||scarCells[slot]!=256*j+i) return -1;
 		return slot;
 	}
 	B.Texture cellTexture(int j,int i){
@@ -808,60 +812,36 @@ final class SacMap(B){
 		if(slot!=-1&&scarTextures[slot]) return scarTextures[slot];
 		return textures[tiles[j][i]];
 	}
-	private B.TerrainMesh cellScarMesh(int j,int i){
-		auto slot=cellScarSlot(j,i);
-		return slot!=-1?scarMeshes[slot]:null;
-	}
-	// moves the faces of the cell from the mesh of its tile to the mesh of the slot
-	private void attachScarMesh(int slot){
-		auto cell=scarPool.slots[slot].cell;
-		scarMeshCells[slot]=cell;
-		if(cell==-1||!meshes.length) return;
+	// the number of slots with a layer in scarTextureArray (the others show the tile texture)
+	@property int scarLayers(){ return scarTextureArray?scarTextureArray.numLayers:0; }
+	// the scar layer of the vertices of a cell in tileMesh (-1: the tile texture)
+	private void setCellScarLayer(int cell,int slot){
+		if(cell==-1||!tileMesh) return;
 		int j=cell/256,i=cell%256;
 		if(j>=n-1||i>=m-1) return;
 		auto info=terrainTileMeshInfos[j*(m-1)+i];
 		if(!info.numFaces) return;
-		auto mesh=meshes[tiles[j][i]];
-		if(!mesh) return;
-		auto scarMesh=B.makeTerrainMesh(4,info.numFaces);
-		foreach(k;0..4){
-			scarMesh.vertices[k]=mesh.vertices[info.vertexOffset+k];
-			scarMesh.normals[k]=mesh.normals[info.vertexOffset+k];
-			scarMesh.coords[k]=mesh.coords[info.vertexOffset+k];
-			scarMesh.texcoords[k]=mesh.texcoords[info.vertexOffset+k];
-		}
-		foreach(k;0..info.numFaces){
-			auto face=mesh.indices[info.faceOffset+k];
-			foreach(ref x;face) x-=info.vertexOffset;
-			scarMesh.indices[k]=face;
-			mesh.indices[info.faceOffset+k]=[info.vertexOffset,info.vertexOffset,info.vertexOffset];
-		}
-		B.finalizeTerrainMesh(scarMesh);
-		B.updateTerrainMeshIndices(mesh,info.faceOffset,mesh.indices[info.faceOffset..info.faceOffset+info.numFaces]);
-		scarMeshes[slot]=scarMesh;
+		auto layers=tileMesh.layers[info.vertexOffset..info.vertexOffset+4];
+		foreach(ref layer;layers) layer.y=slot;
+		B.updateTerrainMeshLayers(tileMesh,info.vertexOffset,layers);
 	}
-	// moves the faces back to the mesh of the tile
-	private void detachScarMesh(int slot){
-		auto cell=scarMeshCells[slot];
-		scarMeshCells[slot]=-1;
-		if(!scarMeshes[slot]) return;
-		int j=cell/256,i=cell%256;
-		auto info=terrainTileMeshInfos[j*(m-1)+i];
-		if(auto mesh=meshes[tiles[j][i]]){
-			foreach(k;0..info.numFaces){
-				auto face=scarMeshes[slot].indices[k];
-				foreach(ref x;face) x+=info.vertexOffset;
-				mesh.indices[info.faceOffset+k]=face;
-			}
-			B.updateTerrainMeshIndices(mesh,info.faceOffset,mesh.indices[info.faceOffset..info.faceOffset+info.numFaces]);
-		}
-		B.destroyTerrainMesh(scarMeshes[slot]);
+	// shows the texture of the slot on its cell
+	private void attachScar(int slot){
+		auto cell=scarPool.slots[slot].cell;
+		scarCells[slot]=cell;
+		if(slot<scarLayers) setCellScarLayer(cell,slot);
+	}
+	// shows the tile texture on the cell of the slot again
+	private void detachScar(int slot){
+		auto cell=scarCells[slot];
+		scarCells[slot]=-1;
+		setCellScarLayer(cell,-1);
 	}
 	private void syncScarSlot(int slot){
 		auto cell=scarPool.slots[slot].cell;
-		if(scarMeshCells[slot]!=cell){
-			if(scarMeshCells[slot]!=-1) detachScarMesh(slot);
-			attachScarMesh(slot);
+		if(scarCells[slot]!=cell){
+			if(scarCells[slot]!=-1) detachScar(slot);
+			attachScar(slot);
 		}
 		if(cell==-1) return;
 		import dagon: New, UnmanagedImageRGBA8;
@@ -872,27 +852,31 @@ final class SacMap(B){
 			data[4*k+3]=255;
 		}
 		B.updateTexture(scarTextures[slot],true);
+		if(slot<scarLayers) B.setTextureArrayLayer(scarTextureArray,slot,scarTextures[slot].image);
 	}
 	// shows the scars of the game state (original: 0x44cb90)
 	int maxScarTextures=256; // (client option, also the size of snapshots for players who join; see updateScars)
 	void updateScars(ref ScarLog scars,int maxScarTextures,int committedFrame,bool enableBloodStains,bool enableScars){
 		this.maxScarTextures=max(1,maxScarTextures);
 		if(scarView.update(&scarTerrain,ntts.scars,scars,maxScarTextures,committedFrame,enableBloodStains,enableScars)){
-			foreach(slot;0..cast(int)scarMeshCells.length) if(scarMeshCells[slot]!=-1) detachScarMesh(slot);
+			foreach(slot;0..cast(int)scarCells.length) if(scarCells[slot]!=-1) detachScar(slot);
 			scarTextures.length=scarPool.limit;
-			scarMeshes.length=scarPool.limit;
-			scarMeshCells.length=scarPool.limit;
-			scarMeshCells.data[]=-1;
+			auto numScarLayers=min(scarPool.limit,B.maxTextureArrayLayers());
+			if(scarLayers!=numScarLayers){
+				if(scarTextureArray) B.destroyTextureArray(scarTextureArray);
+				scarTextureArray=B.makeTextureArray(64,64,numScarLayers);
+			}
+			scarCells.length=scarPool.limit;
+			scarCells.data[]=-1;
 			foreach(slot;0..scarPool.limit) scarPool.slotChanged[slot]=0;
 			scarPool.changedSlots.length=0;
 			foreach(slot;0..scarPool.limit) syncScarSlot(slot);
 			return;
 		}
-		// A cell can move to another slot in one update (rollbacks, full pool). Give back the faces of all cells that
-		// leave their slot first, otherwise a slot could copy the faces of a cell that are still in its old slot and
-		// a later detach would leave a hole in the terrain.
+		// A cell can move to another slot in one update (rollbacks, full pool). Detach all cells that leave their slot
+		// first, otherwise detaching a cell from its old slot could undo the layer of its new slot.
 		foreach(slot;scarPool.changedSlots.data)
-			if(scarMeshCells[slot]!=-1&&scarMeshCells[slot]!=scarPool.slots[slot].cell) detachScarMesh(slot);
+			if(scarCells[slot]!=-1&&scarCells[slot]!=scarPool.slots[slot].cell) detachScar(slot);
 		foreach(slot;scarPool.changedSlots.data){
 			scarPool.slotChanged[slot]=0;
 			syncScarSlot(slot);
@@ -902,17 +886,18 @@ final class SacMap(B){
 
 	void makeMeshes(bool enableMapBottom){
 		this.enableMapBottom=enableMapBottom;
-		meshes=createMeshes!B(baseEdges,heights,tiles,enableMapBottom,terrainTileMeshInfos,edgeWallSlots); // TODO: allow dynamic retexturing
+		auto detailLayers=iota(numMapTextures).map!(t=>t<dti.length&&dti[t]<details.length?cast(int)dti[t]:-1).array;
+		meshes=createMeshes!B(baseEdges,heights,tiles,detailLayers,enableMapBottom,terrainTileMeshInfos,edgeWallSlots); // TODO: allow dynamic retexturing
+		tileMesh=null;
+		foreach(mesh;meshes[0..bottomIndex]) if(mesh){ tileMesh=mesh; break; }
 		if(shadowMesh) B.destroyTerrainMesh(shadowMesh);
 		shadowMesh=createShadowMesh!B(baseEdges,heights,terrainTileMeshInfos); // (after createMeshes: numFaces)
 		minimapMeshes=createMinimapMeshes!B(baseEdges,tiles,minimapTileMeshInfos);
 		renderedEdgeChangesHash=edgeChangesEmptyHash;
 		renderedEdgeChanges[]=0;
-		foreach(slot;0..cast(int)scarMeshCells.length){ // the old meshes are gone
-			if(scarMeshCells[slot]==-1) continue;
-			if(scarMeshes[slot]) B.destroyTerrainMesh(scarMeshes[slot]);
-			scarMeshCells[slot]=-1;
-			attachScarMesh(slot);
+		foreach(slot;0..cast(int)scarCells.length){ // (the new mesh has no scar layers yet)
+			if(scarCells[slot]==-1) continue;
+			attachScar(slot);
 		}
 	}
 	void updateEdgeMeshes(T)(ref T edgeChanges){
@@ -956,13 +941,7 @@ final class SacMap(B){
 				B.updateTerrainMeshIndices(shadowMesh,info.shadowFaceOffset,shadowMesh.indices[info.shadowFaceOffset..info.shadowFaceOffset+info.numFaces]);
 			}
 			auto texture=tiles[j][i];
-			if(auto scarMesh=cellScarMesh(j,i)){ // the faces are in the mesh of the scarred cell
-				foreach(k;0..info.numFaces){
-					if(k<collectedNumFaces) scarMesh.indices[k]=collectedFaces[k];
-					else scarMesh.indices[k]=[0,0,0];
-				}
-				B.updateTerrainMeshIndices(scarMesh,0,scarMesh.indices[0..info.numFaces]);
-			}else if(auto mesh=meshes[texture]){
+			if(auto mesh=meshes[texture]){
 				foreach(k;0..info.numFaces){
 					auto offset=info.faceOffset+k;
 					if(k<collectedNumFaces){
@@ -1006,10 +985,6 @@ final class SacMap(B){
 			if(auto mesh=meshes[tiles[j][i]]){
 				foreach(k;0..4) mesh.normals[info.vertexOffset+k]=tileNormals[k];
 				B.updateTerrainMeshNormals(mesh,info.vertexOffset,mesh.normals[info.vertexOffset..info.vertexOffset+4]);
-			}
-			if(auto scarMesh=cellScarMesh(j,i)){
-				scarMesh.normals[0..4]=tileNormals[];
-				B.updateTerrainMeshNormals(scarMesh,0,scarMesh.normals[0..4]);
 			}
 			if(info.bottomVertexOffset!=uint.max){
 				if(auto mesh=meshes[bottomIndex]){
@@ -2088,7 +2063,9 @@ Tuple!(uint[],uint[]) getVertexAndFaceCount(int n,int m,bool[][] edges,ubyte[][]
 	return tuple(numVertices,numFaces);
 }
 
-B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] tiles, bool addBottom, ref TerrainTileMeshInfo[] tileMeshInfos, ref EdgeWallSlotInfo[] edgeWallSlots){
+// The tiles are in one mesh with texture layers per vertex (TerrainMesh.layers: tile texture, scar slot -1, detail
+// layer from detailLayers, see TerrainBackend2); meshes[t] is that mesh for each texture t of a tile with faces.
+B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] tiles, int[] detailLayers, bool addBottom, ref TerrainTileMeshInfo[] tileMeshInfos, ref EdgeWallSlotInfo[] edgeWallSlots){
 	//foreach(e;edges) e[]=false;
 	auto n=to!int(edges.length);
 	enforce(n);
@@ -2106,12 +2083,19 @@ B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] til
 	auto curVertex=new uint[](numMapMeshes-1);
 	auto curFace=new uint[](numMapMeshes-1);
 	auto meshes=new B.TerrainMesh[](numMapMeshes);
+	uint numTileVertices=0,numTileFaces=0;
+	foreach(t;0..numMapTextures){
+		numTileVertices+=numVertices[t];
+		numTileFaces+=numFaces[t];
+	}
+	auto tileMesh=numTileFaces?B.makeTerrainMesh(numTileVertices,numTileFaces,true):null;
+	uint tileVertex=0,tileFace=0; // (in tileMesh)
 	foreach(j;0..n-1){
 		foreach(i;0..m-1){
 			auto t=tiles[j][i];
 			if(!meshes[t]){
 				if(!numFaces[t]) continue;
-				meshes[t]=B.makeTerrainMesh(numVertices[t], numFaces[t]);
+				meshes[t]=tileMesh;
 			}
 			if(!meshes[bottomIndex])
 				meshes[bottomIndex]=B.makeTerrainMesh(numVertices[bottomIndex], numFaces[bottomIndex]);
@@ -2124,18 +2108,19 @@ B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] til
 			getFaces(j,i,FaceCounter2());
 			if(!faces) continue;
 			auto tileMeshInfo=&tileMeshInfos[j*(m-1)+i];
-			tileMeshInfo.vertexOffset=curVertex[t];
-			tileMeshInfo.faceOffset=curFace[t];
+			tileMeshInfo.vertexOffset=tileVertex;
+			tileMeshInfo.faceOffset=tileFace;
 			tileMeshInfo.numFaces=cast(ubyte)faces;
 			if(addBottom){
 				tileMeshInfo.bottomVertexOffset=curVertex[bottomIndex];
 				tileMeshInfo.bottomFaceOffset=curFace[bottomIndex];
 			}
 			foreach(k;0..4){
-				meshes[t].vertices[curVertex[t]+k]=getVertex(j+dj(k),i+di(k));
-				meshes[t].normals[curVertex[t]+k]=normals[j+dj(k)][i+di(k)];
-				meshes[t].coords[curVertex[t]+k]=Vector2f(i+di(k),j+dj(k))/256.0f;
-				meshes[t].texcoords[curVertex[t]+k]=Vector2f(di(k),dj(k));
+				tileMesh.vertices[tileVertex+k]=getVertex(j+dj(k),i+di(k));
+				tileMesh.normals[tileVertex+k]=normals[j+dj(k)][i+di(k)];
+				tileMesh.coords[tileVertex+k]=Vector2f(i+di(k),j+dj(k))/256.0f;
+				tileMesh.texcoords[tileVertex+k]=Vector2f(di(k),dj(k));
+				tileMesh.layers[tileVertex+k]=Vector3f(t,-1,detailLayers[t]);
 				if(addBottom){
 					meshes[bottomIndex].vertices[curVertex[bottomIndex]+k]=getVertex(j+dj(k),i+di(k))+Vector3f(0,0,-mapDepth);
 					meshes[bottomIndex].normals[curVertex[bottomIndex]+k]=-normals[j+dj(k)][i+di(k)];
@@ -2145,18 +2130,19 @@ B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] til
 			}
 			struct ProcessFaces2{
 				void put(uint[3] f){
-					meshes[t].indices[curFace[t]++]=[curVertex[t]+f[0],curVertex[t]+f[1],curVertex[t]+f[2]];
+					tileMesh.indices[tileFace++]=[tileVertex+f[0],tileVertex+f[1],tileVertex+f[2]];
 					if(addBottom){
 						meshes[bottomIndex].indices[curFace[bottomIndex]++]=[curVertex[bottomIndex]+f[0],curVertex[bottomIndex]+f[2],curVertex[bottomIndex]+f[1]];
 					}
 				}
 			}
 			getFaces(j,i,ProcessFaces2());
-			curVertex[t]+=4;
+			tileVertex+=4;
 			if(addBottom) curVertex[bottomIndex]+=4;
 		}
 	}
-	assert(curVertex==numVertices && curFace==numFaces);
+	assert(tileVertex==numTileVertices && tileFace==numTileFaces);
+	assert(curVertex[bottomIndex]==numVertices[bottomIndex] && curFace[bottomIndex]==numFaces[bottomIndex]);
 	Vector3f[] edgeVertices;
 	Vector3f[] edgeNormals;
 	Vector2f[] edgeCoords;
