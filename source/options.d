@@ -169,6 +169,7 @@ struct Options{
 	bool testLag=false;
 	bool testRenderDelay=false;
 	bool advertiseGame=true;
+	bool relay=false; // run as the relay of network games (--relay, see relay.d): the players connect to it, the first one hosts the game
 	bool dumpTraffic=false;
 	bool dumpNetworkStatus=false;
 	bool dumpNetworkSettings=false;
