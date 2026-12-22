@@ -220,6 +220,13 @@ struct ModHotkey{
 	alias hotkey this;
 }
 
+// the keys of a command, in the order of the hotkey file (Options, Keyboard: as the original, the first one is the newest)
+struct CommandKeys{
+	Bindable action;
+	string parameter;
+	ModKeycode[] keys;
+}
+
 struct Hotkeys{
 	bool capsIsCtrl=true;
 	int[] moveForward,moveBackward,turnLeft,turnRight;
@@ -230,6 +237,187 @@ struct Hotkeys{
 	alias hotkeys this;
 	void add(ModHotkey modHotkey){
 		hotkeys[modHotkey.mod]~=modHotkey.hotkey;
+	}
+	CommandKeys[] commands; // (the same bindings by command, see rebuild)
+	// the bindings from commands (after they were changed)
+	void rebuild(){
+		auto commands=this.commands;
+		this=Hotkeys.init;
+		this.commands=commands;
+		foreach(ref command;commands) foreach(key;command.keys) addKey(this,command.action,command.parameter,key);
+	}
+	// Options, Keyboard (as Sacrifice.exe 0x463d40): the key is bound to the command and removed from the others; it becomes the
+	// command's first key, the command keeps at most one of its previous keys
+	void bind(Bindable action,string parameter,ModKeycode key){
+		if(isControlKey(action)) key.mod=Modifiers.none; // (control keys are held, without modifiers)
+		foreach(ref command;commands){
+			import std.algorithm: remove;
+			command.keys=command.keys.remove!(k=>k==key);
+		}
+		auto index=commandIndex(action,parameter);
+		if(index==-1){
+			commands~=CommandKeys(action,parameter,[key]);
+		}else{
+			auto previous=commands[index].keys;
+			commands[index].keys=[key]~previous[0..min(1,$)];
+		}
+		rebuild();
+	}
+	// Options, Keyboard: Remove Binding (all keys of the command, as Sacrifice.exe 0x40e260)
+	void unbind(Bindable action,string parameter){
+		auto index=commandIndex(action,parameter);
+		if(index==-1) return;
+		commands[index].keys=[];
+		rebuild();
+	}
+	ModKeycode[] keysOf(Bindable action,string parameter=null){
+		auto index=commandIndex(action,parameter);
+		return index==-1?[]:commands[index].keys;
+	}
+	int commandIndex(Bindable action,string parameter){
+		foreach(i,ref command;commands) if(command.action==action&&command.parameter==parameter) return cast(int)i;
+		return -1;
+	}
+}
+
+// keys that move or turn while they are held (Options, Keyboard: Control Keys)
+bool isControlKey(Bindable bindable){
+	with(Bindable) return !!bindable.among(moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut,moveUp,moveDown,cameraUp,
+	                                       cameraDown,cameraForward,cameraBackward);
+}
+static immutable Bindable[] controlKeys=[Bindable.moveForward,Bindable.moveBackward,Bindable.turnLeft,Bindable.turnRight,
+                                         Bindable.cameraZoomIn,Bindable.cameraZoomOut,Bindable.moveUp,Bindable.moveDown,
+                                         Bindable.cameraForward,Bindable.cameraBackward,Bindable.cameraUp,Bindable.cameraDown];
+
+// adds a key of a command to the bindings that the game uses
+void addKey(ref Hotkeys hotkeys,Bindable bindable,string parameter,ModKeycode modKeycode){
+	if(modKeycode.keycode==KEY_CAPSLOCK) hotkeys.capsIsCtrl=false;
+	switch(bindable) with(Bindable){
+		case moveForward: hotkeys.moveForward~=modKeycode.keycode; break;
+		case moveBackward: hotkeys.moveBackward~=modKeycode.keycode; break;
+		case turnLeft: hotkeys.turnLeft~=modKeycode.keycode; break;
+		case turnRight: hotkeys.turnRight~=modKeycode.keycode; break;
+		case moveUp: hotkeys.moveUp~=modKeycode.keycode; break;
+		case moveDown: hotkeys.moveDown~=modKeycode.keycode; break;
+
+		case cameraUp: hotkeys.cameraUp~=modKeycode.keycode; break;
+		case cameraDown: hotkeys.cameraDown~=modKeycode.keycode; break;
+		case cameraForward: hotkeys.cameraForward~=modKeycode.keycode; break;
+		case cameraBackward: hotkeys.cameraBackward~=modKeycode.keycode; break;
+		case cameraZoomIn: hotkeys.cameraZoomIn~=modKeycode.keycode; break;
+		case cameraZoomOut: hotkeys.cameraZoomOut~=modKeycode.keycode; break;
+
+		default: hotkeys.add(ModHotkey(modKeycode.mod,Hotkey(modKeycode.keycode,bindable,parameter)));
+	}
+}
+
+// the commands of bindings that were made without them (defaultHotkeys)
+void addCommands(ref Hotkeys hotkeys){
+	void add(Bindable action,string parameter,ModKeycode key){
+		auto index=hotkeys.commandIndex(action,parameter);
+		if(index==-1) hotkeys.commands~=CommandKeys(action,parameter,[key]);
+		else hotkeys.commands[index].keys~=key;
+	}
+	static foreach(member;["moveForward","moveBackward","turnLeft","turnRight","moveUp","moveDown","cameraUp","cameraDown","cameraForward",
+	                       "cameraBackward","cameraZoomIn","cameraZoomOut"])
+		foreach(keycode;__traits(getMember,hotkeys,member)) add(__traits(getMember,Bindable,member),null,ModKeycode(Modifiers.none,keycode));
+	foreach(mod;0..Modifiers.max+1) foreach(ref hotkey;hotkeys.hotkeys[mod]) add(hotkey.action,hotkey.parameter,ModKeycode(cast(Modifiers)mod,hotkey.keycode));
+}
+
+// name of a command as shown (Options, Keyboard: from the texts of the WADs where they have it)
+string bindableText(Bindable bindable){
+	import nttData: texts;
+	with(Bindable) if(bindable.among(moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut)){
+		static immutable char[4][6] tags=["rofM","kabM","tflM","tgrM","imzM","omzM"]; // (menu/keys/move)
+		static immutable Bindable[6] order=[moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut];
+		foreach(i,b;order) if(b==bindable) return texts.get(tags[i],defaultName(bindable));
+	}
+	if(auto text=cast(char[4])bindable in texts) return *text;
+	return defaultName(bindable);
+}
+// keys as shown or in the hotkey file ("Ctrl-r or Shift-b")
+string modKeycodeText(ModKeycode key,bool file=false){
+	string result;
+	if(key.mod&Modifiers.ctrl) result~=file?"Ctrl-":ctrlDash;
+	if(key.mod&Modifiers.shift) result~=file?"Shift-":shiftDash;
+	return result~(file?keycodeName(key.keycode):keycodeText(key.keycode));
+}
+string keysText(const(ModKeycode)[] keys,bool file=false){
+	string result;
+	foreach(i,key;keys){
+		if(i) result~=file?" or ":" "~_or_~" ";
+		result~=modKeycodeText(key,file);
+	}
+	return result;
+}
+
+// categories of commands (Options, Keyboard, Add New Binding, as Sacrifice.exe 0x4c92e8; sacengine has no spells of the gods yet)
+enum BindableCategory{ orders, miscellaneous, formations, taunts, creationSpells, spells, neutralSpells, controlKeys }
+string categoryText(BindableCategory category){
+	import nttData: texts;
+	final switch(category) with(BindableCategory){
+		case orders: return texts.get("rdro","Orders");
+		case miscellaneous: return texts.get("csim","Miscellaneous");
+		case formations: return texts.get("mrof","Formations");
+		case taunts: return texts.get("nuat","Taunts");
+		case creationSpells: return "Cast creation spell #";
+		case spells: return "Cast spell #";
+		case neutralSpells: return texts.get("eerf","Neutral Spell");
+		case controlKeys: return texts.get("myek","Control Keys");
+	}
+}
+Bindable[] categoryBindables(BindableCategory category){
+	with(Bindable) final switch(category) with(BindableCategory){
+		case orders: return [attack,guard,retreat,move,useAbility,dropSoul];
+		case miscellaneous: return [optionsMenu,skipSpeech,openNextSpellTab,openCreationSpells,openSpells,openStructureSpells,quickSave,
+		                            quickLoad,pause,changeCamera,sendChatMessage,gammaCorrectionPlus,gammaCorrectionMinus,screenShot,surrender];
+		case formations: return [semicircleFormation,circleFormation,phalanxFormation,wedgeFormation,skirmishFormation,lineFormation,
+		                         flankLeftFormation,flankRightFormation];
+		case taunts: return [randomTaunt,taunt1,taunt2,taunt3,taunt4];
+		case creationSpells: return [castCreationSpell1,castCreationSpell2,castCreationSpell3,castCreationSpell4,castCreationSpell5,
+		                             castCreationSpell6,castCreationSpell7,castCreationSpell8,castCreationSpell9,castCreationSpell10,
+		                             castCreationSpell11];
+		case spells: return [castSpell1,castSpell2,castSpell3,castSpell4,castSpell5,castSpell6,castSpell7,castSpell8,castSpell9,castSpell10,
+		                     castSpell11];
+		case neutralSpells: return [castManalith,castManahoar,castSpeedUp,castGuardian,castConvert,castDesecrate,castTeleport,castHeal,
+		                            castShrine];
+		case controlKeys: return .controlKeys.dup;
+	}
+}
+
+// the hotkey file (as the one that sacengine reads, with all commands, also those without keys)
+string formatHotkeys(ref Hotkeys hotkeys){
+	string result="# sacengine hotkeys (Options, Keyboard)\n# Control Keys\n";
+	void line(Bindable bindable){
+		foreach(ref command;hotkeys.commands){
+			if(command.action!=bindable||command.parameter.length) continue;
+			result~=defaultName(bindable)~":"~(command.keys.length?" "~keysText(command.keys,true):"")~"\n";
+			return;
+		}
+		result~=defaultName(bindable)~":\n";
+	}
+	foreach(bindable;controlKeys) line(bindable);
+	result~="# Command Bindings\n";
+	foreach(category;[BindableCategory.orders,BindableCategory.miscellaneous,BindableCategory.formations,BindableCategory.taunts,
+	                  BindableCategory.creationSpells,BindableCategory.spells,BindableCategory.neutralSpells]){
+		result~="## "~defaultCategoryName(category)~"\n";
+		foreach(bindable;categoryBindables(category)) line(bindable);
+	}
+	foreach(ref command;hotkeys.commands) // (with a parameter: Send Chat Message "text")
+		if(command.parameter.length&&command.keys.length)
+			result~=defaultName(command.action)~" \""~command.parameter~"\": "~keysText(command.keys,true)~"\n";
+	return result;
+}
+string defaultCategoryName(BindableCategory category){
+	final switch(category) with(BindableCategory){
+		case orders: return "Orders";
+		case miscellaneous: return "Miscellaneous";
+		case formations: return "Formations";
+		case taunts: return "Taunts";
+		case creationSpells: return "Cast creation spell #";
+		case spells: return "Cast spell #";
+		case neutralSpells: return "Neutral Spells";
+		case controlKeys: return "Control Keys";
 	}
 }
 
@@ -304,6 +492,7 @@ Hotkeys defaultHotkeys(){
 	result[Modifiers.shift]~=Hotkey(KEY_G,Bindable.castDesecrate);
 	result[Modifiers.none]~=Hotkey(KEY_G,Bindable.castTeleport);
 	result[Modifiers.shift]~=Hotkey(KEY_LALT,Bindable.castShrine);
+	addCommands(result);
 	return result;
 }
 
@@ -388,27 +577,16 @@ Hotkeys parseHotkeys(string hotkeys){
 			stderr.writeln("malformed hotkey description, unexpected string parameter: ",line);
 			continue;
 		}
+		auto index=result.commandIndex(bindable,parameter);
+		if(index==-1){
+			result.commands~=CommandKeys(bindable,parameter,[]);
+			index=cast(int)result.commands.length-1;
+		}
 		foreach(key;line[colon+1..$].strip.splitter(" or ")){
 			auto modKeycode=parseModKeycode(key);
 			if(!modKeycode.keycode) continue;
-			if(modKeycode.keycode==KEY_CAPSLOCK) result.capsIsCtrl=false;
-			switch(bindable) with(Bindable){
-				case moveForward: result.moveForward~=modKeycode.keycode; break;
-				case moveBackward: result.moveBackward~=modKeycode.keycode; break;
-				case turnLeft: result.turnLeft~=modKeycode.keycode; break;
-				case turnRight: result.turnRight~=modKeycode.keycode; break;
-				case moveUp: result.moveUp~=modKeycode.keycode; break;
-				case moveDown: result.moveDown~=modKeycode.keycode; break;
-
-				case cameraUp: result.cameraUp~=modKeycode.keycode; break;
-				case cameraDown: result.cameraDown~=modKeycode.keycode; break;
-				case cameraForward: result.cameraForward~=modKeycode.keycode; break;
-				case cameraBackward: result.cameraBackward~=modKeycode.keycode; break;
-				case cameraZoomIn: result.cameraZoomIn~=modKeycode.keycode; break;
-				case cameraZoomOut: result.cameraZoomOut~=modKeycode.keycode; break;
-
-				default: result.add(ModHotkey(modKeycode.mod,Hotkey(modKeycode.keycode,bindable,parameter)));
-			}
+			result.commands[index].keys~=modKeycode;
+			addKey(result,bindable,parameter,modKeycode);
 		}
 	}
 	return result;

@@ -38,20 +38,34 @@ enum KeyTag:char[4]{
 
 import nttData;
 int[string] keycodesByName;
+string[int] keycodeNames; // (as in hotkey files: the English names)
+string[int] keycodeTexts; // (as shown: the names from the texts of the WADs)
 private{
 	void add(string name,int keycode){
 		keycodesByName[toLower(name)]=keycode;
+		if(keycode !in keycodeNames) keycodeNames[keycode]=name;
+		if(keycode !in keycodeTexts) keycodeTexts[keycode]=name;
 	}
 	void add(KeyTag tag,string name,int keycode,string suffix=""){
+		import std.ascii: toUpper;
+		if(name.length) name=toUpper(name[0])~name[1..$]; // (e.g. Keypad-+)
+		keycodeTexts[keycode]=texts.get(tag,name)~suffix;
+		keycodeNames[keycode]=name~suffix;
 		if(suffix==""){
-			add(toLower(texts[tag]),keycode);
+			add(toLower(texts.get(tag,name)),keycode);
 			add(toLower(name),keycode);
 		}else{
-			add(toLower(texts[tag]~suffix),keycode);
+			add(toLower(texts.get(tag,name)~suffix),keycode);
 			add(toLower(name~suffix),keycode);
 		}
 	}
 }
+// name of a key in hotkey files (English), and as shown (Options, Keyboard)
+string keycodeName(int keycode){
+	import std.conv: text;
+	return keycodeNames.get(keycode,text("Key",keycode));
+}
+string keycodeText(int keycode){ return keycodeTexts.get(keycode,keycodeName(keycode)); }
 void initKeycodes(){
 	with(KeyTag){
 		add(alt,"Alt",KEY_LALT);
