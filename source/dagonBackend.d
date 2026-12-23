@@ -1049,6 +1049,26 @@ final class SacScene: Scene{
 		if(forms[sliderDragForm].elements[sliderDragElement].setKnobPosition(position))
 			updateForm(sliderDragForm,sliderDragElement);
 	}
+	// The slider of --scale moves under the mouse as the scale changes, which moved the slider again (it flickered between two
+	// positions). So the mouse is captured while it is used, until the window has its new size: the cursor of the game follows
+	// only the relative motion, then the mouse is put back to where the cursor is at the new scale.
+	bool mouseCapturedForScale=false;
+	void captureMouseForScale(){
+		if(mouseCapturedForScale) return;
+		mouseCapturedForScale=true;
+		SDL_SetRelativeMouseMode(SDL_TRUE);
+	}
+	void updateMouseCapturedForScale(){
+		if(!mouseCapturedForScale) return;
+		mouse.x=max(0,min(mouse.x+eventManager.mouseRelX/screenScaling,width));
+		mouse.y=max(0,min(mouse.y+eventManager.mouseRelY/screenScaling,height));
+		if(eventManager.mouseButtonPressed[MB_LEFT]) return;
+		if(options.scale!=windowScale||MonoTime.currTime<windowSizeCheckEnd) return; // (see updateWindowScale)
+		mouseCapturedForScale=false;
+		SDL_SetRelativeMouseMode(SDL_FALSE);
+		import std.math: round;
+		eventManager.setMouse(info.xOffset+cast(int)round(mouse.x*screenScaling),info.yOffset+cast(int)round(mouse.y*screenScaling));
+	}
 	// (the mouse target is computed when the forms are rendered, so it can be one frame older than the forms)
 	bool formTargetValid(){
 		return mouse.target.type!=TargetType.formElement||mouse.target.formIndex<forms.length&&mouse.target.elementIndex<forms[mouse.target.formIndex].elements.length;
@@ -2221,7 +2241,7 @@ final class SacScene: Scene{
 			case "unmx": options.xmenuTime=value; break;
 			case "rcsm": options.maxScarTextures=value; break;
 			case "amag": options.gamma=0.001f*value; updateGamma(); break;
-			case "~scl": options.scale=0.01f*value; break; // (applied by onViewUpdate)
+			case "~scl": options.scale=0.01f*value; captureMouseForScale(); break; // (applied by onViewUpdate)
 			case "~asp": options.aspectDistortion=0.01f*value; updateProjection(); break;
 			case "~glb": options.glowBrightness=0.01f*value; glow.brightness=options.glowBrightness; break;
 			case "~csz": options.cursorSize=value?value:-1; break;
@@ -3152,6 +3172,7 @@ final class SacScene: Scene{
 		mouseButtonsDeferred=true;
 	}
 	void control(Duration dt){
+		updateMouseCapturedForScale();
 		foreach(_;0..keyDown[KEY_F8]) info.fpsVisible=!info.fpsVisible;
 		foreach(mod;activeMods) mod.control(this,dt);
 		if(loadingScreenControl()){
@@ -4110,6 +4131,7 @@ final class SacScene: Scene{
 	}
 	bool ctrlLeftCameraDrag=false; // (see cameraControl)
 	void cameraControl(Duration dt){
+		if(mouseCapturedForScale) return;
 		if(fpview.active){
 			float turn_m =  (eventManager.mouseRelX) * fpview.mouseFactor * options.cameraMouseSensitivity;
 			float pitch_m = (eventManager.mouseRelY) * fpview.mouseFactor * options.cameraMouseSensitivity;
@@ -5291,6 +5313,7 @@ final class SacScene: Scene{
 		eventManager.setMouse(info.xOffset+cast(int)(mouse.x*screenScaling), info.yOffset+cast(int)(mouse.y*screenScaling));
 	}
 	void updateMouse(){
+		if(mouseCapturedForScale) return; // (see updateMouseCapturedForScale)
 		bool resetMouse=false;
 		if(options.captureMouse||DagonBackend.isFullscreen){
 			if(eventManager.mouseX<info.xOffset) resetMouse=true;
