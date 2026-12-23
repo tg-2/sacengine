@@ -728,15 +728,14 @@ final class SacScene: Scene{
 	override void onTextInput(dchar d){
 		if(triggerInputCaptured()) return;
 		if(!mouse.menuMode) return;
+		if(keyboardCaptureOpen) return; // (the key itself is taken, see menuControl)
 		auto formIndex=mainMenuOpen||keyboardDialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
-		if(keyboardCaptureControl()) return;
-		updateKeyboardScrollbars();
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		if(!formTargetValid()) mouse.target=Target.init;
 		if(mouse.target.type==TargetType.formElement&&(!(mainMenuOpen||keyboardDialogOpen)||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
-		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
+		}else if(forms.length!=1&&!(mainMenuOpen||keyboardDialogOpen)) return; // TODO?
 		if(d!=' ') form.focusType(.form.ElementType.entrybox);
 		if(activeElement.type==.form.ElementType.entrybox){
 			activeElement.enterDchar!DagonBackend(d);
@@ -3290,7 +3289,9 @@ final class SacScene: Scene{
 				return;
 			}
 		}
-		auto formIndex=mainMenuOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
+		if(keyboardCaptureControl()) return;
+		updateKeyboardScrollbars();
+		auto formIndex=mainMenuOpen||keyboardDialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		mouse.target=renderer.formTarget; // (found by the last drawing of the forms; the cursor update may be a frame older, see deferClicksOnMovedMouse)
@@ -3298,7 +3299,7 @@ final class SacScene: Scene{
 		auto anyUp=mouseButtonUp[MB_LEFT]+mouseButtonUp[MB_MIDDLE]+mouseButtonUp[MB_RIGHT];
 		bool skipRelease=lobbyPressHandled&&anyUp!=0; // (the release of a press that was already handled)
 		if(anyUp!=0) lobbyPressHandled=false;
-		if(mouse.target.type==TargetType.formElement&&(!mainMenuOpen||mouse.target.formIndex==forms.length-1)){
+		if(mouse.target.type==TargetType.formElement&&(!(mainMenuOpen||keyboardDialogOpen)||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
 			auto elementIndex=mouse.target.elementIndex;
 			ref element(){ return form.elements[elementIndex]; }
@@ -3339,7 +3340,7 @@ final class SacScene: Scene{
 					}
 				}
 			}
-		}else if(forms.length!=1&&!mainMenuOpen) return; // TODO?
+		}else if(forms.length!=1&&!(mainMenuOpen||keyboardDialogOpen)) return; // TODO?
 		import hotkeys_;
 		Modifiers modifiers;
 		if(ctrlPressed()) modifiers|=Modifiers.ctrl;

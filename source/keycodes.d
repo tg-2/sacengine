@@ -102,7 +102,7 @@ void initKeycodes(){
 		add(upArrow,"Up Arrow",KEY_UP);
 		// keys without translation
 		foreach(c;'a'..'z'+1) add(text(cast(char)c),KEY_A+(c-'a'));
-		foreach(i;0..9) add(text(i),i==0?KEY_0:KEY_1+i-1);
+		foreach(i;0..10) add(text(i),i==0?KEY_0:KEY_1+i-1);
 		add("-",KEY_MINUS);
 		add("=",KEY_EQUALS);
 		add("[",KEY_LEFTBRACKET);
