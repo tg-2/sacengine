@@ -2002,7 +2002,9 @@ final class Network(B){
 	bool clientsReadyToStart(){
 		return requiredOrActivePlayerIds.filterf(closure!((i,host,self)=>i!=host&&self.players[i].connection)(host,this)).allf(closure!((i,self)=>isReadyStatus(self.players[i].status))(this));
 	}
-	bool readyToStart(){ return requiredOrActivePlayers.all!((ref p)=>isReadyStatus(p.status)); }
+	// without pauseOnDrop, the game (re)starts without the players who have dropped
+	private bool isAwaited(ref Player p){ return pauseOnDrop||isConnectedStatus(p.status); }
+	bool readyToStart(){ return requiredOrActivePlayers.all!((ref p)=>isReadyStatus(p.status)||!isAwaited(p)); }
 	bool playing(){ return me!=-1&&players[me].status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch) && !paused; }
 	bool paused(){ return isPausedStatus(players[host].status); }
 	bool anyoneDropped(){ return requiredPlayers.any!((ref p)=>p.status==PlayerStatus.dropped); }
@@ -2026,9 +2028,10 @@ final class Network(B){
 	bool stateResynched(){ return initializedPlayers.all!((ref p)=>p.status.among(PlayerStatus.stateResynched,PlayerStatus.resynched)); }
 	int resynchCommittedFrame(){
 		if(!isHost) return players[host].committedFrame;
+		// the game goes on without dropped players. commands of the others can still be on their way for all later frames:
+		if(!pauseOnDrop) return activePlayers.map!((ref p)=>p.committedFrame).fold!min(players[host].committedFrame);
 		if(resetOnRejoin) return requiredOrActivePlayers.map!((ref p)=>p.committedFrame).fold!min(players[host].committedFrame);
-		if(pauseOnDrop) return requiredOrActivePlayers.map!((ref p)=>p.committedFrame).fold!max(players[host].committedFrame);
-		return initializedPlayers.map!((ref p)=>p.committedFrame).fold!max(players[host].committedFrame);
+		return requiredOrActivePlayers.map!((ref p)=>p.committedFrame).fold!max(players[host].committedFrame);
 	}
 	bool resynched(){ return initializedPlayers.all!((ref p)=>p.status==PlayerStatus.resynched)/+ && initializedPlayers.all!((ref p)=>p.committedFrame==players[host].committedFrame)+/; }
 	int committedFrame(){
@@ -2183,8 +2186,22 @@ final class Network(B){
 		commit(me,frame);
 	}
 	void tryCommit(int frame){
-		if(canCommit(frame))
-			commit(frame);
+		if(!canCommit(frame)) return;
+		commit(frame);
+		if(isHost&&!pauseOnDrop) commitForJoiningPlayers();
+	}
+	// players who rejoin a running game cannot send commands before they have received the state of the game: meanwhile the
+	// host commits for them, such that the others do not have to keep all frames since then (see Controller.updateNetwork,
+	// which sets the first frame for which they can send commands together with the status waitingOnData)
+	private void commitForJoiningPlayers()in{
+		assert(isHost);
+	}do{
+		foreach(i;activePlayerIds){
+			if(i==me||players[i].committedFrame>=players[me].committedFrame) continue;
+			if(!players[i].status.among(PlayerStatus.connected,PlayerStatus.synched,PlayerStatus.commitHashReady,PlayerStatus.mapHashed,
+			                            PlayerStatus.pendingGameInit,PlayerStatus.lateJoining,PlayerStatus.pendingLoad)) continue;
+			commit(cast(int)i,players[me].committedFrame);
+		}
 	}
 	enum AckHandler{
 		none,
@@ -2567,6 +2584,9 @@ final class Network(B){
 						try{
 							static if(cmd==PacketType.command) auto command=fromNetwork!B(p.networkCommand);
 							else auto command=fromNetworkRaw!B(p.networkCommand,rawData);
+							// sent before the player knew about the resynchronization: the player removes the command again,
+							// see Controller.updateNetwork (a surrender is not repeated, therefore it is kept)
+							if(isHost&&desynched&&command.id!=0&&command.type!=CommandType.surrender) return false;
 							if(controller.state&&controller.state.committedFrame<=p.frame&&command.id!=0){
 								if(!isHost||(players[sender].allowedToControlSide(command.side,controller)&&players[sender].isControllingState)){
 									controller.addExternalCommand(p.frame,move(command));
@@ -3326,7 +3346,7 @@ final class Network(B){
 			players[me].ping=Duration.zero;
 			measuringStartPings=true;
 		}
-		if(requiredOrActivePlayers.any!((ref p)=>p.status!=PlayerStatus.desynched&&p.ping==-1.seconds)){
+		if(requiredOrActivePlayers.any!((ref p)=>p.status!=PlayerStatus.desynched&&p.ping==-1.seconds&&isAwaited(p))){
 			foreach(i,ref player;players.data)
 				ping(cast(int)i);
 			return;
