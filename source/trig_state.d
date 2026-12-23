@@ -1198,6 +1198,11 @@ string genericTriggerText(char[4] tag,string mapFolder,string resourceFolder){
 string genericSpeechText(char[4] tag,string mapFolder){
 	return genericTriggerText(tag,mapFolder,"TRIG.FLDR");
 }
+// counts characters, as the original (the number of UTF-8 bytes would depend on the code page of the local version, see util.CodePage)
+int textSpeechDuration(char[4] tag,string mapFolder){
+	import std.utf: count;
+	return 6*cast(int)(count(genericSpeechText(tag,mapFolder))+10);
+}
 string genericSpeechSample(char[4] tag,string mapFolder){
 	auto filename=buildPath(mapFolder,"SAMP.FLDR",triggerResourceFilename(tag)~".SAMP");
 	if(fileExists(filename)) return filename;
@@ -1224,7 +1229,7 @@ int genericSpeechDuration(B)(TrigSpeechWithTextAction speech,ref TriggerRun run,
 		auto filename=genericSpeechSample(withSample.sample,state.map.mapFolder);
 		if(filename) duration=genericSpeechSampleDuration(filename);
 	}
-	if(duration<0) duration=6*cast(int)(genericSpeechText(speech.text,state.map.mapFolder).length+10);
+	if(duration<0) duration=textSpeechDuration(speech.text,state.map.mapFolder);
 	return max(0,duration-subtract);
 }
 
@@ -1260,7 +1265,7 @@ char[4] triggerSampleSpecTag(TrigSampleSpec sampleSpec){
 int automaticSpeechDuration(B)(char[4] text,char[4] sample,ObjectState!B state){
 	auto filename=genericSpeechSample(sample,state.map.mapFolder);
 	if(filename.length) return genericSpeechSampleDuration(filename);
-	return 6*cast(int)(genericSpeechText(text,state.map.mapFolder).length+10);
+	return textSpeechDuration(text,state.map.mapFolder);
 }
 
 void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bool needsText,TriggerSpeechKind kind,TriggerSpeechStyle style,int emotion,ref TriggerRun run,ref TriggerState!B triggerState,ObjectState!B state){

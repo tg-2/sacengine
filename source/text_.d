@@ -8,25 +8,17 @@ import util;
 string parseText(ubyte[] data){
 	if(data.length&&data[$-1]=='\0') data=data[0..$-1];
 	auto text=cast(string)data;
-	// TEXT files are in a Windows code page: if this is not valid UTF-8, read it as Windows-1252
-	// (fonts map characters back to Windows-1252 bytes, so localized fonts still get their original bytes)
+	// TEXT files are in a Windows code page: if this is not valid UTF-8, read it with the code page of the game
+	// (bitmap fonts map characters back with the same code page, so they still get the original bytes)
 	import std.utf: validate, UTFException;
 	try validate(text);
 	catch(UTFException){
-		static immutable dchar[32] windows1252={
-			dchar[32] r;
-			static immutable ushort[32] high=[0x20AC,0x81,0x201A,0x0192,0x201E,0x2026,0x2020,0x2021,0x02C6,0x2030,0x0160,0x2039,0x0152,0x8D,0x017D,0x8F,
-			                                  0x90,0x2018,0x2019,0x201C,0x201D,0x2022,0x2013,0x2014,0x02DC,0x2122,0x0161,0x203A,0x0153,0x9D,0x017E,0x0178];
-			foreach(i;0..32) r[i]=high[i];
-			return r;
-		}();
 		import std.array: appender;
 		import std.utf: encode;
 		auto result=appender!string();
 		foreach(ubyte b;data){
-			dchar c=0x80<=b&&b<0xA0?windows1252[b-0x80]:cast(dchar)b;
 			char[4] buf;
-			result.put(buf[0..encode(buf,c)]);
+			result.put(buf[0..encode(buf,decodeByte(b,codePage))]);
 		}
 		text=result.data;
 	}
@@ -39,4 +31,41 @@ string parseText(ubyte[] data){
 string loadText(string filename){
 	enforce(filename.endsWith(".TEXT"));
 	return parseText(readFile(filename));
+}
+
+// the code page of the texts of a localized version of the game. The western languages use the same letters in 1252 and 1250,
+// the Polish ones that are not letters in 1252 (e.g. l with stroke is a superscript 3) do not follow a letter there. In 1251,
+// the letters are the bytes from 0xC0.
+struct CodePageDetector{
+	size_t letters=0,highLetters=0; // (highLetters: from 0xC0)
+	size_t only1250=0,only1252=0; // bytes after a letter that are letters in only one of the code pages
+	void put(scope const(ubyte)[] data){
+		import std.ascii: isAlpha;
+		import std.uni: isLetter=isAlpha;
+		import std.utf: validate, UTFException;
+		bool ascii=true;
+		foreach(b;data) if(b>=0x80){ ascii=false; break; }
+		if(!ascii){
+			try{ validate(cast(const(char)[])data); return; } // (UTF-8, see parseText)
+			catch(UTFException){}
+		}
+		ubyte previous=0;
+		foreach(b;data){
+			if(b<0x80) letters+=isAlpha(b);
+			else{
+				if(b>=0xC0) letters++, highLetters++;
+				if(isAlpha(previous)){
+					bool in1250=isLetter(decodeByte(b,CodePage.windows1250)), in1252=isLetter(decodeByte(b,CodePage.windows1252));
+					only1250+=in1250&&!in1252;
+					only1252+=in1252&&!in1250;
+				}
+			}
+			previous=b;
+		}
+	}
+	CodePage codePage(){
+		if(highLetters>letters/3) return CodePage.windows1251;
+		if(only1250>10&&only1250>highLetters/4&&only1250>10*only1252) return CodePage.windows1250;
+		return CodePage.windows1252;
+	}
 }

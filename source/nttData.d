@@ -387,7 +387,16 @@ immutable(Form)[char[4]] makeFormByTag(bool readFromWads){
 }
 
 
-void initNTTData(bool readFromWads,string voiceFolder="local"){
+CodePage detectCodePage(bool readFromWads){
+	import text_: CodePageDetector;
+	CodePageDetector detector;
+	foreach(tag,files;makeFileIndex!true(readFromWads,textFolders,"TEXT"))
+		foreach(file;files) detector.put(readFile(file));
+	return detector.codePage;
+}
+
+void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=CodePage.automatic){
+	codePage=page!=CodePage.automatic?page:detectCodePage(readFromWads); // (before the texts are loaded)
 	bldgs=makeBldgByTag(readFromWads);
 	bldgTags=makeBldgTags();
 	bldgModls=makeBldgModlByTag(readFromWads);

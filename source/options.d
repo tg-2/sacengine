@@ -4,6 +4,7 @@
 
 import ntts: God;
 import hotkeys_: Hotkeys;
+import util: CodePage;
 
 enum GameMode{
 	scenario,
@@ -73,6 +74,7 @@ struct Options{
 	bool lobbyMusic=true; // music of the original's menus in the lobby (--no-lobby-music)
 	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
+	CodePage codePage=CodePage.automatic; // of the texts and fonts of the game (--code-page=auto|1250|1251|1252; auto: detected from the texts)
 	string voiceFolder="local"; // folder in data/ with the localized voices, e.g. "Lokal" (Polish)
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
