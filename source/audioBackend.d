@@ -3,7 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import dlib.math;
-import std.algorithm: sort, swap, among, min;
+import std.algorithm: sort, swap, among, min, max;
 import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
@@ -110,7 +110,7 @@ final class AudioBackend(B){
 		soundGain=volume*soundVolume;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
 		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
-		foreach(ref sound;eventSounds.data) if(sound.source.valid) sound.source.gain=soundGain*sound.gain;
+		foreach(ref sound;eventSounds.data) if(sound.source.valid) sound.source.gain=soundGain*sound.gain*sound.fade;
 		foreach(ref sound;endedEventSounds.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;triggerSounds.data) sound.source.gain=soundGain;
@@ -485,6 +485,8 @@ final class AudioBackend(B){
 		float gain=1.0f;
 		float distanceScale=1.0f;
 		int localDuration=0; // frames, of the local sample
+		float fade=1.0f; // SoundEvent.fade
+		bool far=false; // loops: beyond the maximum distance (as in LoopSound)
 	}
 	Array!EventSound eventSounds; // (sorted by id, as the events)
 	Array!EventSound newEventSounds;
@@ -644,6 +646,7 @@ final class AudioBackend(B){
 				auto sound=&eventSounds[j++];
 				if(sound.sample==event.sample&&sound.startFrame==event.startFrame){
 					newEventSounds~=*sound;
+					newEventSounds[$-1].duration=event.duration; // (a loop that fades out ends)
 					continue;
 				}
 				sound.source.release(); // (a different event after a rollback)
@@ -657,11 +660,34 @@ final class AudioBackend(B){
 		foreach(i,ref sound;eventSounds.data){
 			if(!sound.source.valid) continue;
 			if(!sound.flat){
+				sound.object=events[i].object;
 				if(sound.object){
 					if(state.targetTypeFromId(sound.object).among(TargetType.creature,TargetType.building))
 						sound.position=state.objectById!((obj)=>obj.center)(sound.object)*viewMatrix;
-				}else sound.position=events[i].position*viewMatrix;
+					else if(!sound.started) continue; // (the object is gone, no known position)
+				}else{
+					sound.position=events[i].position*viewMatrix;
+					if(events[i].flags&SoundEventFlags.range) sound.position=closestToListener(sound.position,events[i].end*viewMatrix);
+				}
 				sound.source.position=sound.position;
+			}
+			auto fade=events[i].fade(frame);
+			if(fade!=sound.fade||!sound.started){
+				sound.fade=fade;
+				sound.source.gain=soundGain*sound.gain*fade;
+			}
+			if(sound.loop&&!sound.flat){
+				// as the looping sounds of buildings: stops beyond the maximum distance + 5, starts again closer than the maximum distance - 5
+				auto distance=sound.position.length, maxDistance=maxDistance(sound.distanceScale);
+				if(!sound.far&&distance>maxDistance+loopHysteresis) sound.far=true;
+				else if(sound.far&&distance<maxDistance-loopHysteresis) sound.far=false;
+				if(sound.far){
+					if(sound.started){
+						sound.source.stop(); // (played before, so this is AL_STOPPED)
+						sound.started=false;
+					}
+					continue;
+				}
 			}
 			if(!sound.started){
 				if(gamePaused) continue; // (starts once the game continues, at the point it has reached then)
@@ -677,6 +703,13 @@ final class AudioBackend(B){
 			}
 			i++;
 		}
+	}
+	// (listener at the origin of the view space)
+	static Vector3f closestToListener(Vector3f a,Vector3f b){
+		auto direction=b-a;
+		auto lengthsqr=direction.lengthsqr;
+		if(!(lengthsqr>0.0f)) return a;
+		return a+min(1.0f,max(0.0f,-dot(a,direction)/lengthsqr))*direction;
 	}
 	EventSound makeEventSound(ref SoundEvent event,int renderSide){
 		auto flat=!!(event.flags&SoundEventFlags.flat), loop=!!(event.flags&SoundEventFlags.loop);
