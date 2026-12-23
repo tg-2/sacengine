@@ -101,26 +101,8 @@ enum Bindable:char[4]{
 	castTeleport="elet", // cast
 	castHeal="laeh", // cast,
 	castShrine="pcas", // cast
-	// cast persephone spell
-	// TODO
-	// cast persephone faithful
-	// TODO
-	// cast pyro spell
-	// TODO
-	// cast pyro's Prole
-	// TODO
-	// cast james spell
-	// TODO
-	// cast james' men o' the glebe
-	// TODO
-	// cast stratos spell
-	// TODO
-	// cast stratos servants
-	// TODO
-	// cast charnel spell
-	// TODO
-	// cast charnel's minions
-	// TODO
+	// cast a specific spell (Hotkey.parameter: its tag, see castCommand)
+	castSpell="lpsK", // cast
 	// SacEngine extensions
 	moveUp="puvM",
 	moveDown="nwdM",
@@ -188,6 +170,7 @@ string defaultName(Bindable bindable){
 		case castTeleport: return "Cast Teleport";
 		case castHeal: return "Cast Heal";
 		case castShrine: return "Cast Shrine";
+		case castSpell: return "Cast";
 		// SacEngine extensions
 		case moveUp: return "Move Up";
 		case moveDown: return "Move Down";
@@ -200,6 +183,65 @@ string defaultName(Bindable bindable){
 }
 
 // string translatedName(Bindable bindable){ } // TODO
+
+// spells of the gods, with the names that the hotkey file uses (English, e.g. "Cast Fireball: k")
+struct GodSpell{ char[4] tag; string name; }
+import nttData: SpellTag;
+static immutable GodSpell[] godSpells=[
+	// persephone creatures, spells
+	{SpellTag.druid,"Druid"},{SpellTag.ranger,"Ranger"},{SpellTag.shrike,"Shrike"},{SpellTag.scarab,"Scarab"},{SpellTag.troll,"Troll"},
+	{SpellTag.gnome,"Gnome"},{SpellTag.gremlin,"Gremlin"},{SpellTag.mutant,"Mutant"},{SpellTag.ent,"Ent"},{SpellTag.dragon,"Dragon"},
+	{SpellTag.wrath,"Wrath"},{SpellTag.etherealForm,"Ethereal Form"},{SpellTag.graspingVines,"Grasping Vines"},{SpellTag.rainbow,"Rainbow"},
+	{SpellTag.rainOfFrogs,"Rain of Frogs"},{SpellTag.healingAura,"Healing Aura"},{SpellTag.vinewall,"Vinewall"},{SpellTag.charm,"Charm"},
+	{SpellTag.meanstalks,"Meanstalks"},
+	// pyro creatures, spells
+	{SpellTag.cog,"Cog"},{SpellTag.flameMinion,"Flame Minion"},{SpellTag.spitfire,"Spitfire"},{SpellTag.tickferno,"Tickferno"},
+	{SpellTag.firefist,"Firefist"},{SpellTag.pyromaniac,"Pyromaniac"},{SpellTag.pyrodactyl,"Pyrodactyl"},{SpellTag.bombard,"Bombard"},
+	{SpellTag.warmonger,"Warmonger"},{SpellTag.phoenix,"Phoenix"},
+	{SpellTag.fireball,"Fireball"},{SpellTag.fireform,"Fireform"},{SpellTag.ringsOfFire,"Rings of Fire"},{SpellTag.dragonfire,"Dragonfire"},
+	{SpellTag.explosion,"Explosion"},{SpellTag.firewall,"Firewall"},{SpellTag.rainOfFire,"Rain of Fire"},{SpellTag.blindRage,"Blind Rage"},
+	{SpellTag.volcano,"Volcano"},
+	// james creatures, spells
+	{SpellTag.trogg,"Trogg"},{SpellTag.earthfling,"Earthfling"},{SpellTag.gargoyle,"Gargoyle"},{SpellTag.basilisk,"Basilisk"},
+	{SpellTag.taurock,"Taurock"},{SpellTag.flummox,"Flummox"},{SpellTag.ikarus,"Ikarus"},{SpellTag.boulderdash,"Boulderdash"},
+	{SpellTag.jabberocky,"Jabberocky"},{SpellTag.rhinok,"Rhinok"},
+	{SpellTag.rock,"Rock"},{SpellTag.skinOfStone,"Skin of Stone"},{SpellTag.soulMole,"Soul Mole"},{SpellTag.erupt,"Erupt"},
+	{SpellTag.haloOfEarth,"Halo of Earth"},{SpellTag.wallOfSpikes,"Wall of Spikes"},{SpellTag.bombardment,"Bombardment"},
+	{SpellTag.bovineIntervention,"Bovine Intervention"},{SpellTag.bore,"Bore"},
+	// stratos creatures, spells
+	{SpellTag.frostwolf,"Frostwolf"},{SpellTag.sylph,"Sylph"},{SpellTag.brainiac,"Brainiac"},{SpellTag.vortick,"Vortick"},
+	{SpellTag.squall,"Squall"},{SpellTag.stormGiant,"Storm Giant"},{SpellTag.seraph,"Seraph"},{SpellTag.flurry,"Flurry"},{SpellTag.yeti,"Yeti"},
+	{SpellTag.silverback,"Silverback"},
+	{SpellTag.lightning,"Lightning"},{SpellTag.airShield,"Air Shield"},{SpellTag.freeze,"Freeze"},{SpellTag.chainLightning,"Chain Lightning"},
+	{SpellTag.soulWind,"Soul Wind"},{SpellTag.frozenGround,"Frozen Ground"},{SpellTag.fence,"Fence"},{SpellTag.cloudkill,"Cloudkill"},
+	{SpellTag.tornado,"Tornado"},
+	// charnel creatures, spells
+	{SpellTag.scythe,"Scythe"},{SpellTag.fallen,"Fallen"},{SpellTag.locust,"Locust"},{SpellTag.necryl,"Necryl"},{SpellTag.blight,"Blight"},
+	{SpellTag.netherfiend,"Netherfiend"},{SpellTag.deadeye,"Deadeye"},{SpellTag.abomination,"Abomination"},{SpellTag.styx,"Styx"},
+	{SpellTag.hellmouth,"Hellmouth"},
+	{SpellTag.insectSwarm,"Insect Swarm"},{SpellTag.protectiveSwarm,"Protective Swarm"},{SpellTag.slime,"Slime"},
+	{SpellTag.animateDead,"Animate Dead"},{SpellTag.demonicRift,"Demonic Rift"},{SpellTag.wailingWall,"Wailing Wall"},{SpellTag.plague,"Plague"},
+	{SpellTag.intestinalVaporization,"Intestinal Vaporization"},{SpellTag.death,"Death"},
+];
+bool isNeutralSpellCommand(Bindable bindable){
+	with(Bindable) return !!bindable.among(castManalith,castManahoar,castSpeedUp,castGuardian,castConvert,castDesecrate,castTeleport,castHeal,castShrine);
+}
+// the command that casts a spell (the neutral spells have their own commands, whose values are the tags)
+CommandKeys castCommand(char[4] tag){
+	auto bindable=cast(Bindable)tag;
+	if(isNeutralSpellCommand(bindable)) return CommandKeys(bindable,null);
+	return CommandKeys(Bindable.castSpell,tag[].idup);
+}
+// name of a command in the hotkey file; spells without a name there (e.g. heroes): Cast "Hsir" (the tag)
+string commandName(Bindable action,string parameter){
+	if(action==Bindable.castSpell){
+		foreach(ref spell;godSpells) if(spell.tag[]==parameter) return defaultName(action)~" "~spell.name;
+		string tag;
+		foreach_reverse(char c;parameter) tag~=c;
+		return defaultName(action)~" \""~tag~"\"";
+	}
+	return defaultName(action)~(parameter.length?" \""~parameter~"\"":"");
+}
 
 enum Modifiers{
 	none=0,
@@ -332,8 +374,20 @@ string bindableText(Bindable bindable){
 		static immutable Bindable[6] order=[moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut];
 		foreach(i,b;order) if(b==bindable) return texts.get(tags[i],defaultName(bindable));
 	}
+	if(isNeutralSpellCommand(bindable))
+		if(auto text=cast(char[4])bindable in texts) return texts.get("lpsK","Cast")~" "~*text;
 	if(auto text=cast(char[4])bindable in texts) return *text;
 	return defaultName(bindable);
+}
+// with the parameter: the spell to cast (as Sacrifice.exe 0x40dd23), the text of Send Chat Message
+string commandText(Bindable action,string parameter){
+	import nttData: texts;
+	if(action==Bindable.castSpell&&parameter.length==4){
+		char[4] tag=parameter[0..4];
+		if(auto text=tag in texts) return texts.get("lpsK","Cast")~" "~*text;
+		return commandName(action,parameter);
+	}
+	return bindableText(action)~(parameter.length?" \""~parameter~"\"":"");
 }
 // keys as shown or in the hotkey file ("Ctrl-r or Shift-b")
 string modKeycodeText(ModKeycode key,bool file=false){
@@ -351,8 +405,9 @@ string keysText(const(ModKeycode)[] keys,bool file=false){
 	return result;
 }
 
-// categories of commands (Options, Keyboard, Add New Binding, as Sacrifice.exe 0x4c92e8; sacengine has no spells of the gods yet)
-enum BindableCategory{ orders, miscellaneous, formations, taunts, creationSpells, spells, neutralSpells, controlKeys }
+// categories of commands (Options, Keyboard, Add New Binding, as Sacrifice.exe 0x4c92e8)
+enum BindableCategory{ orders, miscellaneous, formations, taunts, creationSpells, spells, neutralSpells, persephoneSpells, persephoneCreatures,
+	pyroSpells, pyroCreatures, jamesSpells, jamesCreatures, stratosSpells, stratosCreatures, charnelSpells, charnelCreatures, controlKeys }
 string categoryText(BindableCategory category){
 	import nttData: texts;
 	final switch(category) with(BindableCategory){
@@ -363,6 +418,16 @@ string categoryText(BindableCategory category){
 		case creationSpells: return "Cast creation spell #";
 		case spells: return "Cast spell #";
 		case neutralSpells: return texts.get("eerf","Neutral Spell");
+		case persephoneSpells: return texts.get("filS",defaultCategoryName(category));
+		case persephoneCreatures: return texts.get("filC",defaultCategoryName(category));
+		case pyroSpells: return texts.get("rifS",defaultCategoryName(category));
+		case pyroCreatures: return texts.get("rifC",defaultCategoryName(category));
+		case jamesSpells: return texts.get("raeS",defaultCategoryName(category));
+		case jamesCreatures: return texts.get("raeC",defaultCategoryName(category));
+		case stratosSpells: return texts.get("riaS",defaultCategoryName(category));
+		case stratosCreatures: return texts.get("riaC",defaultCategoryName(category));
+		case charnelSpells: return texts.get("aedS",defaultCategoryName(category));
+		case charnelCreatures: return texts.get("aedC",defaultCategoryName(category));
 		case controlKeys: return texts.get("myek","Control Keys");
 	}
 }
@@ -381,7 +446,28 @@ Bindable[] categoryBindables(BindableCategory category){
 		                     castSpell11];
 		case neutralSpells: return [castManalith,castManahoar,castSpeedUp,castGuardian,castConvert,castDesecrate,castTeleport,castHeal,
 		                            castShrine];
+		case persephoneSpells,persephoneCreatures,pyroSpells,pyroCreatures,jamesSpells,jamesCreatures,stratosSpells,stratosCreatures,
+		     charnelSpells,charnelCreatures: return []; // (see categoryCommands)
 		case controlKeys: return .controlKeys.dup;
+	}
+}
+// the commands of a category, without their keys (the spells of the gods: castSpell with the tag of the spell)
+CommandKeys[] categoryCommands(BindableCategory category){
+	static import nttData;
+	CommandKeys[] cast_(const(SpellTag)[] tags){
+		CommandKeys[] result;
+		foreach(tag;tags) result~=castCommand(cast(char[4])tag);
+		return result;
+	}
+	switch(category) with(BindableCategory){
+		static foreach(god;["persephone","pyro","james","stratos","charnel"]){
+			case mixin(god~"Spells"): return cast_(mixin("nttData."~god~"Spells"));
+			case mixin(god~"Creatures"): return cast_(mixin("nttData."~god~"Creatures"));
+		}
+		default:
+			CommandKeys[] result;
+			foreach(bindable;categoryBindables(category)) result~=CommandKeys(bindable,null);
+			return result;
 	}
 }
 
@@ -403,9 +489,9 @@ string formatHotkeys(ref Hotkeys hotkeys){
 		result~="## "~defaultCategoryName(category)~"\n";
 		foreach(bindable;categoryBindables(category)) line(bindable);
 	}
-	foreach(ref command;hotkeys.commands) // (with a parameter: Send Chat Message "text")
+	foreach(ref command;hotkeys.commands) // (with a parameter: Cast Fireball, Send Chat Message "text")
 		if(command.parameter.length&&command.keys.length)
-			result~=defaultName(command.action)~" \""~command.parameter~"\": "~keysText(command.keys,true)~"\n";
+			result~=commandName(command.action,command.parameter)~": "~keysText(command.keys,true)~"\n";
 	return result;
 }
 string defaultCategoryName(BindableCategory category){
@@ -417,6 +503,16 @@ string defaultCategoryName(BindableCategory category){
 		case creationSpells: return "Cast creation spell #";
 		case spells: return "Cast spell #";
 		case neutralSpells: return "Neutral Spells";
+		case persephoneSpells: return "Persephone Spell";
+		case persephoneCreatures: return "Persephone's Faithful";
+		case pyroSpells: return "Pyro Spell";
+		case pyroCreatures: return "Pyro's Prole";
+		case jamesSpells: return "James Spell";
+		case jamesCreatures: return "James' Men O' The Glebe";
+		case stratosSpells: return "Stratos Spell";
+		case stratosCreatures: return "Stratos Servants";
+		case charnelSpells: return "Charnel Spell";
+		case charnelCreatures: return "Charnel's Minions";
 		case controlKeys: return "Control Keys";
 	}
 }
@@ -569,11 +665,27 @@ Hotkeys parseHotkeys(string hotkeys){
 			command=command[0..quote].strip;
 		}
 		auto bindable=parseBindable(command);
+		if(bindable==Bindable.unknown){ // (Cast Fireball)
+			foreach(ref spell;godSpells){
+				if(icmp(command,defaultName(Bindable.castSpell)~" "~spell.name)) continue;
+				bindable=Bindable.castSpell;
+				parameter=spell.tag[].idup;
+				break;
+			}
+		}else if(bindable==Bindable.castSpell){ // (Cast "firb": the tag)
+			if(parameter.length!=4){
+				stderr.writeln("malformed hotkey description, unknown spell: ",line);
+				continue;
+			}
+			string tag;
+			foreach_reverse(char c;parameter) tag~=c;
+			parameter=tag;
+		}
 		if(bindable==Bindable.unknown){
 			stderr.writeln("unknown bindable command: ",command);
 			continue;
 		}
-		if(quote!=-1&&bindable!=bindable.sendChatMessage){
+		if(quote!=-1&&!bindable.among(Bindable.sendChatMessage,Bindable.castSpell)){
 			stderr.writeln("malformed hotkey description, unexpected string parameter: ",line);
 			continue;
 		}

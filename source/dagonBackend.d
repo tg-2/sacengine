@@ -2672,12 +2672,15 @@ final class SacScene: Scene{
 	BindableCategory keyboardCategory;
 	Bindable[] keyboardControlRows; // (lines of Control Keys: the original's, and sacengine's when they have keys)
 	CommandKeys[] keyboardCommandRows; // (lines of Command Bindings)
-	Bindable[] keyboardCategoryRows; // (lines of the commands of a category)
+	CommandKeys[] keyboardCategoryRows; // (lines of the commands of a category)
 	@property bool keyboardCaptureOpen(){ return forms.length&&forms[$-1].sacForm.tag=="tcbk"; }
 	@property bool keyboardDialogOpen(){ return forms.length>1&&!!forms[$-1].sacForm.tag.among("tcbk","dnbn","?rbk")&&!mainMenuOpen; }
 	static immutable BindableCategory[] keyboardCategories=[BindableCategory.orders,BindableCategory.miscellaneous,
 		BindableCategory.formations,BindableCategory.taunts,BindableCategory.creationSpells,BindableCategory.spells,
-		BindableCategory.neutralSpells,BindableCategory.controlKeys]; // (Control Keys: also sacengine's, e.g. Move Up)
+		BindableCategory.neutralSpells,BindableCategory.persephoneSpells,BindableCategory.persephoneCreatures,BindableCategory.pyroSpells,
+		BindableCategory.pyroCreatures,BindableCategory.jamesSpells,BindableCategory.jamesCreatures,BindableCategory.stratosSpells,
+		BindableCategory.stratosCreatures,BindableCategory.charnelSpells,BindableCategory.charnelCreatures,
+		BindableCategory.controlKeys]; // (Control Keys: also sacengine's, e.g. Move Up)
 	void updateKeyboardLists(){
 		static void setLines(ref KeyboardList list,scope void delegate(scope void delegate(const(char)[])) lines){
 			list.lines.length=0;
@@ -2695,21 +2698,19 @@ final class SacScene: Scene{
 			foreach(bindable;keyboardControlRows) dg(bindableText(bindable)~"\t"~keysText(options.hotkeys.keysOf(bindable)));
 		});
 		keyboardCommandRows=[];
-		foreach(category;keyboardCategories) if(category!=BindableCategory.controlKeys) foreach(bindable;categoryBindables(category))
+		foreach(category;keyboardCategories) if(category!=BindableCategory.controlKeys) foreach(ref row;categoryCommands(category))
 			foreach(ref command;options.hotkeys.commands)
-				if(command.action==bindable&&command.keys.length) keyboardCommandRows~=command;
+				if(command.action==row.action&&command.keys.length&&(command.parameter==row.parameter||row.action!=Bindable.castSpell)) keyboardCommandRows~=command;
 		foreach(ref command;options.hotkeys.commands) // (others, e.g. Send Chat Message with a text)
 			if(command.keys.length&&!isControlKey(command.action)&&!keyboardCommandRows.canFind!(c=>c.action==command.action&&c.parameter==command.parameter))
 				keyboardCommandRows~=command;
 		setLines(info.keyboardLists[1],(scope dg){
 			foreach(ref command;keyboardCommandRows){
-				auto name=bindableText(command.action);
-				if(command.parameter.length) name~=" \""~command.parameter~"\"";
-				dg(name~"\t"~keysText(command.keys));
+				dg(commandText(command.action,command.parameter)~"\t"~keysText(command.keys));
 			}
 		});
 		setLines(info.keyboardLists[2],(scope dg){ foreach(category;keyboardCategories) dg(categoryText(category)); });
-		setLines(info.keyboardLists[3],(scope dg){ foreach(bindable;keyboardCategoryRows) dg(bindableText(bindable)); });
+		setLines(info.keyboardLists[3],(scope dg){ foreach(ref command;keyboardCategoryRows) dg(commandText(command.action,command.parameter)); });
 	}
 	KeyboardList* keyboardList(int formIndex,char[4] id){
 		auto index=Renderer!DagonBackend.keyboardListIndex(id);
@@ -2749,16 +2750,16 @@ final class SacScene: Scene{
 			case 1: askKey(keyboardCommandRows[line].action,keyboardCommandRows[line].parameter); break; // Command Bindings
 			case 2: // categories: their commands
 				keyboardCategory=keyboardCategories[line];
-				keyboardCategoryRows=categoryBindables(keyboardCategory);
+				keyboardCategoryRows=categoryCommands(keyboardCategory);
 				info.keyboardLists[3].selection=-1;
 				info.keyboardLists[3].scroll=0;
 				updateKeyboardLists();
 				break;
 			case 3: // a command: its key
-				auto action=keyboardCategoryRows[line];
+				auto command=keyboardCategoryRows[line];
 				forms.length=forms.length-1; // (closes nbnd)
 				formsReplaced();
-				askKey(action,null);
+				askKey(command.action,command.parameter);
 				break;
 			default: break;
 		}
@@ -2869,6 +2870,57 @@ final class SacScene: Scene{
 				break;
 			default: break;
 		}
+	}
+	// Ctrl+Shift and a key in the game (Sacrifice.exe 0x464000, 0x4611a0): binds the key (without modifiers) to what is under the
+	// cursor: a spell of the spellbook, the ability of a selected creature, or an item of the X-menu; not the keys that are fixed
+	// in the original (creature groups, movement)
+	bool hoveredCommand(out CommandKeys command){
+		if(mouse.status==MouseStatus.xmenu){
+			if(mouse.xmenuTargetId=="\0\0\0\0") return false;
+			import xmnu;
+			auto item=renderer.sacXmenu.get(mouse.xmenuTargetId).xmnu;
+			final switch(cast(XmnuAction)item.action) with(XmnuAction){
+				case abort: return false;
+				case attack,attackDefault: command=CommandKeys(Bindable.attack); return true;
+				case guard,guardDefault: command=CommandKeys(Bindable.guard); return true;
+				case move,moveDefault: command=CommandKeys(Bindable.move); return true;
+				case retreat: command=CommandKeys(Bindable.retreat); return true;
+				case ability: command=CommandKeys(Bindable.useAbility); return true;
+				case changeCamera: command=CommandKeys(Bindable.changeCamera); return true;
+				case spell: command=castCommand(item.arg); return true;
+				case formation:
+					with(Bindable) foreach(bindable;[semicircleFormation,circleFormation,phalanxFormation,wedgeFormation,skirmishFormation,
+					                                 lineFormation,flankLeftFormation,flankRightFormation])
+						if(cast(char[4])bindable==item.arg){ command=CommandKeys(bindable); return true; } // (same tags)
+					return false;
+			}
+		}
+		if(!mouse.status.among(MouseStatus.standard,MouseStatus.icon)||mouse.dragging) return false;
+		if(mouse.target.type==TargetType.spell&&mouse.targetSpell){ command=castCommand(mouse.targetSpell.tag); return true; }
+		if(mouse.target.type==TargetType.ability){ command=CommandKeys(Bindable.useAbility); return true; }
+		return false;
+	}
+	bool bindHoveredCommand(){
+		if(!ctrlPressed()||!shiftPressed()) return false;
+		CommandKeys command;
+		bool bound=false;
+		foreach(keycode,ref count;keyDown){
+			if(!count||keycode.among(KEY_LCTRL,KEY_RCTRL,KEY_LSHIFT,KEY_RSHIFT)) continue;
+			if(keycode==KEY_CAPSLOCK&&options.hotkeys.capsIsCtrl) continue;
+			if(!bound&&!hoveredCommand(command)) return false;
+			auto key=ModKeycode(Modifiers.none,cast(int)keycode);
+			count=0;
+			if(KEY_1<=keycode&&keycode<=KEY_0||controlKeys.any!(action=>options.hotkeys.keysOf(action).canFind(key))){
+				if(audio) audio.playSound("kabI"); // (XMNU.WAD snds.IFAC: keys, abrt: Ibak)
+				continue;
+			}
+			options.hotkeys.bind(command.action,command.parameter,key);
+			hotkeysChanged=bound=true;
+			import std.random:uniform;
+			if(audio) audio.playSound(uniform(0,2)?"2lcI":"1lcI"); // (keys, keys: Iclk)
+		}
+		if(bound) saveUserSettings();
+		return bound;
 	}
 	void saveHotkeys(){
 		if(!hotkeysChanged) return;
@@ -3803,6 +3855,7 @@ final class SacScene: Scene{
 				mouse.status=MouseStatus.standard;
 			}
 		}
+		bindHoveredCommand();
 		foreach(key;KEY_1..KEY_0+1){
 			foreach(_;0..keyDown[key]){
 				auto type=!shift && ctrl ? CommandType.defineGroup:
@@ -3957,6 +4010,13 @@ final class SacScene: Scene{
 				}+/
 				case castManalith,castManahoar,castSpeedUp,castGuardian,castConvert,castDesecrate,castTeleport,castHeal,castShrine:
 					selectSpell(command);
+					break;
+				case castSpell: // (only if the wizard has it)
+					foreach(entry;state.current.getSpells(camera.target)){
+						if(entry.spell.tag[]!=parameter) continue;
+						selectSpell(entry.spell);
+						break;
+					}
 					break;
 				// SacEngine extensions
 				case surrender:
