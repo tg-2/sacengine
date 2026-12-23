@@ -178,6 +178,7 @@ struct RenderInfo(B){
 	string statusLabel; // short text from a mod (mods.d), shown under the FPS box
 	int fps=0;
 	bool textCursorVisible=true; // blinking text cursor in the focused entry box (blink phase)
+	float resynchProgress=float.nan; // progress of a resynchronization over the network (NaN: hidden)
 	float startCountdownProgress=float.nan; // loading bar before the synchronized game start (NaN: hidden)
 	bool loadingScreenVisible=false;
 	bool gameBlackedOut=false; // the game state is being built, only forms are drawn
@@ -5533,23 +5534,32 @@ struct Renderer(B){
 		B.colorHUDMaterialBackend.unbind(null,rc);
 	}
 
-	// countdown before the synchronized game start: standard loading form (title "Loading", one progress bar)
-	SacFormState!B startCountdownForm;
-	bool startCountdownFormLoaded=false;
-	void renderStartCountdown(ref RenderInfo!B info,B.RenderContext rc){
+	// progress bar before the synchronized game start: standard loading form (title "Loading"),
+	// while the players resynchronize: npws ("Network resynch", without its button, the game menu remains available)
+	SacFormState!B startCountdownForm, resynchForm;
+	bool progressFormsLoaded=false;
+	void renderNetworkProgress(ref RenderInfo!B info,B.RenderContext rc){
 		import std.math: isNaN;
-		auto progress=info.startCountdownProgress;
+		bool resynching=!isNaN(info.resynchProgress);
+		auto progress=resynching?info.resynchProgress:info.startCountdownProgress;
 		if(isNaN(progress)) return;
-		if(!startCountdownFormLoaded){
+		if(!progressFormsLoaded){
 			startCountdownForm=sacFormInstance!B("grpl");
-			startCountdownFormLoaded=true;
+			resynchForm=sacFormInstance!B("swpn");
+			foreach(ref element;resynchForm.elements.data)
+				if(element.type==ElementType.button) element.visible=false;
+			progressFormsLoaded=true;
 		}
-		foreach(ref element;startCountdownForm.elements.data)
-			if(element.type==ElementType.progressbar) element.progress=progress;
-		B.colorHUDMaterialBackend.bind(null,rc);
-		B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
-		renderForm(startCountdownForm,0,info,rc,false);
-		B.colorHUDMaterialBackend.unbind(null,rc);
+		void render(ref SacFormState!B form){
+			foreach(ref element;form.elements.data)
+				if(element.type==ElementType.progressbar) element.progress=progress;
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
+			renderForm(form,0,info,rc,false);
+			B.colorHUDMaterialBackend.unbind(null,rc);
+		}
+		if(resynching) render(resynchForm);
+		else render(startCountdownForm);
 	}
 
 	void renderMouseoverBox(int cursorSize,ObjectState!B state,scope SacFormState!B[] forms,ref RenderInfo!B info,B.RenderContext rc){
@@ -6928,7 +6938,7 @@ struct Renderer(B){
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
-			renderStartCountdown(info,rc);
+			renderNetworkProgress(info,rc);
 			renderForms(forms,info,rc);
 			renderRectangleSelectFrame(info,rc);
 			if(state) renderTriggerPresentation(options,state,info,rc);
@@ -6947,7 +6957,7 @@ struct Renderer(B){
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
-			renderStartCountdown(info,rc);
+			renderNetworkProgress(info,rc);
 			if(state) renderTriggerPresentation(options,state,info,rc);
 			renderScreenFade(info,rc);
 		}

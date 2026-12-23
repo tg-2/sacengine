@@ -2,6 +2,7 @@
 // distributed under the terms of the gplv3 license
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
+import relay: RelayLink,RelayedConnection;
 import std.algorithm, std.range, std.stdio, std.conv, std.exception, core.thread;
 import std.traits: Unqual;
 import util;
@@ -157,12 +158,18 @@ enum PacketType{
 	lobbyMessage,
 	// host query
 	lobbyAction,
-	// relay (see relay.d): between the relay and the host of the game, which the other players reach through the relay
-	relayHost, // relay to the first player who connects: it hosts the game
-	relayPeerJoined, // relay to the host: a player connected
-	relayPeerLeft, // relay to the host: a player disconnected
-	relayData, // relay to the host and back: data of a player
-	relayClose, // host to the relay: disconnect a player
+	// between the relay and a player (see relay.d), who is the host of the game or one of its guests
+	relayHost, // to a player: it hosts the game from now on
+	relayGuest, // to a player: another player hosts the game from now on
+	relayPeerJoined, // to the host: a guest connected
+	relayPeerLeft, // to the host: a guest disconnected
+	relayData, // to the host and back: data of a guest, to a guest: data of the host
+	relayToHost, // from a guest: data for the host
+	relayHostReady, // from the host: it hosts the game now
+	relayClose, // from the host: disconnect a guest
+	relayRank, // from the host: which player a guest is, and how well it could replace the host
+	relayHandOver, // from the host: a guest should host the game instead
+	relayHostLost, // from a guest: nothing arrives from the host anymore
 }
 
 enum arrayLengthLimit=4096;
@@ -172,7 +179,7 @@ PacketPurpose purposeFromType(PacketType type){
 		case nop,disconnect,ping,ack: return peerToPeer;
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction: return hostQuery;
-		case relayHost,relayPeerJoined,relayPeerLeft,relayData,relayClose: return peerToPeer; // (not forwarded)
+		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return peerToPeer; // (not forwarded)
 		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress: return broadcast;
 	}
 }
@@ -195,8 +202,8 @@ bool isHeaderType(PacketType type){
 		case jsonCommand,jsonResponse: return true;
 		case updateLoadingProgress: return false;
 		case lobbyState,lobbyMessage,lobbyAction: return true;
-		case relayHost,relayPeerJoined,relayPeerLeft,relayClose: return false;
-		case relayData: return true;
+		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
+		case relayData,relayToHost: return true;
 	}
 }
 
@@ -275,11 +282,17 @@ struct Packet{
 			case lobbyState: return text("Packet.lobbyState(",rawDataSize,"...)");
 			case lobbyMessage: return text("Packet.lobbyMessage(",rawDataSize,"...)");
 			case lobbyAction: return text("Packet.lobbyAction(",rawDataSize,"...)");
-			case relayHost: return "Packet.relayHost()";
-			case relayPeerJoined: return text("Packet.relayPeerJoined(",relayPeer,")");
+			case relayHost: return text("Packet.relayHost(",relayPeer,",",relayPlayer,")");
+			case relayGuest: return text("Packet.relayGuest(",relayPeer,",",relayPlayer,",",relayValue,")");
+			case relayPeerJoined: return text("Packet.relayPeerJoined(",relayPeer,",",relayPlayer,")");
 			case relayPeerLeft: return text("Packet.relayPeerLeft(",relayPeer,")");
 			case relayData: return text("Packet.relayData(",relayPeer,",",rawDataSize,"...)");
+			case relayToHost: return text("Packet.relayToHost(",relayPeer,",",rawDataSize,"...)");
+			case relayHostReady: return text("Packet.relayHostReady(",relayPeer,")");
 			case relayClose: return text("Packet.relayClose(",relayPeer,")");
+			case relayRank: return text("Packet.relayRank(",relayPeer,",",relayPlayer,",",relayValue,")");
+			case relayHandOver: return text("Packet.relayHandOver(",relayPeer,")");
+			case relayHostLost: return text("Packet.relayHostLost(",relayPeer,")");
 		}
 	}
 	int size=0;
@@ -331,9 +344,11 @@ struct Packet{
 			int commitPlayer;
 			int commitFrame;
 		}
-		struct{ // relayPeerJoined, relayPeerLeft, relayData, relayClose
-			ulong relayDataSize; // (relayData: rawDataSize)
-			int relayPeer; // (numbered by the relay)
+		struct{ // relay...
+			ulong relayDataSize; // (relayData, relayToHost: rawDataSize)
+			int relayPeer; // number of the guest, or of the host (relayHost, relayGuest, relayToHost, relayHostReady, relayHostLost)
+			int relayPlayer; // the guest in the game (relayHost: the previous host), -1: none
+			int relayValue; // relayGuest: the player who hosts the game, relayRank: rank
 		}
 	}
 	private template memberSize(Members...){
@@ -648,22 +663,29 @@ struct Packet{
 		p.size=memberSize!(type,rawDataSize);
 		return p;
 	}
-	static Packet relayHost(){
-		Packet p;
-		p.type=PacketType.relayHost;
-		p.size=memberSize!type;
-		return p;
-	}
-	private static Packet relayPeerPacket(PacketType type,int peer){
+	private static Packet relayPacket(PacketType type,int peer,int player=-1,int value=0){
 		Packet p;
 		p.type=type;
 		p.relayPeer=peer;
-		p.size=memberSize!(type,relayPeer);
+		p.relayPlayer=player;
+		p.relayValue=value;
+		p.size=memberSize!(type,relayPeer,relayPlayer,relayValue);
 		return p;
 	}
-	static Packet relayPeerJoined(int peer){ return relayPeerPacket(PacketType.relayPeerJoined,peer); }
-	static Packet relayPeerLeft(int peer){ return relayPeerPacket(PacketType.relayPeerLeft,peer); }
-	static Packet relayClose(int peer){ return relayPeerPacket(PacketType.relayClose,peer); }
+	static Packet relayHost(int epoch,int previousHost){ return relayPacket(PacketType.relayHost,epoch,previousHost); }
+	static Packet relayGuest(int epoch,int player,int host){ return relayPacket(PacketType.relayGuest,epoch,player,host); }
+	static Packet relayPeerJoined(int peer,int player){ return relayPacket(PacketType.relayPeerJoined,peer,player); }
+	static Packet relayPeerLeft(int peer){ return relayPacket(PacketType.relayPeerLeft,peer); }
+	static Packet relayHostReady(int epoch){ return relayPacket(PacketType.relayHostReady,epoch); }
+	static Packet relayClose(int peer){ return relayPacket(PacketType.relayClose,peer); }
+	static Packet relayRank(int peer,int player,int rank){ return relayPacket(PacketType.relayRank,peer,player,rank); }
+	static Packet relayHandOver(int peer){ return relayPacket(PacketType.relayHandOver,peer); }
+	static Packet relayHostLost(int epoch){ return relayPacket(PacketType.relayHostLost,epoch); }
+	static Packet relayToHost(int epoch,ulong rawDataSize){
+		auto p=relayData(epoch,rawDataSize);
+		p.type=PacketType.relayToHost;
+		return p;
+	}
 	static Packet relayData(int peer,ulong rawDataSize){
 		Packet p;
 		p.type=PacketType.relayData;
@@ -692,9 +714,6 @@ abstract class ConnectionImpl: Connection{
 	protected abstract long tryReceive(scope ubyte[] data);
 	protected abstract long trySend(scope ubyte[] data);
 	bool detectClose=false; // the connection dies when the other side closes it (otherwise only on errors, see the relay)
-	// (the relay passes on the data of the players as it is)
-	final long receiveBytes(scope ubyte[] data){ return alive?tryReceive(data):0; }
-	final void sendBytes(scope ubyte[] data){ send(data); }
 
 	bool alive_=true;
 	override bool alive(){
@@ -715,7 +734,7 @@ abstract class ConnectionImpl: Connection{
 	}
 	int dataIndex=0;
 	override Packet receive(){
-		assert(ready);
+		assert(ready_); // (the connection can have died since it was ready)
 		auto result=packet;
 		ready_=false;
 		dataIndex=0;
@@ -1105,8 +1124,7 @@ struct Joiner{
 }
 
 struct Listener{
-	import relay: RelayLink;
-	RelayLink relay=null; // (the host of a game on a relay: the other players arrive through it)
+	RelayLink relay=null; // (the host of a game on a relay: the other players arrive through it, the network closes it)
 	void makeRelay(RelayLink relay){
 		enforce(!accepting,"listener already exists");
 		this.relay=relay;
@@ -1183,10 +1201,7 @@ struct Listener{
 		return new TCPConnection(socket);
 	}
 	void close(){
-		if(relay){
-			relay.close();
-			relay=null;
-		}
+		relay=null;
 		if(fd!=-1){
 			zts_bsd_close(fd);
 			fd=-1;
@@ -1456,7 +1471,7 @@ struct Player{
 	}
 	bool ready(){ return connection&&connection.ready; }
 	Packet receive()in{
-		assert(ready);
+		assert(!!connection);
 	}do{
 		return connection.receive;
 	}
@@ -1602,7 +1617,7 @@ final class Network(B){
 	}
 	size_t numActivePlayers(){ return activePlayerIds.walkLength; }
 	//auto requiredOrActivePlayerIds(){ return iota(players.length).filter!(i=>i==host||players[i].requiredToControlState||players[i].isControllingState); }
-	auto requiredOrActivePlayerIds(){ return iota(players.length).filterf(closure!((i,self)=>i==host||self.players[i].requiredToControlState||self.players[i].isControllingState)(this)); }
+	auto requiredOrActivePlayerIds(){ return iota(players.length).filterf(closure!((i,self)=>i==self.host||self.players[i].requiredToControlState||self.players[i].isControllingState)(this)); }
 	auto requiredOrActivePlayers(){
 		//ref Player index(size_t i){ return players[i]; }
 		//return requiredOrActivePlayerIds.map!index;
@@ -1610,7 +1625,7 @@ final class Network(B){
 		return requiredOrActivePlayerIds.mapf(closure!index(this));
 	}
 	//auto requiredAndActivePlayerIds(){ return iota(players.length).filter!(i=>i==host||players[i].requiredToControlState&&players[i].isControllingState); }
-	auto requiredAndActivePlayerIds(){ return iota(players.length).filterf(closure!((i,self)=>i==host||self.players[i].requiredToControlState&&self.players[i].isControllingState)(this)); }
+	auto requiredAndActivePlayerIds(){ return iota(players.length).filterf(closure!((i,self)=>i==self.host||self.players[i].requiredToControlState&&self.players[i].isControllingState)(this)); }
 	auto requiredAndActivePlayers(){
 		//ref Player index(size_t i){ return players[i]; }
 		//return requiredAndActivePlayerIds.map!index;
@@ -1665,7 +1680,7 @@ final class Network(B){
 		// makeListener
 		networkState=new NetworkState!B();
 	}
-	enum host=0;
+	int host=0; // (the player who created the game, on a relay another player can take over, see updateRelay)
 	ulong zerotier_net_id=0;
 	bool advertiseGame=true;
 	bool dumpTraffic=false;
@@ -1712,13 +1727,13 @@ final class Network(B){
 	}do{
 		listener.make(useZerotier);
 		broadcaster.make(zerotier_net_id,useZerotier);
-		static assert(host==0);
+		host=0;
 		players~=Player(PlayerStatus.synched,settings,settings.slot,null);
 		me=0;
 		if(checkDesynch) synchQueue=new SynchQueue();
 	}
 	Joiner joiner;
-	Settings joinSettings; // (for becomeRelayHost)
+	Settings joinSettings;
 	bool joinGame(string hostIP, ushort port, Settings playerSettings,bool useZerotier=false)in{
 		assert(!players.length);
 	}do{
@@ -1737,31 +1752,191 @@ final class Network(B){
 		auto connection=joiner.tryJoin(hostIP, port, useZerotier);
 		if(!connection) return false;
 		if(testLag) connection=new DelayedConnection!B(connection);
+		host=0;
 		players~=Player(PlayerStatus.connected,Settings.init,-1,connection);
-		import serialize_;
-		playerSettings.serialized((scope ubyte[] settingsData){
-			players[host].connection.send(Packet.join(settingsData.length),settingsData);
-		});
+		sendJoin();
 		return true;
 	}
-	// the address of a joined game was a relay (see relay.d) that made this player the host of the game: it gets the other
-	// players through the relay, as if they had connected to it (as with hostGame, but the relay advertises the game)
-	bool hostingOnRelay=false;
-	void becomeRelayHost()in{
-		assert(!isHost&&me==-1&&players.length==1);
+	void sendJoin(){
+		import serialize_;
+		joinSettings.serialized((scope ubyte[] settingsData){
+			players[host].connection.send(Packet.join(settingsData.length),settingsData);
+		});
+	}
+	// Games on a relay (see relay.d): the address of a joined game was a relay, all players of the game are connected through it.
+	// This player hosts the game if it is the first one (as with hostGame, but the relay advertises the game), or once the relay
+	// chooses it to replace the host. The other players stay connected and follow the new host.
+	// The lobby and the game continue with the state of the new host, see Lobby.hostChanged and Network.takeOver.
+	RelayLink relayLink=null;
+	bool hostingOnRelay(){ return relayLink&&relayLink.hosting; }
+	bool relayLost(){ return hostingOnRelay&&!relayLink.alive; } // (the host lost its connection to the relay: it is out of the game)
+	bool tookOver=false; // (this player replaced another host)
+	bool temporaryHost=false; // (this player only hosts the game because no active player was left)
+	bool returnHost=false; // (the player who created the game was missed and is back: it gets the role again)
+	void delegate() onHostChanged=null; // (this or another player replaced the host)
+	enum creator=0; // (the player who created the game, also after it has left and joined again)
+	private void joinedRelay(ref Packet p)in{ // (first packet of the relay)
+		assert(!relayLink&&me==-1&&players.length==1);
 	}do{
-		import relay: RelayLink;
 		auto connection=cast(ConnectionImpl)players[host].connection;
 		enforce(!!connection,"relay not supported on this connection");
 		players[host].connection=null;
+		relayLink=new RelayLink(connection);
+		relayLink.change=RelayLink.changeOf(p);
+		if(!p.type.among(PacketType.relayHost)){
+			joinHostOnRelay();
+			return;
+		}
+		relayLink.becomeHost();
 		players.length=0;
-		listener.makeRelay(new RelayLink(connection));
+		host=0;
+		listener.makeRelay(relayLink);
 		players~=Player(PlayerStatus.synched,joinSettings,joinSettings.slot,null);
 		me=0;
 		if(checkDesynch) synchQueue=new SynchQueue();
-		hostingOnRelay=true;
 		writeln("hosting the game on the relay");
 		stdout.flush();
+	}
+	private void joinHostOnRelay(){ // (what an earlier host may have sent before it was gone is dropped)
+		host=relayLink.change.hostPlayer;
+		enforce(0<=host&&host<playerLimit,"bad player id from the relay");
+		relayLink.becomeGuest();
+		players.length=0;
+		players.length=host+1;
+		players[host]=Player(PlayerStatus.connected,Settings.init,-1,relayLink.toHost);
+		sendJoin();
+	}
+	private void updateRelay(Controller!B controller){
+		if(!relayLink) return;
+		relayLink.pump();
+		if(relayLink.changed){
+			if(relayLink.change.hosting) takeOver(controller);
+			else followNewHost(controller);
+		}
+		if(isHost) updateRelayRanks();
+	}
+	private void resetConnection(int i,Connection connection){
+		players[i].connection=connection;
+		players[i].ping=-1.seconds;
+		players[i].pingTimes=null;
+		players[i].packetTime=B.time();
+	}
+	// before the game is initialized, a host with status pendingGameInit starts the game (see Lobby.waitForGameStart):
+	// the new host waits in the lobby like the previous one
+	private void newHostWaitsInLobby(){
+		if(players.data.any!((ref p)=>p.initialized)) return;
+		if(players[host].status>PlayerStatus.mapHashed&&isConnectedStatus(players[host].status)) players[host].status=PlayerStatus.mapHashed;
+	}
+	private void takeOver(Controller!B controller)in{
+		assert(relayLink&&relayLink.changed&&me!=-1&&!isHost);
+	}do{
+		auto previousHost=host;
+		players[previousHost].connection=null;
+		relayLink.becomeHost();
+		host=me;
+		tookOver=true;
+		listener.makeRelay(relayLink);
+		cancelStart();
+		foreach(connection;relayLink.peers.byValue){
+			if(connection.player==-1) continue; // (joins as usual)
+			if(connection.player==me||connection.player>=players.length||players[connection.player].connection||!isConnectedStatus(players[connection.player].status)){
+				connection.close();
+				continue;
+			}
+			resetConnection(connection.player,connection);
+		}
+		if(checkDesynch) synchQueue=new SynchQueue();
+		pendingSynchs.length=0;
+		lobbyActions.length=0;
+		acceptingNewConnections=true;
+		report(me,"hosts the game now");
+		newHostWaitsInLobby();
+		foreach(i;0..to!int(players.length))
+			if(i!=me&&!players[i].connection&&isConnectedStatus(players[i].status)) dropPlayer(i,controller);
+		temporaryHost=players[me].initialized&&!players[me].isControllingState&&!activePlayers.any!((ref p)=>true);
+		returnHost=false;
+		if(onHostChanged) onHostChanged();
+		if(players[me].initialized){
+			// everyone continues with the state of this player (what the others sent to the previous host may be lost)
+			if(controller) controller.continueSynchAsHost();
+			foreach(i;0..to!int(players.length))
+				if(players[i].initialized&&isConnectedStatus(players[i].status)) updateStatus(i,PlayerStatus.desynched);
+		}
+		// (a map that the previous host was sending does not arrive anymore)
+		foreach(i;0..to!int(players.length))
+			if(i!=me&&!players[i].initialized&&players[i].status==PlayerStatus.waitingOnData) requestStatusUpdate(i,PlayerStatus.commitHashReady);
+	}
+	private void followNewHost(Controller!B controller)in{
+		assert(relayLink&&relayLink.changed);
+	}do{
+		auto change=relayLink.change;
+		if(me==-1){
+			joinHostOnRelay();
+			return;
+		}
+		if(change.player!=me||change.hostPlayer<0||change.hostPlayer>=players.length||change.hostPlayer==me){ // (the new host does not know this player)
+			relayLink.close();
+			if(!isHost) dropPlayer(host,controller);
+			return;
+		}
+		if(isHost){ // (handed over)
+			listener.relay=null;
+			foreach(ref player;players.data) player.connection=null;
+			pendingJoin.length=0;
+			pendingSynchs.length=0;
+			temporaryHost=returnHost=false;
+		}else players[host].connection=null;
+		relayLink.becomeGuest();
+		host=change.hostPlayer;
+		resetConnection(host,relayLink.toHost);
+		cancelStart();
+		report(host,"hosts the game now");
+		newHostWaitsInLobby();
+		if(onHostChanged) onHostChanged();
+	}
+	// host: how well the guests could replace it, for when it is gone (0: not at all): they need the state of the game
+	// (or in the lobby the map), players who play are preferred over observers
+	private int relayRank(ref Player player){
+		if(!isConnectedStatus(player.status)) return 0;
+		if(!players[me].initialized) return player.status<PlayerStatus.pendingGameInit?0:player.requiredToControlState?2:1;
+		if(!player.initialized||player.status.among(PlayerStatus.lateJoining,PlayerStatus.pendingLoad,PlayerStatus.waitingOnData)) return 0;
+		return (player.isControllingState?2:0)+(isDesynchedStatus(player.status)?1:2);
+	}
+	private void updateRelayRanks()in{
+		assert(isHost);
+	}do{
+		if(!hostingOnRelay) return;
+		foreach(i,ref player;players.data)
+			if(auto connection=cast(RelayedConnection)player.connection)
+				relayLink.setRank(connection,to!int(i),relayRank(player));
+	}
+	// host on a relay: gives the role back to the player who created the game if the game had to wait for that player,
+	// or to a player who plays if this one only observes and has the role because nobody else was left
+	void checkHandOver()in{
+		assert(isHost);
+	}do{
+		if(!hostingOnRelay||!playing||desynched) return;
+		int target=-1;
+		if(returnHost&&me!=creator) target=creator;
+		else if(temporaryHost){
+			if(players[me].isControllingState) temporaryHost=false;
+			else foreach(i;activePlayerIds) if(target==-1&&i!=me) target=to!int(i);
+		}
+		if(target==-1||players[target].status!=PlayerStatus.playing) return;
+		if(initializedPlayers.any!((ref p)=>p.status!=PlayerStatus.playing)) return; // (nobody is joining at the moment)
+		auto connection=cast(RelayedConnection)players[target].connection;
+		if(!connection) return;
+		temporaryHost=returnHost=false;
+		relayLink.handOver(connection);
+	}
+	private int hostLostReceived=-1; // (see reportHostLost)
+	// guest on a relay: nothing arrives from the host anymore, the relay checks this and chooses another host.
+	// returns false if there is no answer from the relay either
+	private bool reportHostLost(){
+		if(!relayLink||relayLink.hosting||!relayLink.alive||hostLostReceived==relayLink.numReceived) return false;
+		hostLostReceived=relayLink.numReceived;
+		relayLink.reportHostLost();
+		return true;
 	}
 	void abortJoin(){ // (joining from the main menu was canceled, see joinGame)
 		joiner.abort();
@@ -1798,7 +1973,7 @@ final class Network(B){
 	bool playing(){ return me!=-1&&players[me].status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch) && !paused; }
 	bool paused(){ return isPausedStatus(players[host].status); }
 	bool anyoneDropped(){ return requiredPlayers.any!((ref p)=>p.status==PlayerStatus.dropped); }
-	bool hostDropped(){ return players[host].status==PlayerStatus.dropped; }
+	bool hostDropped(){ return players[host].status==PlayerStatus.dropped||relayLost; }
 	bool anyonePending(){ return potentialPlayers.any!((ref p)=>!isActiveStatus(p.status)); }
 	bool desynched(){ return initializedPlayers.any!((ref p)=>isDesynchedStatus(p.status)||p.status==PlayerStatus.resynched); }
 	bool pendingResynch(){
@@ -1811,7 +1986,7 @@ final class Network(B){
 		return players[host].status==PlayerStatus.readyToResynch;
 	}
 	bool readyToResynch(){
-		if(initializedPlayers.count!((ref p)=>p.status==PlayerStatus.readyToResynch)<=1) return false;
+		if(initializedPlayers.walkLength>1&&initializedPlayers.count!((ref p)=>p.status==PlayerStatus.readyToResynch)<=1) return false; // (alone: after taking over from a host who left)
 		if(players[host].status!=PlayerStatus.readyToResynch) return false;
 		return initializedPlayers.all!((ref p)=>p.status.among(PlayerStatus.readyToResynch,PlayerStatus.stateResynched));
 	}
@@ -1854,7 +2029,8 @@ final class Network(B){
 			oldStatus==PlayerStatus.waitingOnData&&newStatus==PlayerStatus.playing|| // waiting on game state
 			oldStatus==PlayerStatus.waitingOnData&&newStatus==PlayerStatus.commitHashReady|| // waiting on map data
 			oldStatus.among(PlayerStatus.mapHashed,PlayerStatus.pendingGameInit)&&newStatus==PlayerStatus.commitHashReady|| // the host changed the map in the lobby
-			actor==host&&newStatus.among(PlayerStatus.readyToLoad,PlayerStatus.unconnected,PlayerStatus.dropped);
+			actor==host&&newStatus.among(PlayerStatus.readyToLoad,PlayerStatus.unconnected,PlayerStatus.dropped)||
+			actor==host&&newStatus==PlayerStatus.desynched&&isConnectedStatus(oldStatus); // (a new host starts the resynchronization again)
 	}
 	void requestStatusUpdate(int player,PlayerStatus newStatus)in{
 		assert(isHost&&player!=me);
@@ -2010,15 +2186,16 @@ final class Network(B){
 		}+/
 		final switch(p.type){
 			// relay (see relay.d):
-			case PacketType.relayHost:
-				if(sender!=host||me!=-1||players.length!=1){
+			case PacketType.relayHost,PacketType.relayGuest:
+				if(sender!=host||me!=-1||relayLink||players.length!=1){
 					stderr.writeln("unexpected relay packet from player ",sender,": ",p);
 					stderr.flush();
 					return false;
 				}
-				becomeRelayHost();
+				joinedRelay(p);
 				return false;
-			case PacketType.relayPeerJoined,PacketType.relayPeerLeft,PacketType.relayData,PacketType.relayClose:
+			case PacketType.relayPeerJoined,PacketType.relayPeerLeft,PacketType.relayData,PacketType.relayToHost,PacketType.relayHostReady,
+			     PacketType.relayClose,PacketType.relayRank,PacketType.relayHandOver,PacketType.relayHostLost:
 				stderr.writeln("unexpected relay packet from player ",sender,": ",p);
 				stderr.flush();
 				return false;
@@ -2612,6 +2789,7 @@ final class Network(B){
 		assert(!validSpots.empty);
 		int newId=cast(int)validSpots.front;
 		if(newId<players.length){
+			if(newId==creator) returnHost=isPausedStatus(players[me].status)&&players[newId].requiredToControlState; // (the game waits for this player)
 			enforce(players[newId].settings.name.among("",player.settings.name));
 			players[newId].settings.name=player.settings.name;
 			player.settings=players[newId].settings;
@@ -2631,6 +2809,7 @@ final class Network(B){
 			sendPlayerData(players[newId].connection,other);
 		if(lobbyState.length) players[newId].send(Packet.lobbyState(lobbyState.length),lobbyState.data);
 		updatePlayerId(newId);
+		updateRelayRanks();
 		return newId;
 	}
 	bool acceptingNewConnections=true;
@@ -2730,8 +2909,10 @@ final class Network(B){
 			players[i].status=PlayerStatus.dropped;
 			foreach(ref player;players.data) if(!players[i].connection) player.status=PlayerStatus.dropped;
 		}else updateStatus(cast(int)i,PlayerStatus.dropped);
-		players[i].connection.close();
-		players[i].connection=null;
+		if(players[i].connection){ // (none: did not follow this player when it took over)
+			players[i].connection.close();
+			players[i].connection=null;
+		}
 		players[i].drop();
 	}
 	void kickPlayer(int i,Controller!B controller)in{
@@ -2783,6 +2964,10 @@ final class Network(B){
 			(isUnresponsive?unresponsiveDesynchedDropDelay:desynchedDropDelay) :
 			(isUnresponsive?unresponsiveDropDelay:dropDelay);
 		if(dropOnTimeout&&players[i].packetTime!=MonoTime.init&&sinceLastPacket>=limit){
+			if(!isHost&&i==host&&reportHostLost()){
+				confirmConnectivity(i); // (reported again if nothing changes)
+				return;
+			}
 			report!true(i,"timed out");
 			dropPlayer(i,controller);
 		}
@@ -2826,6 +3011,7 @@ final class Network(B){
 		}
 	}
 	void update(Controller!B controller){
+		if(relayLost) return;
 		acceptNewConnections();
 		dumpPlayerInfo();
 		for(int i=0;i<players.length;i++){
@@ -2849,6 +3035,7 @@ final class Network(B){
 				if(sinceLastUpdate<dropDelay/2) checkConnectivity(cast(int)i,controller);
 			}
 		}
+		updateRelay(controller);
 		lastUpdate=B.time();
 	}
 	void dumpPlayerInfo(){
@@ -3073,6 +3260,26 @@ final class Network(B){
 		auto remaining=startTime-B.time();
 		return clamp(1.0f-cast(float)remaining.total!"hnsecs"/scheduledCountdown.total!"hnsecs",0.0f,1.0f);
 	}
+	// progress of a resynchronization in [0,1] (steps completed by all players), NaN if there is none
+	bool resynching=false;
+	void updateResynching(){
+		if(desynched) resynching=true;
+		else if(paused||players[me].status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch)) resynching=false;
+	}
+	float resynchProgress(){
+		if(!resynching) return float.nan;
+		static float stage(PlayerStatus status){
+			switch(status) with(PlayerStatus){
+				case desynched: return 0.0f;
+				case readyToResynch: return 0.2f;
+				case stateResynched: return 0.4f;
+				case resynched, pendingLoad: return 0.6f;
+				case loading: return 0.8f;
+				default: return 1.0f;
+			}
+		}
+		return initializedPlayers.filter!((ref p)=>isConnectedStatus(p.status)).map!((ref p)=>stage(p.status)).fold!min(1.0f);
+	}
 	void cancelStart(){
 		measuringStartPings=false;
 		startScheduled=false;
@@ -3258,6 +3465,10 @@ final class Network(B){
 	}
 
 	void shutdown(){
+		if(relayLink){ // (the others stay connected to the relay)
+			foreach(ref player;players.data) player.connection=null;
+			relayLink.close();
+		}
 		foreach(ref player;players.data){
 			if(player.alive){
 				player.send(Packet.disconnect());
