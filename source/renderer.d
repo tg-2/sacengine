@@ -191,8 +191,25 @@ struct RenderInfo(B){
 	int lobbyChatScroll=0; // rows that the lobby chat is scrolled up (limited by the renderer, which knows the rows)
 	int lobbyChatScrollMax=0; // (set by the renderer)
 	int lobbyConfigurationScroll=0, lobbyConfigurationScrollMax=0; // rows that the game configuration in the lobby is scrolled down
-	// game settings form (cgam): maps that the host can choose (element spam, one per line), scrolled down by rows, the chosen one highlighted
-	Array!char gameSettingsMaps; // (also the scenarios of the main menu's scenario screen, form p1_g)
+	// lists to choose from, each form with its own entries, scroll position and selection
+	static struct FormList{
+		string[] entries; // (maps: filenames)
+		Array!char lines; // the text shown, one line per entry
+		int scroll=0, scrollMax=0; // rows that the list is scrolled down (limited by the renderer, which knows the rows)
+		int selection=-1; // (highlighted, -1: none)
+		string selected(){ return 0<=selection&&selection<entries.length?entries[selection]:null; }
+	}
+	FormList gameSettingsMaps; // game settings form (cgam): maps that the host can choose (element spam)
+	FormList scenarios; // scenario screen of the main menu (form g_1p, element spam)
+	FormList audioDevices; // Options: OpenAL devices (form prvf, element vrps)
+	FormList* formList(char[4] tag)return{ // (list shown in this form, null: none)
+		switch(tag){
+			case "magc": return &gameSettingsMaps;
+			case "p1_g": return &scenarios;
+			case "fvrp": return &audioDevices;
+			default: return null;
+		}
+	}
 	Array!char mainMenuJoinText; // (main menu, form Gjoi: the progress of joining, textbox prog)
 	Array!char scenarioMapInfo; // (scenario screen: lines about the chosen map, textbox ipam)
 	string[6] missionObjectives; // (game menu, form mobj: text elements obj1 to obj6)
@@ -200,10 +217,8 @@ struct RenderInfo(B){
 	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
 	string optionsAudioDevice; // (Options, sound: textbox prov)
 	bool optionsAudioDeviceShown;
-	int gameSettingsMapScroll=0, gameSettingsMapScrollMax=0, gameSettingsMapSelection=-1;
 	KeyboardList[4] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; see Renderer.keyboardListIds)
 	bool keyboardListsShown; // (Options in the main menu: the keyboard subform is shown)
-	string gameSettingsMapFilename=null; // (preview of the chosen map)
 	int lobbyNumSlots=0;
 	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
 	float loadingProgress=0.0f;
@@ -6091,7 +6106,7 @@ struct Renderer(B){
 					if(sacElement.type==ElementType.picture&&elements[elementIndex].picture!="\0\0\0\0"){
 						auto tag=elements[elementIndex].picture;
 						auto picture=tag=="PREV"?SacFormPicture!B.mapPreview(info.lobbyMapFilename): // (map of the lobby, map chosen in the game settings)
-							tag=="PRVS"?SacFormPicture!B.mapPreview(info.gameSettingsMapFilename):SacFormPicture!B.get(tag);
+							tag=="PRVS"?SacFormPicture!B.mapPreview(info.formList(sacForm.tag)?info.formList(sacForm.tag).selected:null):SacFormPicture!B.get(tag);
 						if(picture)
 							texture=picture;
 					}
@@ -6511,22 +6526,23 @@ struct Renderer(B){
 	void renderGameSettingsMaps(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
 		Vector2f position,size;
-		if(!sacForm.tag.among("magc","p1_g","fvrp")||!gameSettingsMapBox(sacForm,position,size)) return;
+		auto list=info.formList(sacForm.tag);
+		if(!list||!gameSettingsMapBox(sacForm,position,size)) return;
 		auto font=formSacFont!B(FormFont.standard);
-		auto numRows=lobbyConfigurationLines(info.gameSettingsMaps.data,size,0,null);
+		auto numRows=lobbyConfigurationLines(list.lines.data,size,0,null);
 		auto maxRows=lobbyConfigurationRows(size);
-		info.gameSettingsMapScrollMax=max(0,numRows-maxRows);
-		info.gameSettingsMapScroll=min(max(info.gameSettingsMapScroll,0),info.gameSettingsMapScrollMax);
-		if(!info.gameSettingsMaps.length) return;
-		auto scroll=info.gameSettingsMapScroll;
+		list.scrollMax=max(0,numRows-maxRows);
+		list.scroll=min(max(list.scroll,0),list.scrollMax);
+		if(!list.lines.length) return;
+		auto scroll=list.scroll;
 		auto scaling=defaultFormScaling(sacForm,info);
 		auto offset=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*position;
-		if(info.gameSettingsMapSelection!=-1){
+		if(list.selection!=-1){
 			B.colorHUDMaterialBackend.bind(null,rc);
 			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
 			B.colorHUDMaterialBackend.setColor(lobbySelectionColor);
-			lobbyConfigurationLines(info.gameSettingsMaps.data,size,scroll,(int index,int first,int rows,const(char)[] line){
-				if(index!=info.gameSettingsMapSelection) return;
+			lobbyConfigurationLines(list.lines.data,size,scroll,(int index,int first,int rows,const(char)[] line){
+				if(index!=list.selection) return;
 				auto top=max(first*font.lineHeight+lobbyHighlightShift(font),0.0f), bottom=min((first+rows)*font.lineHeight+lobbyHighlightShift(font),size.y);
 				if(top>=bottom) return;
 				B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(offset.x,offset.y+scaling*top,0.0f),Quaternionf.identity(),Vector3f(scaling*size.x,scaling*(bottom-top),0.0f),rc);
@@ -6538,7 +6554,7 @@ struct Renderer(B){
 		FormatSettings settings={flowType:FlowType.left,scale:scaling};
 		bindFont(font,rc);
 		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
-		lobbyConfigurationLines(info.gameSettingsMaps.data,size,scroll,(int index,int first,int rows,const(char)[] line){
+		lobbyConfigurationLines(list.lines.data,size,scroll,(int index,int first,int rows,const(char)[] line){
 			int row=first;
 			wrapLines(font,line,size.x,(const(char)[] part){
 				scope(exit) row++;

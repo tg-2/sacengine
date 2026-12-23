@@ -1000,7 +1000,6 @@ final class SacScene: Scene{
 		info.lobbyChatScroll=0;
 		info.lobbyConfigurationScroll=0;
 		lobbyScrollDrag="\0\0\0\0";
-		closeGameSettingsMaps();
 		info.lobbyConfiguration.length=0;
 		info.lobbyConfigurationSelection=-1;
 		forms.length=0;
@@ -1405,15 +1404,22 @@ final class SacScene: Scene{
 	}
 	// maps that the host can choose in the game settings form (lobbyMaps): the current one is chosen, the list starts with the maps
 	// for the number of players of the game (wantedMapPlayers)
-	string[] gameSettingsMapPaths;
-	void listGameSettingsMaps(){
+	void listGameSettingsMaps(){ setFormListMaps(info.gameSettingsMaps,lobbyMaps(options)); }
+	// lists of the forms (RenderInfo.FormList)
+	alias FormList=RenderInfo!DagonBackend.FormList;
+	void setFormListMaps(ref FormList list,string[] maps){
 		import std.path: baseName, stripExtension;
-		gameSettingsMapPaths=lobbyMaps(options);
-		info.gameSettingsMaps.length=0;
-		foreach(i,path;gameSettingsMapPaths){
-			if(i) info.gameSettingsMaps~='\n';
-			foreach(char c;path.baseName.stripExtension) info.gameSettingsMaps~=c;
+		list.entries=maps;
+		list.lines.length=0;
+		foreach(i,path;maps){
+			if(i) list.lines~='\n';
+			foreach(char c;path.baseName.stripExtension) list.lines~=c;
 		}
+	}
+	FormList* openFormList(){ return mapListFormOpen?info.formList(forms[$-1].sacForm.tag):null; } // (null: none)
+	void scrollFormList(float knobPosition){ // (with the scrollbar)
+		import std.math: round;
+		if(auto list=openFormList) list.scroll=cast(int)round(knobPosition*list.scrollMax);
 	}
 	// (each time the form is opened) the current map is chosen and scrolled to; without one, the first map for the number
 	// of players of the game is scrolled to and chosen
@@ -1421,80 +1427,74 @@ final class SacScene: Scene{
 		import std.path: baseName, stripExtension;
 		auto wanted=wantedMapPlayers(*lobbyView.data,options);
 		int current=-1, first=-1;
-		foreach(i,path;gameSettingsMapPaths){
+		auto list=&info.gameSettingsMaps;
+		foreach(i,path;list.entries){
 			if(current==-1&&lobbyView.data.map.length&&path.baseName==lobbyView.data.map.data.baseName) current=to!int(i);
 			if(first==-1&&mapPlayers(path.baseName.stripExtension)==wanted) first=to!int(i);
 		}
 		auto map=current!=-1?current:first;
-		info.gameSettingsMapSelection=map;
-		info.gameSettingsMapScroll=max(0,map); // (limited by the renderer)
-		info.gameSettingsMapFilename=0<=map&&map<gameSettingsMapPaths.length?gameSettingsMapPaths[map]:null;
+		list.selection=map;
+		list.scroll=max(0,map); // (limited by the renderer)
 	}
-	void closeGameSettingsMaps(){
-		/+info.gameSettingsMaps.length=0;
-		info.gameSettingsMapSelection=-1;
-		info.gameSettingsMapFilename=null;
-		gameSettingsMapPaths=null;+/
-	}
-	void moveGameSettingsMapSelection(int delta,int numRows){
-		auto newSelection=info.gameSettingsMapSelection;
+	void moveFormListSelection(ref FormList list,int delta,int numRows){
+		auto newSelection=list.selection;
 		if(newSelection==-1&&delta<0)
-			newSelection=to!int(gameSettingsMapPaths.length);
+			newSelection=to!int(list.entries.length);
 		newSelection+=delta;
 		newSelection=max(0,newSelection);
-		newSelection=min(to!int(gameSettingsMapPaths.length)-1,newSelection);
-		if(newSelection<0||newSelection==info.gameSettingsMapSelection) return;
+		newSelection=min(to!int(list.entries.length)-1,newSelection);
+		if(newSelection<0||newSelection==list.selection) return;
 		playMenuActionSound();
-		info.gameSettingsMapSelection=newSelection;
-		info.gameSettingsMapFilename=gameSettingsMapPaths[newSelection];
-		if(newSelection<info.gameSettingsMapScroll){
-			info.gameSettingsMapScroll=newSelection;
-		}else if(newSelection>=info.gameSettingsMapScroll+numRows){
-			info.gameSettingsMapScroll=newSelection-numRows+1;
+		list.selection=newSelection;
+		if(newSelection<list.scroll){
+			list.scroll=newSelection;
+		}else if(newSelection>=list.scroll+numRows){
+			list.scroll=newSelection-numRows+1;
 		}
 	}
 	void gameSettingsMapsControl(Duration dt){
-		if(!mapListFormOpen||!Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)) return;
+		auto list=openFormList;
+		if(!list||!Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)) return;
 		Vector2f position,size;
 		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) return;
 		auto numRows=Renderer!DagonBackend.lobbyConfigurationRows(size);
-		foreach(_;0..keyDown[KEY_UP]) moveGameSettingsMapSelection(-1,numRows);
-		foreach(_;0..keyDown[KEY_DOWN]) moveGameSettingsMapSelection(1,numRows);
+		foreach(_;0..keyDown[KEY_UP]) moveFormListSelection(*list,-1,numRows);
+		foreach(_;0..keyDown[KEY_DOWN]) moveFormListSelection(*list,1,numRows);
 		foreach(_;0..keyDown[KEY_PAGEUP])
-			info.gameSettingsMapScroll=max(0,info.gameSettingsMapScroll-numRows);
+			list.scroll=max(0,list.scroll-numRows);
 		foreach(_;0..keyDown[KEY_PAGEDOWN])
-			info.gameSettingsMapScroll=min(info.gameSettingsMapScrollMax,info.gameSettingsMapScroll+numRows);
+			list.scroll=min(list.scrollMax,list.scroll+numRows);
 	}
 	// mouse button pressed on the map list: chooses a map, or scrolls with the scrollbar (as a slider)
 	void gameSettingsMapsPressed(int formIndex,int elementIndex){
+		auto list=openFormList;
 		Vector2f position,size;
-		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[formIndex].sacForm,position,size)) return;
+		if(!list||!Renderer!DagonBackend.gameSettingsMapBox(forms[formIndex].sacForm,position,size)) return;
 		auto mouse=lobbyMousePosition(formIndex);
 		if(mouse.x>=position.x+size.x){
 			pressSlider(formIndex,elementIndex);
 			return;
 		}
 		if(mouse.x<position.x||mouse.y<position.y||mouse.y>=position.y+size.y) return;
-		auto map=Renderer!DagonBackend.lobbyConfigurationLineAt(info.gameSettingsMaps.data,size,info.gameSettingsMapScroll,mouse.y-position.y);
-		if(map==-1||map>=gameSettingsMapPaths.length) return;
+		auto map=Renderer!DagonBackend.lobbyConfigurationLineAt(list.lines.data,size,list.scroll,mouse.y-position.y);
+		if(map==-1||map>=list.entries.length) return;
 		playMenuActionSound(); // (as the original)
-		info.gameSettingsMapSelection=map;
-		info.gameSettingsMapFilename=gameSettingsMapPaths[map];
+		list.selection=map;
 		if(scenarioFormOpen) scenarioMapClicked(map);
 	}
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
-		if(!mapListFormOpen) return;
+		auto list=openFormList;
+		if(!list) return;
 		foreach(ref element;forms[$-1].elements.data){
 			if(!Renderer!DagonBackend.isListElement(element.id)) continue;
-			auto scrollMax=info.gameSettingsMapScrollMax;
-			element.knobSteps=max(1,scrollMax);
-			element.knobPosition=scrollMax?float(info.gameSettingsMapScroll)/scrollMax:0.0f;
+			element.knobSteps=max(1,list.scrollMax);
+			element.knobPosition=list.scrollMax?float(list.scroll)/list.scrollMax:0.0f;
 		}
 	}
 	void openGameSettingsForm(){
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
-		if(gameSettingsMapPaths==[]) listGameSettingsMaps();
+		if(!info.gameSettingsMaps.entries.length) listGameSettingsMaps();
 		selectCurrentGameSettingsMap();
 		forms~=sacFormInstance!DagonBackend("magc");
 		formsReplaced();
@@ -1590,10 +1590,10 @@ final class SacScene: Scene{
 		});
 	}
 	void updateMapFormSettings(){
-		auto map=info.gameSettingsMapSelection;
-		if(0<=map&&map<gameSettingsMapPaths.length&&gameSettingsMapPaths[map]!=lobbyView.data.map.data){ // (another map: as /map)
+		auto map=info.gameSettingsMaps.selected;
+		if(map.length&&map!=lobbyView.data.map.data){ // (another map: as /map)
 			import std.path: baseName, stripExtension;
-			lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(gameSettingsMapPaths[map].baseName.stripExtension.dup)));
+			lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(map.baseName.stripExtension.dup)));
 		}
 	}
 	void gameSettingsFormChanged(int formIndex,int elementIndex){
@@ -1612,7 +1612,6 @@ final class SacScene: Scene{
 			}
 			forms.length=formIndex;
 			formsReplaced();
-			closeGameSettingsMaps();
 			return;
 		}
 		forEachGameSettingsElement((int i,int slider){
@@ -1641,8 +1640,7 @@ final class SacScene: Scene{
 				case "csbo": observerChat=element.checked; break;
 				case "tsuc": customSpellbooks=element.checked; break;
 				case "spam": // (scrollbar)
-					import std.math: round;
-					info.gameSettingsMapScroll=cast(int)round(element.knobPosition*info.gameSettingsMapScrollMax);
+					scrollFormList(element.knobPosition);
 					break;
 				case "siva": alliedVision=element.checked; break;
 				case "rpsa": collectAlliedSouls=element.checked; break;
@@ -2032,7 +2030,6 @@ final class SacScene: Scene{
 		lobbyActions.length=0;
 		lobbyNetwork=null;
 		lobbyNumSlots=-1;
-		closeGameSettingsMaps();
 		if(audio) audio.stopGameSounds();
 		loadingScreenDone=loadingSampleStarted=false;
 		loadingStatus=typeof(loadingStatus).init;
@@ -2568,8 +2565,7 @@ final class SacScene: Scene{
 				break;
 			case "fvrp": // choose the OpenAL device
 				if(Renderer!DagonBackend.isListElement(id)){ // (scrollbar)
-					import std.math: round;
-					info.gameSettingsMapScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.gameSettingsMapScrollMax);
+					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
 					break;
 				}
 				if(id=="__ko") chooseAudioDevice();
@@ -2603,39 +2599,32 @@ final class SacScene: Scene{
 		updateOptionsAudioDevice();
 	}
 	bool audioDeviceFormOpen(){ return optionsFormOpen&&forms[$-1].sacForm.tag=="fvrp"; }
-	string[] audioDeviceNames;
 	void openAudioDeviceForm(){
-		audioDeviceNames=audioDevices();
-		if(!audioDeviceNames.length) return;
+		auto names=audioDevices();
+		if(!names.length) return;
 		rememberMenuFocus();
-		gameSettingsMapPaths=audioDeviceNames; // (shown as the map list)
-		info.gameSettingsMaps.length=0;
-		foreach(i,name;audioDeviceNames){
-			if(i) info.gameSettingsMaps~='\n';
-			foreach(char c;name) info.gameSettingsMaps~=c;
+		auto list=&info.audioDevices;
+		list.entries=names;
+		list.lines.length=0;
+		foreach(i,name;names){
+			if(i) list.lines~='\n';
+			foreach(char c;name) list.lines~=c;
 		}
 		auto current=currentAudioDevice();
-		info.gameSettingsMapSelection=0;
-		foreach(i,name;audioDeviceNames) if(name==current) info.gameSettingsMapSelection=cast(int)i;
-		info.gameSettingsMapScroll=info.gameSettingsMapSelection; // (limited by the renderer)
-		info.gameSettingsMapFilename=audioDeviceNames[info.gameSettingsMapSelection];
+		list.selection=0;
+		foreach(i,name;names) if(name==current) list.selection=cast(int)i;
+		list.scroll=list.selection; // (limited by the renderer)
 		auto form=sacFormInstance!DagonBackend("fvrp");
 		foreach(i,ref element;form.elements.data) if(Renderer!DagonBackend.isListElement(element.id)) form.activeIndex=cast(int)i;
 		forms~=.move(form);
 		formsReplaced();
 	}
 	void closeAudioDeviceForm(){
-		closeGameSettingsMaps();
-		gameSettingsMapPaths=null;
-		info.gameSettingsMaps.length=0;
-		info.gameSettingsMapSelection=-1;
-		info.gameSettingsMapFilename=null;
 		forms.length=1;
 		formsReplaced();
 	}
 	void chooseAudioDevice(){
-		auto index=info.gameSettingsMapSelection;
-		auto name=0<=index&&index<audioDeviceNames.length?audioDeviceNames[index]:null;
+		auto name=info.audioDevices.selected;
 		closeAudioDeviceForm();
 		if(!name.length||name==currentAudioDevice()) return;
 		if(!reopenAudioDevice(name)){ // (as the original: an error message, the device stays as it was)
@@ -3040,7 +3029,6 @@ final class SacScene: Scene{
 
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
-	// (the list uses the map list of the game settings form, which is not open at the same time)
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
 	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen; }
 	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
@@ -3048,52 +3036,42 @@ final class SacScene: Scene{
 	MonoTime scenarioLastClickTime;
 	string scenarioChosenMap=null; // (chosen again when going back to the scenario screen)
 	void openScenarioForm(bool back=false){
-		import std.path: baseName, stripExtension;
 		rememberMenuFocus();
 		forms.length=0;
 		auto form=sacFormInstance!DagonBackend("p1_g");
-		gameSettingsMapPaths=scenarioMaps();
-		info.gameSettingsMaps.length=0;
-		foreach(i,path;gameSettingsMapPaths){
-			if(i) info.gameSettingsMaps~='\n';
-			foreach(char c;path.baseName.stripExtension) info.gameSettingsMaps~=c;
-		}
-		info.gameSettingsMapScroll=0;
-		info.gameSettingsMapSelection=gameSettingsMapPaths.length?0:-1;
-		info.gameSettingsMapFilename=gameSettingsMapPaths.length?gameSettingsMapPaths[0]:null;
+		auto list=&info.scenarios;
+		setFormListMaps(*list,scenarioMaps());
+		list.scroll=0;
+		list.selection=list.entries.length?0:-1;
 		if(back){
-			foreach(i,path;gameSettingsMapPaths){
+			foreach(i,path;list.entries){
 				if(path!=scenarioChosenMap) continue;
-				info.gameSettingsMapSelection=to!int(i);
-				info.gameSettingsMapScroll=to!int(i); // (limited by the renderer)
-				info.gameSettingsMapFilename=path;
+				list.selection=to!int(i);
+				list.scroll=to!int(i); // (limited by the renderer)
 			}
 		}
 		foreach(i,ref element;form.elements.data){
 			if(element.id=="spam") form.activeIndex=to!int(i); // (the arrow keys choose a scenario right away, return starts it)
-			if(element.id=="__ko") element.enabled=gameSettingsMapPaths.length!=0;
+			if(element.id=="__ko") element.enabled=list.entries.length!=0;
 		}
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
 		scenarioMapInfoFilename="\0";
 		scenarioLastClickedMap=-1;
-		if(!gameSettingsMapPaths.length) stderr.writeln("warning: no scenarios found (maps/Scenario/*.scp)");
+		if(!list.entries.length) stderr.writeln("warning: no scenarios found (maps/Scenario/*.scp)");
 	}
 	void closeScenarioForm(){
-		closeGameSettingsMaps();
 		info.scenarioMapInfo.length=0;
 		openMainMenu(mainMenuActions,true);
 		openMainMenuDialog("ylp1",true);
 	}
 	void startChosenScenario(){
-		auto map=info.gameSettingsMapSelection;
-		if(!mainMenuActions.startScenario||map<0||map>=gameSettingsMapPaths.length) return;
-		auto path=gameSettingsMapPaths[map];
+		auto path=info.scenarios.selected;
+		if(!mainMenuActions.startScenario||!path.length) return;
 		mainMenuReturnTo="p1_g";
 		scenarioChosenMap=path;
 		auto actions=mainMenuActions;
-		closeGameSettingsMaps();
 		info.scenarioMapInfo.length=0;
 		closeMainMenu();
 		if(!actions.startScenario(path)){
@@ -3111,7 +3089,7 @@ final class SacScene: Scene{
 			if(!scenarioFormOpen) return true;
 		}
 		updateGameSettingsMapScrollbar();
-		auto map=info.gameSettingsMapFilename;
+		auto map=info.scenarios.selected;
 		if(map==scenarioMapInfoFilename) return false;
 		scenarioMapInfoFilename=map;
 		info.scenarioMapInfo.length=0;
@@ -3234,8 +3212,7 @@ final class SacScene: Scene{
 				break;
 			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g": // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="spam"){ // (scenario list: scrollbar)
-					import std.math: round;
-					info.gameSettingsMapScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.gameSettingsMapScrollMax);
+					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
@@ -3315,6 +3292,7 @@ final class SacScene: Scene{
 					pressSlider(formIndex,elementIndex);
 				if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
+				if(formIndex>=forms.length) return; // (double click on a scenario: started, the menu is closed)
 				if(mouseButtonDown[MB_LEFT]&&keyboardListPressed(formIndex,elementIndex)) skipRelease=true;
 				if(form.sacForm.tag=="ybol"&&element.type==.form.ElementType.picture&&isLobbyPressPicture(element.id)){
 					if(lobbyElementClicked(elementIndex)) playMenuActionSound();
@@ -3326,7 +3304,7 @@ final class SacScene: Scene{
 			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
 			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
-				info.gameSettingsMapScroll-=lobbyWheelRows*eventManager.mouseWheelY;
+				openFormList.scroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(auto list=keyboardList(formIndex,element.id))
 				list.scroll=min(max(list.scroll-lobbyWheelRows*eventManager.mouseWheelY,0),list.scrollMax);
 			if(mbUp!=0&&!scrollbarPressed&&!skipRelease){
