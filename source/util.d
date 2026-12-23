@@ -53,18 +53,44 @@ float[3] fromSXMD(float[3] v){
 	return [-v[0],-v[2],v[1]];
 }
 
-import std.encoding;
-enum placeholderLetter=cast(Windows1252Char)0x81;
-bool canRenderDchar(dchar c){
-	return canEncode!Windows1252Char(c)&&encodedLength!Windows1252Char(c)==1;
+// Windows code page of the texts and fonts of the game: the US version uses 1252, the Polish one 1250, and Cyrillic is 1251
+// (--code-page=number, by default it is detected from the texts, see text_.detectCodePage)
+enum CodePage{
+	automatic=0,
+	windows1250=1250,
+	windows1251=1251,
+	windows1252=1252,
 }
-// US version uses code page 1252
-// TODO: polish probably uses 1250 and russian 1251?
-Windows1252Char convertDchar(dchar c){
-	if(!canRenderDchar(c)) return placeholderLetter;
-	Windows1252Char[1] result;
-	encode(c,result[]);
-	return result[0];
+__gshared CodePage codePage=CodePage.windows1252;
+private auto withCodePage(alias dg,T...)(CodePage page,T args){
+	import std.encoding: Windows1250Char, Windows1251Char, Windows1252Char;
+	final switch(page){
+		case CodePage.windows1250: return dg!Windows1250Char(args);
+		case CodePage.windows1251: return dg!Windows1251Char(args);
+		case CodePage.automatic,CodePage.windows1252: return dg!Windows1252Char(args);
+	}
+}
+enum placeholderLetter=cast(ubyte)0x81;
+ubyte convertDchar(dchar c){ // (the letter of a bitmap font)
+	if(c<0x80) return cast(ubyte)c;
+	static ubyte convert(Char)(dchar c){
+		import std.encoding: canEncode, encode;
+		if(!canEncode!Char(c)) return placeholderLetter;
+		Char[1] result;
+		encode(c,result[]);
+		return cast(ubyte)result[0];
+	}
+	return withCodePage!convert(codePage,c);
+}
+dchar decodeByte(ubyte b,CodePage page){ // (undefined bytes stay as they are)
+	if(b<0x80) return b;
+	static dchar convert(Char)(ubyte b){
+		import std.encoding: safeDecode, INVALID_SEQUENCE;
+		const(Char)[] text=(cast(const(Char)*)&b)[0..1];
+		auto c=safeDecode(text);
+		return c==INVALID_SEQUENCE||c==0xFFFD?b:c;
+	}
+	return withCodePage!convert(page,b);
 }
 
 import wadmanager;
