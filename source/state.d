@@ -26972,6 +26972,47 @@ bool updateTickfernoEffect(B)(ref TickfernoEffect effect,ObjectState!B state){
 	}
 }
 
+// Fixed Vortick particle parameters; no changes to serialized particle structures.
+enum int vortickEmissionFrames=3600;
+enum int vortickFadeoutFrames=114;
+enum int vortickEmissionRate=60;
+enum float vortickRingDrift=1.0f; // world units per second
+enum float vortickRingExpansion=1.95f;
+enum float vortickRingOpacity=1.0f;
+enum float vortickRingEnergy=5.0f; // HDR brightness compensation
+enum float vortickRingScale=0.60f;
+enum int vortickLifetimeVariation=6; // +/- frames
+enum float vortickRingSizeVariation=0.05f; // fractional variation
+enum float vortickRingExpansionVariation=0.025641026f; // fractional variation
+enum float vortickRingDriftVariation=0.0f; // fractional variation
+
+// Stable per-ring samples from immutable spawn position and direction.
+// No global RNG, new serialized fields, or frame-dependent seed.
+uint vortickRingHash(ref const VortickEffect effect,uint salt){
+	uint h=salt;
+	float[6] values=[effect.position.x,effect.position.y,effect.position.z,
+		effect.direction.x,effect.direction.y,effect.direction.z];
+	foreach(v;values){
+		uint bits;
+		import core.stdc.string: memcpy;
+		memcpy(&bits,&v,uint.sizeof);
+		h=(h^bits)*16777619u;
+	}
+	h^=h>>16;
+	h*=0x7feb352du;
+	h^=h>>15;
+	h*=0x846ca68bu;
+	return h^(h>>16);
+}
+float vortickRingVariation(ref const VortickEffect effect,uint salt){
+	return 2.0f*cast(float)(vortickRingHash(effect,salt)&0xffffu)/65535.0f-1.0f;
+}
+int vortickRingLifetime(ref const VortickEffect effect){
+	int low=max(2,vortickFadeoutFrames-vortickLifetimeVariation);
+	int high=min(600,vortickFadeoutFrames+vortickLifetimeVariation);
+	return low+cast(int)(vortickRingHash(effect,1u)%cast(uint)(high-low+1));
+}
+
 enum vortickProjectileSize=0.45f; // TODO: ok?
 enum vortickProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] vortickProjectileHitbox=[-0.5f*vortickProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*vortickProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -26989,9 +27030,18 @@ bool updateVortickProjectile(B)(ref VortickProjectile!B vortickProjectile,Object
 		position+=velocity;
 		remainingDistance-=rangedAttack.speed/updateFPS;
 		static assert(updateFPS==60);
-		enum nSteps=2;
-		foreach(i;0..nSteps)
-			state.addEffect(VortickEffect(oldPosition+float(i+1)/nSteps*velocity,direction));
+		// Derive elapsed ticks from existing missile distance, without new state.
+		if(rangedAttack.speed>0.0f){
+			int tick=cast(int)((rangedAttack.range-remainingDistance)*updateFPS/rangedAttack.speed+0.5f)-1;
+			if(tick>=0&&tick<vortickEmissionFrames){
+				int start=tick*vortickEmissionRate;
+				int end=start+vortickEmissionRate;
+				for(int i=start/updateFPS+1;i<=end/updateFPS;++i){
+					float fraction=cast(float)(i*updateFPS-start)/vortickEmissionRate;
+					state.addEffect(VortickEffect(oldPosition+fraction*velocity,direction));
+				}
+			}
+		}
 		OrderTarget target;
 		if(auto targetId=vortickProjectileCollisionTarget(side,intendedTarget,position,state)){
 			target.id=targetId;
@@ -27025,7 +27075,7 @@ bool updateVortickProjectile(B)(ref VortickProjectile!B vortickProjectile,Object
 bool updateVortickEffect(B)(ref VortickEffect effect,ObjectState!B state){
 	with(effect){
 		static assert(updateFPS==60);
-		return ++frame<64; // TODO: fix timing on this
+		return ++frame<vortickRingLifetime(effect);
 	}
 }
 

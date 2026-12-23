@@ -3240,7 +3240,19 @@ struct Renderer(B){
 						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),0.95f*(1.0f-relativeProgress)^^1.5f);
 					}
 					foreach(ref effect;objects.tickfernoEffects.data) renderTube(effect.position,effect.direction,effect.frame,1.2f,2.0f);
-					foreach(ref effect;objects.vortickEffects.data) renderTube(effect.position,effect.direction,effect.frame,0.6f,2.0f);
+					foreach(ref effect;objects.vortickEffects.data){
+						auto lifetime=vortickRingLifetime(effect);
+						float progress=cast(float)effect.frame/lifetime;
+						float initialScale=vortickRingScale*(1.0f+vortickRingSizeVariation*vortickRingVariation(effect,2u));
+						float expansion=max(1.0f,vortickRingExpansion*(1.0f+vortickRingExpansionVariation*vortickRingVariation(effect,3u)));
+						float scale=initialScale*(1.0f+(expansion-1.0f)*progress);
+						float drift=vortickRingDrift*(1.0f+vortickRingDriftVariation*vortickRingVariation(effect,4u))*effect.frame/cast(float)updateFPS;
+						auto position=effect.position+drift*effect.direction;
+						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),effect.direction);
+						int atlasFrame=min(self.tube.numFrames-1,cast(int)(progress*self.tube.numFrames));
+						auto mesh=self.tube.getFrame(atlasFrame);
+						batch.add(mesh,modelTransformationScaled(position,rotation,scale*Vector3f(1.0f,1.0f,1.0f)),vortickRingOpacity*(1.0f-progress),vortickRingEnergy);
+					}
 					foreach(ref effect;objects.phoenixEffects.data) renderTube(effect.position,effect.direction,effect.frame,1.2f,2.0f);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.vortexEffects.length){
