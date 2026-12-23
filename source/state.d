@@ -3873,6 +3873,7 @@ struct Lightning(B){
 		this.frame=frame;
 	}
 	LightningBolt[2] bolts;
+	int soundId=0; // looping sound of cloudkill bolts (loopSoundAt)
 }
 struct WrathCasting(B){
 	ManaDrain!B manaDrain;
@@ -4435,6 +4436,7 @@ struct Dragonfire(B){
 	int particleEmitter=0; // particle emitter handle (dragonfireCastingParticles)
 	int particleEmitter2=0; // particle emitter handle (dragonfireParticles)
 	int soundId=0; // sound that follows the effect
+	int loopSoundId=0; // looping sound (loopSoundAt)
 }
 
 struct SoulWindCasting(B){
@@ -19392,6 +19394,7 @@ bool updateLightning(B)(ref Lightning!B lightning,ObjectState!B state){
 	lightning.frame+=1;
 	static assert(updateFPS==60);
 	if(lightning.frame>=lightning.totalFrames) return false;
+	if(lightning.spell.tag==SpellTag.cloudkill) loopSoundAt(lightning.soundId,"ldlc",lightning.start.position,state); // original: each bolt has its own loop (0x4206d3)
 	if(lightning.frame%lightning.changeShapeDelay==0)
 		foreach(ref bolt;lightning.bolts)
 			bolt.changeShape(state);
@@ -22004,6 +22007,7 @@ bool updateDragonfire(B)(ref Dragonfire!B dragonfire,ObjectState!B state){
 			scale=max(0.0f,scale-(1.0f/shrinkTime)/updateFPS);
 			if(scale==0.0f) return false;
 		}
+		loopSoundAt(loopSoundId,"4ifd",position,state);
 		return true;
 	}
 }
@@ -35434,11 +35438,11 @@ immutable SoundType[] positionalCreatureSoundTypes=[SoundType.cower,SoundType.da
 // A tag added to one of those calls should be added here, otherwise it is loaded inside a simulation step.
 immutable char[4][] directSoundTags=[
 	"0cas","1ngi","1rkq","1sal","2ifd","2ngi","2sal","2tim","2tlp","2xbf","2xtv","3avl","3fno",
-	"3tps","3zrf","4abf","4tps","5abf","5plf","6abf","6tps","7sms","9cas","NMUS",
+	"3tps","3zrf","4abf","4ifd","4tps","5abf","5plf","6abf","6tps","7sms","9cas","NMUS",
 	"_woc","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","elet",
 	"esuf","fkts","gnmw","gxtv","hbab","hbew","hgac","hhtr","hkhs","hkts","hlab","hlqs",
 	"hnrb","hpvi","hrcs","hsed","hsid","hted","htfr","htim","hwoc","hxts","klab","kpsr",
-	"krhs","ksts","laeh","lfni","lhsl","lpxe","ltim","ltss","lwwc","lwwl","malf","mfkr",
+	"krhs","ksts","laeh","ldlc","lfni","lhsl","lpxe","ltim","ltss","lwwc","lwwl","malf","mfkr",
 	"mhcc","mhch","mhcs","nlws","nrot","olah","pkts","pmir","pups","puvl","pxbf","rips",
 	"rulf","shtr","skps","slio","slqs","smlh","snrb","snrt","srcs","ssab","stfr","sxts",
 	"thed","thsg","thsv","tihb","tihg","tlep","tlps","tlts","toor","tpre","tscl","tsfr",
