@@ -4252,6 +4252,7 @@ struct AnimateDead(B){
 	SacSpell!B spell;
 	int frame=0;
 	int soundTimer;
+	int soundId=0; // looping sound (loopSoundAt)
 }
 struct AnimateDeadEffect(B){
 	OrderTarget start;
@@ -4437,6 +4438,7 @@ struct Dragonfire(B){
 	int particleEmitter2=0; // particle emitter handle (dragonfireParticles)
 	int soundId=0; // sound that follows the effect
 	int loopSoundId=0; // looping sound (loopSoundAt)
+	int launchSoundId=0; // sound that follows the effect
 }
 
 struct SoulWindCasting(B){
@@ -5179,6 +5181,7 @@ struct IntestinalVaporization(B){
 	PositionPredictor predictor;
 	int frame=0;
 	IntestinalVaporizationStatus status;
+	int soundId=0; // looping sound (loopSoundAt)
 	enum maxBulk=2.5f;
 	enum numEffects=7;
 }
@@ -6218,6 +6221,7 @@ struct DivineSight(B){
 	int frame=0;
 	float scale=0.0f;
 	int target=0;
+	int soundId=0; // sound that follows the effect
 }
 
 struct SteamCloud(B){
@@ -12424,7 +12428,8 @@ bool lightning(B)(int wizard,int side,OrderTarget start,OrderTarget end,SacSpell
 		}
 		end.position=endCenter;
 	}
-	playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state,4.0f);
+	if(spell.tag==SpellTag.cloudkill) playSoundAt("fdlc",start.position,state); // (SoundType.lightning when the bolt hits, see updateLightning)
+	else playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state,4.0f);
 	auto lightning=Lightning!B(wizard,side,start,end,spell,damageMod,0);
 	foreach(ref bolt;lightning.bolts)
 		bolt.changeShape(state);
@@ -12716,6 +12721,7 @@ bool castGraspingVines(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,Obje
 		if(obj.creatureStats.effects.ccProtected||!obj.creatureState.mode.canCC) return false;
 		return true;
 	},()=>false)(target)) return false;
+	playSoundAt("dolc",manaDrain.wizard,state); // original: 0x42c3fa
 	state.addEffect(GraspingVinesCasting!B(manaDrain,spell,target));
 	return true;
 }
@@ -12844,7 +12850,7 @@ bool animateDead(B)(int wizard,int creature,SacSpell!B spell,ObjectState!B state
 		return cast(int)(obj.creatureStats.reviveTime*updateFPS);
 	},()=>-1)(creature,spell,state);
 	if(reviveTime==-1) return false;
-	playSoundAt("0cas",creature,state,animateDeadGain);
+	playSpellSoundTypeAt(SoundType.animate,creature,state);
 	state.addEffect(AnimateDead!B(start,end,reviveTime));
 	return true;
 }
@@ -12881,6 +12887,7 @@ bool castDragonfire(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,int cas
 bool dragonfire(B)(Dragonfire!B dragonfire,ObjectState!B state){
 	dragonfire.addTarget(dragonfire.target.id);
 	dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state,dragonfireGain);
+	dragonfire.launchSoundId=playSoundAt("5ifd",dragonfire.position,state);
 	state.addEffect(dragonfire);
 	return true;
 }
@@ -15351,7 +15358,8 @@ bool divineSight(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B s
 	auto position=object.position+2.0f*direction;
 	position.z=state.getHeight(position);
 	auto velocity=ability.speed*direction;
-	state.addEffect(DivineSight!B(object.side,object.id,position,velocity,ability));
+	auto soundId=playSoundAt("eesd",position,state); // original: 0x41c310
+	state.addEffect(withSound(DivineSight!B(object.side,object.id,position,velocity,ability),soundId));
 	return true;
 }
 
@@ -19400,6 +19408,7 @@ bool updateLightning(B)(ref Lightning!B lightning,ObjectState!B state){
 			bolt.changeShape(state);
 	lightning.end.position=lightning.end.center(state);
 	if(lightning.frame==lightning.travelDelay){
+		if(lightning.spell.tag==SpellTag.cloudkill) playSpellSoundTypeAt(SoundType.lightning,lightning.start.position,state); // original: 0x4358fd
 		auto hitbox=lightning.end.hitbox(state);
 		if(lightning.end.type!=TargetType.none) sparkAnimation(hitbox,state);
 		addSpellScarNearGround(spellScar(lightning.spell,"tscr","racs"),lightning.end.position,2.5f,state); // original: 0x435a60
@@ -21424,6 +21433,8 @@ bool updateAnimateDead(B)(ref AnimateDead!B animateDead,ObjectState!B state){
 				}
 				soundTimer=state.uniform(soundTimer/3,soundTimer);
 			}
+			loopSoundAt(soundId,"0cas",creature.position,state); // original: AnimateDeadRun
+			if(frame==lifetime&&state.isValidTarget(creature.id,TargetType.creature)) playSoundAt("emna",creature.position,state);
 		}
 		return ++frame<=lifetime;
 	}
@@ -21785,7 +21796,7 @@ bool updateBoreHole(B)(ref BoreHole!B boreHole,ObjectState!B state){
 						restored=true;
 						auto restoredPosition=Vector3f(10.0f*record.i,10.0f*record.j,0.0f);
 						restoredPosition.z=state.getHeight(restoredPosition);
-						playSpellSoundTypeAt!true(SoundType.boreRepair,restoredPosition,state);
+						playSoundAt("rdnl",restoredPosition,state); // original: 0x44301f
 						state.addEffect(ScreenShake(restoredPosition,updateFPS/10,1.0f,75.0f));
 						break;
 					}
@@ -21998,6 +22009,7 @@ bool updateDragonfirePosition(B)(ref Dragonfire!B dragonfire,ObjectState!B state
 enum dragonfireGain=4.0f;
 bool updateDragonfire(B)(ref Dragonfire!B dragonfire,ObjectState!B state){
 	setSoundPosition(dragonfire.soundId,dragonfire.position,state);
+	setSoundPosition(dragonfire.launchSoundId,dragonfire.position,state);
 	with(dragonfire){
 		dragonfire.animateDragonfire(dragonfire.position,dragonfire.direction,state,scale);
 		bool shrinking=scale<1.0f;
@@ -24613,6 +24625,7 @@ bool updateIntestinalVaporization(B)(ref IntestinalVaporization!B intestinalVapo
 					return false;
 				auto progress=float(frame)/(spell.duration*updateFPS);
 				if(progress<=1.0f){
+					loopSoundAt(soundId,"xpvi",target.id,state); // original: 0x431ea7
 					state.movingObjectById!((ref obj,frame,spell,progress,state){
 						if(obj.stunWithCooldown(3*updateFPS,state))
 							obj.damageAnimation(Vector3f(0.0f,0.0f,-1.0f),state,false);
@@ -24622,7 +24635,7 @@ bool updateIntestinalVaporization(B)(ref IntestinalVaporization!B intestinalVapo
 					frame+=1;
 					return true;
 				}else{
-					playSoundAt("xpvi",target.center(state),state,intestinalVaporizationGain);
+					playSoundAt("fpvi",target.center(state),state,intestinalVaporizationGain); // original: 0x43203a
 					state.movingObjectById!(gib,()=>false)(target.id,state);
 					return false;
 				}
@@ -28342,6 +28355,7 @@ bool updateLifeShield(B)(ref LifeShield!B lifeShield,ObjectState!B state){
 enum divineSightFlyingHeight=4.0f;
 enum divineSightNumRisingFrames=45;
 bool updateDivineSight(B)(ref DivineSight!B divineSight,ObjectState!B state){
+	setSoundPosition(divineSight.soundId,divineSight.position,state);
 	with(divineSight){
 		++frame;
 		auto lifetime=divineSightNumRisingFrames+ability.duration*updateFPS;
@@ -29197,7 +29211,7 @@ bool updateBreathOfLife(B)(ref BreathOfLife!B breathOfLife,ObjectState!B state){
 						return true;
 					},()=>false)(target.id,state))
 						return false;
-					playSpellSoundTypeAt(SoundType.convertRevive,target.id,state,breathOfLifeGain);
+					playSoundAt("htrb",target.id,state,breathOfLifeGain); // original: 0x41b952
 				}
 				break;
 			case BreathOfLifeStatus.reviving:
@@ -35438,12 +35452,12 @@ immutable SoundType[] positionalCreatureSoundTypes=[SoundType.cower,SoundType.da
 // A tag added to one of those calls should be added here, otherwise it is loaded inside a simulation step.
 immutable char[4][] directSoundTags=[
 	"0cas","1ngi","1rkq","1sal","2ifd","2ngi","2sal","2tim","2tlp","2xbf","2xtv","3avl","3fno",
-	"3tps","3zrf","4abf","4ifd","4tps","5abf","5plf","6abf","6tps","7sms","9cas","NMUS",
-	"_woc","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","elet",
-	"esuf","fkts","gnmw","gxtv","hbab","hbew","hgac","hhtr","hkhs","hkts","hlab","hlqs",
-	"hnrb","hpvi","hrcs","hsed","hsid","hted","htfr","htim","hwoc","hxts","klab","kpsr",
+	"3tps","3zrf","4abf","4ifd","4tps","5abf","5ifd","5plf","6abf","6tps","7sms","9cas","NMUS",
+	"_woc","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","dolc","eesd","elet","emna",
+	"esuf","fdlc","fkts","fpvi","gnmw","gxtv","hbab","hbew","hgac","hhtr","hkhs","hkts","hlab","hlqs",
+	"hnrb","hpvi","hrcs","hsed","hsid","hted","htfr","htim","htrb","hwoc","hxts","klab","kpsr",
 	"krhs","ksts","laeh","ldlc","lfni","lhsl","lpxe","ltim","ltss","lwwc","lwwl","malf","mfkr",
-	"mhcc","mhch","mhcs","nlws","nrot","olah","pkts","pmir","pups","puvl","pxbf","rips",
+	"mhcc","mhch","mhcs","nlws","nrot","olah","pkts","pmir","pups","puvl","pxbf","rdnl","rips",
 	"rulf","shtr","skps","slio","slqs","smlh","snrb","snrt","srcs","ssab","stfr","sxts",
 	"thed","thsg","thsv","tihb","tihg","tlep","tlps","tlts","toor","tpre","tscl","tsfr",
 	"tugt","ukps","vaps","vniw","walc","wobr","xdlb","xnhp","xpvi","zzub",
