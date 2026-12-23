@@ -418,6 +418,7 @@ final class SacScene: Scene{
 		info.loadingMapFolder=loadingStatus.mapFolder;
 		updateLobbyForm();
 		updateSynchronizationRows();
+		info.resynchProgress=controller&&controller.network?controller.network.resynchProgress():float.nan;
 		info.startCountdownProgress=controller&&controller.network?controller.network.startCountdownProgress():float.nan;
 		typeof(renderer).R2DOpt r2dopt={cursorSize: options.cursorSize,
 			objectivesOverlay: options.objectivesOverlay,
@@ -2034,6 +2035,7 @@ final class SacScene: Scene{
 		loadingScreenDone=loadingSampleStarted=false;
 		loadingStatus=typeof(loadingStatus).init;
 		info.loadingScreenVisible=false;
+		info.resynchProgress=float.nan;
 		info.startCountdownProgress=float.nan;
 		info.synchronizationRows.length=0;
 		info.triggerCinematicsAmount=0.0f;

@@ -270,6 +270,14 @@ final class Controller(B){
 	void logDesynch(int side,scope ubyte[] serialized){
 		if(recording) try{ recording.logDesynch(side,serialized,state.current); }catch(Exception e){ stderr.writeln("bad desynch log: ",e.msg); }
 	}
+	// this player took over from the previous host of a network game: hashes are checked from its committed state on
+	void continueSynchAsHost()in{
+		assert(network&&network.isHost);
+	}do{
+		if(!hasStarted) return; // (see Lobby.start)
+		network.continueSynchAt(state.committedFrame);
+		network.addSynch(state.committedFrame,state.committed.hash);
+	}
 	void updateCommittedTo(int frame){
 		network.tryCommit(currentFrame);
 		auto committedFrame=network.committedFrame;
@@ -428,6 +436,7 @@ final class Controller(B){
 				return newFrame;
 			}
 			//writeln(network.players.map!((ref p)=>p.status)," ",network.pendingResynch," ",network.resynchCommittedFrame," ",network.players.map!((ref p)=>p.committedFrame)," ",state.committedFrame," ",network.committedFrame);
+			network.updateResynching();
 			if(network.desynched){
 				updateCommitted(0); // TODO: needed?
 				if(network.pendingResynch){
@@ -512,6 +521,7 @@ final class Controller(B){
 				return true; // ignore passed time in next frame
 			}
 			network.acceptingNewConnections=true;
+			if(network.isHost) network.checkHandOver();
 			updateCommitted(0);
 		}else assert(state.committedFrame==state.current.frame);
 		return false;

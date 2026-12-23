@@ -752,6 +752,8 @@ class Lobby(B){
 		assert(!network);
 	}do{
 		network=new Network!B(options);
+		auto lobbyOptions=&options; // (those of the game, they outlive the lobby)
+		network.onHostChanged=(){ hostChanged(*lobbyOptions); };
 	}
 
 	import core.time: MonoTime, msecs, seconds;
@@ -1068,7 +1070,7 @@ class Lobby(B){
 			initMapSettings(options);
 			if(network){
 				import serialize_;
-				if(network.isHost){
+				if(network.isHost&&!gameInitReceived){
 					initState();
 					if(toContinue) gameInit=toContinue.gameInit;
 					else initializeGame(options);
@@ -1081,7 +1083,7 @@ class Lobby(B){
 					initState();
 					scope gameInitData=network.gameInitData.data;
 					deserialize(gameInit,gameState.current,gameInitData);
-					network.clearGameInitData();
+					if(!network.isHost) network.clearGameInitData(); // (host: for players who join later)
 				}
 			}else{
 				initState();
@@ -1166,7 +1168,7 @@ class Lobby(B){
 	}do{
 		//writeln(state," ",network.players.map!((ref p)=>p.status));
 		if(network&&!isHost&&network.me!=-1&&network.players[network.me].status==PlayerStatus.dropped) booted=true; // (by the host)
-		if(network&&!isHost&&(booted||network.hostDropped)){ // (before the game has started)
+		if(network&&(!isHost||network.relayLost)&&(booted||network.hostDropped)){ // (before the game has started)
 			B.hideLobby();
 			B.showLobbyClosed(booted);
 			return false;
@@ -1176,7 +1178,7 @@ class Lobby(B){
 			if(state==LobbyState.connected){
 				if(!trySynch())
 					return false;
-				if(network.hostingOnRelay) // (the joined address was a relay, see Network.becomeRelayHost)
+				if(network.hostingOnRelay) // (the joined address was a relay, see Network.joinedRelay)
 					options.numSlots=max(options.numSlots,2); // (as Create in the main menu)
 			}
 			//writeln(2);
@@ -1313,7 +1315,7 @@ class Lobby(B){
 		if(network){
 			if(isHost){
 				foreach(i,ref player;network.players.data)
-					if(i!=network.me&&player.status==PlayerStatus.pendingGameInit)
+					if(i!=network.me&&player.status==PlayerStatus.pendingGameInit&&player.initialized) // (others join late, see Controller.updateNetwork)
 						network.updateStatus(to!int(i),PlayerStatus.readyToLoad);
 				network.updateStatus(PlayerStatus.readyToLoad);
 			}else if(lateJoining){
@@ -1328,6 +1330,61 @@ class Lobby(B){
 		else if(!B.scene.mouse.visible&&!B.scene.fpview.active) B.scene.fpview.active=true;
 		state=LobbyState.readyToStart;
 		return true;
+	}
+	// this player took over from a host who had already sent it the game initialization, but the game is not initialized yet
+	bool gameInitReceived(){ return network&&network.isHost&&network.tookOver&&network.players[network.me].initialized&&network.hasGameInitData; }
+	// game on a relay: this or another player replaced the host (see Network.updateRelay)
+	void hostChanged(ref Options options)in{
+		assert(!!network);
+	}do{
+		pendingActions.length=0; // (actions on their way to the previous host are lost)
+		bool inGame=network.players.data.any!((ref player)=>player.initialized);
+		if(!inGame){
+			if(gameStarting&&!gameInitialized){ // (the previous host was starting the game: back to the lobby)
+				gameStarting=false;
+				map=null;
+				loadingStatus=typeof(loadingStatus).init;
+			}
+			if(!isHost){
+				network.lobbyStateReceived|=!!network.lobbyState.length; // (shown without the lost actions)
+				return;
+			}
+			startRequested=false;
+			if(network.lobbyState.length){ // the lobby of the previous host stays as it is
+				import serialize_;
+				auto stateData=network.lobbyState.data;
+				deserialize(data,ObjectState!B.init,stateData);
+				lobbyInitialized=true;
+				inLobby.length=0;
+				foreach(ref player;network.players.data) inLobby~=false;
+				foreach(ref slot;data.slots.data) if(slot.type==LobbySlotType.human&&slot.player<inLobby.length) inLobby[slot.player]=true;
+				bootedPlayers.length=0;
+				options.numSlots=data.gameSlots;
+				options.observerChat=data.settings.observerChat;
+				network.lobbyState.length=0; // (sent again)
+				import std.path: baseName;
+				hashMap(options);
+				auto name=options.map.replace("\\","/").baseName, lobbyMap=data.map.data.replace("\\","/").baseName;
+				if(name!=lobbyMap||options.mapHash!=network.settings.mapHash) changeMap(options.map,options); // (this player did not have the map yet)
+				else{
+					network.mapData.length=mapData.length;
+					network.mapData.data[]=mapData[];
+				}
+			}
+			return;
+		}
+		if(!isHost) return;
+		// for players who join later:
+		if(gameInitialized){
+			import serialize_;
+			gameInit.serialized((scope ubyte[] gameInitData){
+				network.gameInitData.length=gameInitData.length;
+				network.gameInitData.data[]=gameInitData[];
+			});
+		}
+		mapFileHash(options.map,&mapData);
+		network.mapData.length=mapData.length;
+		network.mapData.data[]=mapData[];
 	}
 	enum lobbySlotLimit=12; // (including the slots that are added for observers)
 	// the lobby screen is shown in network games, a local game only stops in the lobby with --lobby
