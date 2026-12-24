@@ -10709,8 +10709,10 @@ void damageAnimation(B)(ref MovingObject!B object,Vector3f attackDirection,Objec
 	if(object.animationState==AnimationState.flyDamage)
 		return;
 	// original: the yell comes with the damage animation (0x4599e8), which casting and attacking creatures do not have after a light
-	// hit (Fsm.wad: no transitions for event 6), so it does not interrupt their voices
-	object.yell(state,object.creatureState.mode.among(CreatureMode.idle,CreatureMode.moving,CreatureMode.cower,CreatureMode.stunned)!=0);
+	// hit (Fsm.wad: no transitions for event 6 in CAST, ATTK, ABIL), so they do not yell
+	with(CreatureMode)
+		if(!object.creatureState.mode.among(casting,stationaryCasting,castingMoving,meleeMoving,meleeAttacking,shooting,usingAbility,pulling))
+			object.yell(state,object.creatureState.mode.among(idle,moving,cower,stunned)!=0);
 	if(checkIdle&&!object.creatureState.mode.among(CreatureMode.idle,CreatureMode.cower)||!checkIdle&&object.creatureState.mode!=CreatureMode.stunned) return;
 	final switch(object.creatureState.movement){
 		case CreatureMovement.onGround:
