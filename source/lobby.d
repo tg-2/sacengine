@@ -710,6 +710,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			if(slot.type==LobbySlotType.human&&!slot.observer&&playerSettings(slot.player).refuseGreenSouls)
 				gameInit.greenAllySouls=false;
 	}
+	if(options.gameMode==GameMode.scenario&&numSlots==1) gameInit.disableMultiplayerSettings();
 	return gameInit;
 }
 
