@@ -185,7 +185,7 @@ struct Options{
 	bool dumpNetworkStatus=false;
 	bool dumpNetworkSettings=false;
 	bool checkDesynch=true;
-	bool stutterOnDesynch=true; // TODO: disable this by default once that works
+	bool stutterOnDesynch=false; // resynchronize all players (the game stops for everyone), instead of only the one who desynchronized
 	bool kickOnDesynch=false;
 	bool kickObserversOnDesynch=true;
 	bool logDesynch=true;

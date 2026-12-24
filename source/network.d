@@ -3566,7 +3566,7 @@ final class Network(B){
 			}
 			// --no-stutter-on-desynch: only this player gets the state of the host, nobody waits. the state comes with all commands that
 			// the host knows, the player keeps its own commands that are still on their way (see Controller.replaceState)
-			if(!stutterOnDesynch&&players[sender].status==PlayerStatus.playing){
+			if(!stutterOnDesynch&&!kickOnDesynch&&players[sender].status==PlayerStatus.playing){
 				updateStatus(sender,PlayerStatus.playingBadSynch); // (its hashes are ignored until it has the state)
 				foreach(ref pending;pendingSynchs.data) if(pending.player==sender) pending.player=-1;
 				with(controller.state){
