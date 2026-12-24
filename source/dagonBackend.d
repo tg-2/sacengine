@@ -222,7 +222,7 @@ final class SacScene: Scene{
 	DynamicLighting dynamicLighting;
 	bool hdrActive=false; // (options.enableHdr for the lighting of the map, see setupMapEnvironment)
 	void switchSpellbookTab(SpellType newTab){
-		if(spellbookTab==newTab) return;
+		if(spellbookTab==newTab||spellListHidden) return;
 		if(audio) audio.playSound("okub");
 		spellbookTab=newTab;
 	}
@@ -305,7 +305,10 @@ final class SacScene: Scene{
 		if(formIndex<0||formIndex>=forms.length||elementIndex<0||elementIndex>=forms[formIndex].elements.length) return;
 		playFormSound(formElementSound(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id));
 	}
+	// a trigger has hidden the list of spells, e.g. in the ethereal realm: the hotkeys of spells and tabs do nothing (0x46207c and others)
+	bool spellListHidden(){ return state&&state.current.trig.hiddenInterfaceElements&TriggerInterfaceBit.spellList; }
 	bool selectSpell(SacSpell!DagonBackend newSpell,bool playAudio=true){
+		if(spellListHidden) return false;
 		switchSpellbookTab(newSpell.type);
 		if(!renderer.spellbookVisible(state.current,info)) return false;
 		if(mouse.status==MouseStatus.icon){

@@ -127,6 +127,7 @@ void initCampaignGame(B)(CampaignSession session,SacMap!B map,ref GameInit!B gam
 	import std.random: uniform;
 	import std.algorithm: min, max, countUntil;
 	auto startLevel=to!int(map.levl.singleStartLevel);
+	repairWizard!B(session.saved.wiz);
 	session.startMission(map.levl.singleAssociatedGod,startLevel,cast(God)uniform!"[]"(1,5));
 	auto side=singlePlayerSide(map.sids);
 	auto index=gameInit.wizards.countUntil!(wizard=>wizard.side==side);
@@ -158,6 +159,20 @@ void initCampaignGame(B)(CampaignSession session,SacMap!B map,ref GameInit!B gam
 	gameInit.campaign.maxMana=wiz.maxMana;
 	gameInit.campaign.variables=null;
 	foreach(ref variable;wiz.variables) gameInit.campaign.variables~=GameInit!B.CampaignVariable(variable.name.idup,variable.value);
+}
+
+// Earlier versions saved the speed without what e.g. Speed Up or being a ghost had added to it, down to 0, so that the wizard could
+// not move in the next mission. No mission makes the wizard slower than at the start.
+void repairWizard(B)(ref Wiz wiz){
+	import sacobject: SacObject;
+	import ntts: Wizard;
+	auto tag=to!WizardTag(wiz.tag);
+	auto stats=SacObject!B.getSAXS!Wizard(tag).creatureStats(0);
+	foreach(stat;[WizStat.runningSpeed,WizStat.flyingSpeed]){
+		short usual;
+		getWizStat(stats,stat,usual);
+		if(wiz.stats[stat]<usual) wiz.stats[stat]=usual;
+	}
 }
 
 // at the start of the game: stats with boons, and the campaign variables (called from state.initGame)
@@ -206,33 +221,31 @@ Wiz finishedWizard(B)(CampaignSession session,int wizardId,ObjectState!B state){
 	return result;
 }
 
-// base stats in the units of the game data
+// base stats in the units of the game data (without the effects that change the current stats for some time, see InterpolatedStat)
 private import trig_state: statToRetailUnits;
 private void wizStat(alias access)(ref CreatureStats stats,WizStat stat){
-	// stat of the creature, its unit, offset of the current value from the base value
-	ref float[numInterpolatedStats] offsets(){ return stats.effects.statOffsets; }
+	// stat of the creature, its unit
 	final switch(stat) with(WizStat){
-		case meleeAccuracy: return access(stats.meleeAccuracy,1.0f,offsets[InterpolatedStat.meleeAccuracy]);
-		case meleeEvasion: return access(stats.meleeEvasion,1.0f,offsets[InterpolatedStat.meleeEvasion]);
-		case runningSpeed: return access(stats.runningSpeed,1e2f,offsets[InterpolatedStat.runningSpeed]);
-		case flyingSpeed: return access(stats.flyingSpeed,1e2f,offsets[InterpolatedStat.flyingSpeed]);
-		case health: return access(stats.maxHealth,1.0f,0.0f);
-		case regeneration: return access(stats.regeneration,60.0f,offsets[InterpolatedStat.regeneration]);
-		case drain: return access(stats.drain,1e3f,offsets[InterpolatedStat.drain]);
-		case rangedAccuracy: return access(stats.rangedAccuracy,1.0f,offsets[InterpolatedStat.rangedAccuracy]);
-		case meleeResistance: return access(stats.meleeResistance,1e3f,offsets[InterpolatedStat.meleeResistance]);
-		case directSpellResistance: return access(stats.directSpellResistance,1e3f,offsets[InterpolatedStat.directSpellResistance]);
-		case splashSpellResistance: return access(stats.splashSpellResistance,1e3f,offsets[InterpolatedStat.splashSpellResistance]);
-		case directRangedResistance: return access(stats.directRangedResistance,1e3f,offsets[InterpolatedStat.directRangedResistance]);
-		case splashRangedResistance: return access(stats.splashRangedResistance,1e3f,offsets[InterpolatedStat.splashRangedResistance]);
+		case meleeAccuracy: return access(stats.meleeAccuracy,1.0f);
+		case meleeEvasion: return access(stats.meleeEvasion,1.0f);
+		case runningSpeed: return access(stats.runningSpeed,1e2f);
+		case flyingSpeed: return access(stats.flyingSpeed,1e2f);
+		case health: return access(stats.maxHealth,1.0f);
+		case regeneration: return access(stats.regeneration,60.0f);
+		case drain: return access(stats.drain,1e3f);
+		case rangedAccuracy: return access(stats.rangedAccuracy,1.0f);
+		case meleeResistance: return access(stats.meleeResistance,1e3f);
+		case directSpellResistance: return access(stats.directSpellResistance,1e3f);
+		case splashSpellResistance: return access(stats.splashSpellResistance,1e3f);
+		case directRangedResistance: return access(stats.directRangedResistance,1e3f);
+		case splashRangedResistance: return access(stats.splashRangedResistance,1e3f);
 		case aggressiveness, god, manaGainFactor: return; // (not among the stats of a creature in sacengine)
 	}
 }
 private void setWizStat(ref CreatureStats stats,WizStat stat,int value){
-	static void set(ref float current,float factor,float offset,int value){ current=value/factor+offset; }
-	wizStat!((ref current,factor,offset)=>set(current,factor,offset,value))(stats,stat);
+	wizStat!((ref base,factor){ base=value/factor; })(stats,stat);
 }
 private void getWizStat(ref CreatureStats stats,WizStat stat,ref short value){
 	auto result=&value;
-	wizStat!((ref current,factor,offset){ *result=cast(short)statToRetailUnits(current-offset,factor); })(stats,stat);
+	wizStat!((ref base,factor){ *result=cast(short)statToRetailUnits(base,factor); })(stats,stat);
 }
