@@ -16,7 +16,9 @@ enum SideType{
 	neutral,
 	human,
 	shinyBot,
+	warlordBot, // see warlord.d
 }
+bool isBot(SideType type){ return type==SideType.shinyBot||type==SideType.warlordBot; }
 
 // MSVCRT _ftol: round to nearest, ties to even
 int ftol(T)(T x){

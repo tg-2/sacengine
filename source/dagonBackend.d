@@ -1777,6 +1777,12 @@ final class SacScene: Scene{
 							try name=sformat(buffer[],"%s (%d%%)",name[0..min($,100)],lobbySlot.download);
 							catch(Exception e){}
 							setText(element,name);
+						}else if(computer&&lobbySlot.botType==SideType.warlordBot){
+							import std.format: sformat;
+							char[128] buffer;
+							try name=sformat(buffer[],"%s (Warlord)",name[0..min($,100)]);
+							catch(Exception e){}
+							setText(element,name);
 						}else setText(element,name);
 						break;
 					case "_dog":

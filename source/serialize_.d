@@ -3,7 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import nttData,bldg,sacmap,sacobject,sacspell,stats,state,util;
-import bots.shiny;
+import bots.shiny, bots.warlord;
 import dlib.math;
 import std.algorithm, std.range, std.traits, std.exception, std.conv, std.stdio, std.typecons: Tuple;
 import std.random;
@@ -1107,6 +1107,8 @@ void serialize(alias sink,B)(ref AITask!B task){ serializeStruct!sink(task); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==AITask!B)){ deserializeStruct(result,state,data); }
 void serialize(alias sink,B)(ref AIRecord!B record){ serializeStruct!sink(record); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==AIRecord!B)){ deserializeStruct(result,state,data); }
+void serialize(alias sink)(ref WarlordAI ai){ serializeStruct!sink(ai); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==WarlordAI)){ deserializeStruct(result,state,data); }
 void serialize(alias sink,B)(ShinyAI!B ai){
 	serialize!sink(ai !is null);
 	if(ai !is null) serializeClass!(sink,["nodeById"])(ai); // nodeById is a derived cache (rebuilt on load)

@@ -11,7 +11,7 @@ import frameprof;
 import sids, trig, ntts, nttData, bldg, sset;
 import sacmap, sacobject, animations, sacspell;
 import stats;
-import bots.shiny;
+import bots.shiny, bots.warlord;
 import trig_state;
 enum int updateFPS=60;
 static assert(updateFPS%animFPS==0);
@@ -15207,7 +15207,7 @@ bool patrolAroundObject(B)(ref MovingObject!B object,Vector3f guardedPosition,Ob
 	auto distance=sqrt((object.position-guardedPosition).lengthsqr);
 	auto n=distance<100.0f?1.0f-0.0075f*distance:25.0f/distance;
 	auto threshold=1.0f-n*n;
-	if(state.sideType(object.side)==SideType.shinyBot) threshold*=1.0f/3.0f;
+	if(state.sideType(object.side).isBot) threshold*=1.0f/3.0f;
 	if(auto targetId=object.updateTarget(guardedPosition,state,object.guardMeleeRange(state),10.0f,threshold))
 		if(object.retreatFromDanger(state)||object.attack(targetId,state))
 			return true;
@@ -15329,7 +15329,7 @@ int updateGuardianTarget(B)(ref MovingObject!B object,Vector3f buildingPosition,
 			auto n=creatureDistance<100.0f?1.0f-0.0075f*creatureDistance:25.0f/creatureDistance;
 			auto threshold=1.0f-n*n;
 			auto sideType=state.sideType(object.side);
-			if(sideType==SideType.shinyBot) threshold*=1.0f/3.0f; // 0x4c1164: side with a computer controller
+			if(sideType.isBot) threshold*=1.0f/3.0f; // 0x4c1164: side with a computer controller
 			bool ranged=!!ra;
 			// range 50 for creatures of a human wizard (wizard +0xb80 = 0), 100 otherwise
 			float range=ranged?ra.range:sideType==SideType.human?50.0f:100.0f;
@@ -32945,6 +32945,7 @@ final class ObjectState(B){ // (update logic)
 		frameprof.mark("removals");
 		trig.updateTriggers(this);
 		updateBots(this);
+		updateWarlords(this);
 		frameprof.mark("bots");
 		trig.endTriggers(this);
 		proximity.end();
@@ -33863,12 +33864,14 @@ struct SideData(B){
 	SideType sideType;
 	float damageFactor=1.0f; // incoming damage scalar
 	ShinyAI!B shinyAI; // null unless sideType==SideType.shinyBot
+	WarlordAI warlordAI; // only used if sideType==SideType.warlordBot
 	void setSideType(SideType type,bool betaPatchBots=false){
 		sideType=type;
 		if(type==SideType.shinyBot){
 			if(shinyAI is null) shinyAI=new ShinyAI!B;
 			shinyAI.setBetaPatchBots(betaPatchBots);
 		}else shinyAI=null;
+		warlordAI=WarlordAI.init;
 	}
 	void opAssign(ref SideData rhs){
 		auto ai=shinyAI;

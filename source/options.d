@@ -5,6 +5,7 @@
 import ntts: God;
 import hotkeys_: Hotkeys;
 import util: CodePage;
+import bots.shiny: SideType;
 
 enum GameMode{
 	scenario,
@@ -119,6 +120,7 @@ struct Options{
 	int[] botTeams;
 	God[] botGods;
 	string[] botNames;
+	SideType[] botTypes;
 	float damageFactor=1.0f;
 	float[] damageFactors;
 	float botDamageFactor=1.0f;

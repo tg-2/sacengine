@@ -13,7 +13,7 @@ import dlib.math, dlib.math.portable;
 import util, options: GameMode;
 import trig, ntts;
 import sacobject, sacspell, stats;
-import bots.shiny: SideType, botSideChanged;
+import bots.shiny: SideType, isBot, botSideChanged;
 import nttData: texts, samps, tipTags, spels, SpellTag;
 import text_, samp;
 import state;
@@ -906,7 +906,7 @@ bool checkCondition(B)(TrigCondition condition,ref TriggerRun run,ref TriggerSta
 	}
 	if(cast(TrigIfCurrentSideIsAnAiSide)condition){
 		if(!(0<=run.side&&run.side<state.sid.sides.length)) return false;
-		return state.sid.sides[run.side].sideType==SideType.shinyBot;
+		return state.sid.sides[run.side].sideType.isBot;
 	}
 	if(cast(TrigIfCurrentSideIsAPlayerSide)condition){
 		if(!(0<=run.side&&run.side<state.sid.sides.length)) return false;
