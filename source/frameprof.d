@@ -35,7 +35,7 @@ private string[maxPhases] phaseNames;
 private Duration[maxPhases] phaseTimes;
 private StopWatch stepSw;
 private Duration lastMark;
-private int findPathCalls;
+private int findPathCalls, cachedPaths;
 private Duration findPathTime, findPathMax;
 private int edgeUpdateCalls;
 private Duration edgeUpdateTime;
@@ -174,7 +174,7 @@ void beginStep(){
 	numReplanPhases=0;
 	replanDepth=0;
 	replanTimes[]=Duration.zero;
-	findPathCalls=edgeUpdateCalls=0;
+	findPathCalls=cachedPaths=edgeUpdateCalls=0;
 	findPathTime=findPathMax=edgeUpdateTime=Duration.zero;
 	loadCalls[]=0;
 	loadTimes[]=Duration.zero;
@@ -200,6 +200,11 @@ void countFindPath(Duration d){
 	findPathCalls++;
 	findPathTime+=d;
 	if(d>findPathMax) findPathMax=d;
+}
+
+void countCachedPath(){
+	if(!enabled) return;
+	cachedPaths++;
 }
 
 void countEdgeUpdate(Duration d){
@@ -287,7 +292,7 @@ void endStep(int frame){
 		stderr.writef!" ]";
 	}
 	if(findPathCalls)
-		stderr.writef!" (findPath: %dx %.1fms, max %.1fms)"(findPathCalls,ms(findPathTime),ms(findPathMax));
+		stderr.writef!" (findPath: %dx %.1fms, max %.1fms, %d cached)"(findPathCalls,ms(findPathTime),ms(findPathMax),cachedPaths);
 	if(edgeUpdateCalls)
 		stderr.writef!" (edgeUpdate: %dx %.1fms)"(edgeUpdateCalls,ms(edgeUpdateTime));
 	foreach(kind;0..LoadKind.max+1)
