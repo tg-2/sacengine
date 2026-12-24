@@ -34,6 +34,7 @@ final class SacObject(B){
 	B.Texture[] textures;
 	B.Texture icon;
 	Vector3f[2][] hitboxes_;
+	HitboxRotation[] hitboxRotations_;
 	bool isSaxs=false;
 	SaxsInstance!B saxsi;
 	size_t numParts(){ return isSaxs?saxsi.meshes.length:meshes[0].length; }
@@ -539,52 +540,29 @@ final class SacObject(B){
 		return defaultMeleeHitbox(rotation,scale,animationState,frame);
 	}
 
+	// Axis-aligned hitboxes of the rotated model, relative to its position (original: MODEL::GetCollision, game3d.dll 0x1601b550).
 	auto hitboxes(Quaternionf rotation,float scale)/+@nogc+/ in{
 		assert(!isSaxs);
 	}do{
-		auto len=rotation.xyz.length;
-		auto angle=2*atan2(len,rotation.w);
-		if(angle>pi!float) angle-=2*pi!float;
-		else if(angle<-pi!float) angle+=2*pi!float;
-		if(rotation.z<0) angle=-angle;
-		auto aangle=abs(angle);
-		static enum HitboxRotation{
-			deg0,
-			deg90,
-			deg180,
-			deg270,
-		}
-		auto hitboxRotation=HitboxRotation.deg0;
-		if(aangle>2*pi!float/360.0f*45.0f){
-			if(aangle<2*pi!float/360.0f*135.0f){
-				if(angle>0) hitboxRotation=HitboxRotation.deg90;
-				else hitboxRotation=HitboxRotation.deg270;
-			}else hitboxRotation=HitboxRotation.deg180;
-		}
-		static Vector3f[2] rotateHitbox(HitboxRotation rotation,Vector3f[2] hitbox){
-			final switch(rotation){
-				case HitboxRotation.deg0:
-					return hitbox;
-				case HitboxRotation.deg90:
-					// [x,y,z] ↦ [-y,x,z]
-					return [Vector3f(-hitbox[1].y,hitbox[0].x,hitbox[0].z),
-					        Vector3f(-hitbox[0].y,hitbox[1].x,hitbox[1].z)];
-				case HitboxRotation.deg180:
-					// [x,y,z] ↦ [-x,-y,z]
-					return [Vector3f(-hitbox[1].x,-hitbox[1].y,hitbox[0].z),
-					        Vector3f(-hitbox[0].x,-hitbox[0].y,hitbox[1].z)];
-				case HitboxRotation.deg270:
-					// [x,y,z] ↦ [y,-x,z]
-					return [Vector3f(hitbox[0].y,-hitbox[1].x,hitbox[0].z),
-					        Vector3f(hitbox[1].y,-hitbox[0].x,hitbox[1].z)];
+		static Vector3f[2] rotateHitbox(Quaternionf rotation,float scale,Vector3f[2] hitbox,HitboxRotation hitboxRotation){
+			if(hitboxRotation==HitboxRotation.none) return [scale*hitbox[0],scale*hitbox[1]];
+			auto center=rotate(rotation,0.5f*(hitbox[0]+hitbox[1]));
+			auto size=0.5f*(hitbox[1]-hitbox[0]);
+			Vector3f[3] axes=[ // from the center of the box to the centers of its faces
+				rotate(rotation,Vector3f(size.x,0.0f,0.0f)),
+				rotate(rotation,Vector3f(0.0f,size.y,0.0f)),
+				rotate(rotation,Vector3f(0.0f,0.0f,size.z)),
+			];
+			auto extent=Vector3f(0.0f,0.0f,0.0f);
+			foreach(ref axis;axes){
+				foreach(i;0..3){
+					if(hitboxRotation==HitboxRotation.corners) extent[i]+=abs(axis[i]);
+					else extent[i]=max(extent[i],abs(axis[i]));
+				}
 			}
+			return [scale*(center-extent),scale*(center+extent)];
 		}
-		static Vector3f[2] scaleHitbox(float scale,Vector3f[2] hitbox){
-			hitbox[0]*=scale;
-			hitbox[1]*=scale;
-			return hitbox;
-		}
-		return zip(scale.repeat,zip(hitboxRotation.repeat,hitboxes_).map!(x=>rotateHitbox(x.expand))).map!(x=>scaleHitbox(x.expand));
+		return zip(rotation.repeat,scale.repeat,hitboxes_,hitboxRotations_).map!(x=>rotateHitbox(x.expand));
 	}
 
 	struct MaterialConfig{
@@ -745,6 +723,7 @@ final class SacObject(B){
 		meshes=mt[0];
 		textures=mt[1];
 		hitboxes_=mt[2];
+		hitboxRotations_=mt[3];
 		initializeNTTData(tag,tag);
 	}
 	static SacObject!B getBLDG(char[4] tag){ // (uses GC)
@@ -786,6 +765,7 @@ final class SacObject(B){
 				meshes=mt[0];
 				textures=mt[1];
 				hitboxes_=mt[2];
+				hitboxRotations_=mt[3];
 				break;
 			case "3DSM":
 				auto mt=load3DSM!B(filename, 1.0f);
