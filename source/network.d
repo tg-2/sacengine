@@ -517,6 +517,7 @@ struct Packet{
 	alias settingType(string name:"initialized")=bool;
 	alias settingType(string name:"lost")=bool;
 	alias settingType(string name:"won")=bool;
+	alias settingType(string name:"kicked")=bool;
 	alias settingType(string name)=typeof(mixin(`Options.`~name));
 	static Packet updateSetting(string name)(int player, settingType!name value){
 		Packet p;
@@ -1513,6 +1514,7 @@ struct Player{
 
 	bool initialized=false;
 	bool lost=false,won=false;
+	bool kicked=false; // (by the host, otherwise a player with status dropped lost the connection)
 	int committedFrame=0;
 	Queue!MonoTime* pingTimes;
 	@property MonoTime pingTime(){
@@ -2022,6 +2024,7 @@ final class Network(B){
 	bool playing(){ return me!=-1&&players[me].status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch) && !paused; }
 	bool paused(){ return isPausedStatus(players[host].status); }
 	bool anyoneDropped(){ return requiredPlayers.any!((ref p)=>p.status==PlayerStatus.dropped); }
+	bool connectionLost=false; // (nothing arrived anymore, unlike a host who left)
 	bool hostDropped(){ return players[host].status==PlayerStatus.dropped||relayLost; }
 	bool anyonePending(){ return potentialPlayers.any!((ref p)=>!isActiveStatus(p.status)); }
 	bool desynched(){ return initializedPlayers.any!((ref p)=>isDesynchedStatus(p.status)||p.status==PlayerStatus.resynched); }
@@ -2109,7 +2112,7 @@ final class Network(B){
 		updateStatus(me,newStatus);
 	}
 	void updateSetting(string setting,T)(int player,T value){
-		static if(setting.among("initialized","lost","won")) enum path="";
+		static if(setting.among("initialized","lost","won","kicked")) enum path="";
 		else enum path=".settings";
 		if(mixin(`players[player]`~path~`.`~setting)==value) return;
 		static if(setting=="map"){ // TODO: generalize
@@ -2511,7 +2514,7 @@ final class Network(B){
 									return true;
 							}
 						}}
-						static foreach(status;["initialized","lost","won"]){{
+						static foreach(status;["initialized","lost","won","kicked"]){{
 							alias T=bool;
 							case status:
 								mixin(`players[p.player].`~status)=p.getValue!T();
@@ -2802,7 +2805,7 @@ final class Network(B){
 			}else connection.send(Packet.updateSetting!setting(player,mixin(`players[player].settings.`~setting)));
 		}}
 		connection.send(Packet.updateSlot(player,players[player].slot));
-		static foreach(status;["initialized","lost","won"])
+		static foreach(status;["initialized","lost","won","kicked"])
 			connection.send(Packet.updateSetting!status(player,mixin(`players[player].`~status)));
 		if(players[player].committedFrame!=0) connection.send(Packet.commit(player,players[player].committedFrame)); // for late joins
 		connection.send(Packet.updateStatus(player,players[player].status));
@@ -3024,6 +3027,7 @@ final class Network(B){
 			auto message="has been kicked from the game.";
 			sidechannelChatMessage(ChatMessageType.network,players[i].settings.name,message,controller);
 		}
+		updateSetting!"kicked"(cast(int)i,true);
 		updateStatus(cast(int)i,PlayerStatus.dropped);
 		players[i].connection.close();
 		players[i].connection=null;
@@ -3073,6 +3077,7 @@ final class Network(B){
 		auto limit=!isHost?relayLostDelay:alone?RelayGame.timeout:hostRelayLostDelay;
 		if(B.time()-relayLink.received<limit) return;
 		report!true(me,"lost the connection to the relay");
+		connectionLost=true;
 		if(isHost) relayLink.close();
 		else dropPlayer(host,controller);
 	}
@@ -3104,6 +3109,7 @@ final class Network(B){
 				return;
 			}
 			report!true(i,"timed out");
+			if(!isHost) connectionLost=true;
 			dropPlayer(i,controller);
 		}
 	}
