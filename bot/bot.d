@@ -4,8 +4,8 @@
 
 // Discord bot for a dedicated server (see server/server.d): one message for each game, which is edited while the game changes and
 // deleted when it is gone. It logs in to the server like a player, with its own key, and reads the list of games.
-// Optional: a message with the players who are online, and a channel that is connected with a chat room of the server. For these the bot
-// needs the role "bridge" on the server.
+// Optional: a message with the players who are online, a channel that is connected with a chat room of the server, and a private channel
+// where moderators see what players report. For these the bot needs the role "bridge" on the server.
 
 import internet, secure, gateway;
 import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json;
@@ -17,7 +17,7 @@ static import std.path, std.file;
 struct Options{
 	string server; // (address or address:port)
 	string channel, role; // (Discord ids. role: is mentioned when there is a new game)
-	string onlineChannel, chatChannel; // (Discord ids, empty: not used)
+	string onlineChannel, chatChannel, reportChannel; // (Discord ids, empty: not used)
 	string room; // (of the server, for the chat. Empty: the first one)
 	string nickname="DiscordBot"; // (on the server, for a new account)
 	string folder="bot-data"; // (token, key of the bot, which messages exist)
@@ -165,6 +165,18 @@ final class Bot{
 	Duration reconnectDelay=5.seconds;
 	Message[] messages;
 	long pinged=0; // (unix time)
+	// a report of a player (see server.d): a message, which is edited when the report is closed and deleted when the server removes it
+	struct Report{
+		string key; // (number and time: the numbers start again on a new server)
+		string id; // (of the message. Empty: not sent, or removed there by someone)
+		string shown; // (state that the message shows: open or closed)
+		string[] data; // (as it was received, empty: only known from the last time)
+		string nonce;
+		string number(){ return key.findSplit("-")[0]; }
+	}
+	Report[] reports;
+	bool[string] reportNumbers; // (all that the server has)
+	bool reportsReceived=false;
 	Gateway gateway;
 	string onlineMessage; // (id on Discord)
 	string onlineContent; // (what was sent last)
@@ -197,9 +209,13 @@ final class Bot{
 		pinged=data["pinged"].integer;
 		foreach(id;data["messages"].array) messages~=Message("",id.str); // (from the last time)
 		if(auto id="online" in data) if(auto channel="onlineChannel" in data) if(channel.str==options.onlineChannel) onlineMessage=id.str;
+		if(auto channel="reportChannel" in data) if(channel.str==options.reportChannel)
+			foreach(value;data["reports"].array) reports~=Report(value["key"].str,value["id"].str,value["shown"].str);
 	}
 	void save(){
-		auto data=JSONValue(["pinged": JSONValue(pinged), "online": JSONValue(onlineMessage), "onlineChannel": JSONValue(options.onlineChannel), "messages": JSONValue(messages.filter!(message=>message.id.length).map!(message=>message.id).array)]);
+		auto data=JSONValue(["pinged": JSONValue(pinged), "online": JSONValue(onlineMessage), "onlineChannel": JSONValue(options.onlineChannel), "reportChannel": JSONValue(options.reportChannel),
+			"reports": JSONValue(reports.filter!(report=>report.shown.length).map!(report=>JSONValue(["key": report.key, "id": report.id, "shown": report.shown])).array),
+			"messages": JSONValue(messages.filter!(message=>message.id.length).map!(message=>message.id).array)]);
 		std.file.write(file("messages.json.new"),data.toPrettyString);
 		std.file.rename(file("messages.json.new"),file("messages.json"));
 	}
@@ -244,6 +260,7 @@ final class Bot{
 			session=new InternetSession(login,"bot",options.nickname);
 			session.onMessage=&fromServer;
 			bridging=false;
+			reportsReceived=false;
 			online=null;
 			nextBridge=time;
 		}
@@ -257,10 +274,10 @@ final class Bot{
 			}
 			reconnectDelay=5.seconds;
 			lost=time;
-			if(!bridging&&(options.chatChannel.length||options.onlineChannel.length)&&time>=nextBridge){
+			if(!bridging&&(options.chatChannel.length||options.onlineChannel.length||options.reportChannel.length)&&time>=nextBridge){
 				if(inRoom){
 					nextBridge=time+1.minutes; // (until it has the role)
-					session.bridge("start",options.chatChannel.length?"1":"");
+					session.bridge("start",options.chatChannel.length?"1":"",options.reportChannel.length?"1":"");
 				}else{
 					nextBridge=time+5.seconds;
 					session.enterRoom(options.room);
@@ -380,6 +397,72 @@ final class Bot{
 		}
 	}
 
+	// what players report, for the moderators
+	void receivedReport(string[] message){ // (see internet.d)
+		auto key=text(message[1],"-",message[3]);
+		foreach(ref report;reports) if(report.key==key){
+			report.data=message;
+			return;
+		}
+		reports~=Report(key,null,null,message,randomNonce());
+	}
+	static JSONValue reportEmbed(string[] message){
+		auto open=message[2]!="closed";
+		auto description=escaped(message[6]);
+		if(message[7].length){ // (the last lines are the most important ones)
+			string lines;
+			foreach_reverse(line;message[7].split("\n")){
+				auto next=escapedLine(line);
+				if(lines.length+next.length>1800){
+					lines="...\n"~lines;
+					break;
+				}
+				lines=next~(lines.length?"\n":"")~lines;
+			}
+			description~="\n\n"~lines;
+		}
+		if(!open) description~=text("\n\n**Closed by ",escaped(message[8]),"**",message[9].length?": "~escaped(message[9]):"");
+		return JSONValue([
+			"title": JSONValue(text("Report ",message[1],": ",escaped(message[5]))),
+			"description": JSONValue(description),
+			"color": JSONValue(open?0xd04040:0x808890),
+			"footer": JSONValue(["text": JSONValue(text("reported by ",message[4],", on the server: /reports ",message[1]))]),
+		]);
+	}
+	void stepReports(){
+		if(!options.reportChannel.length||!session||!session.online||!reportsReceived) return;
+		auto path=messagesPath(options.reportChannel);
+		foreach(i,ref report;reports){
+			auto exists=report.data.length&&report.number in reportNumbers; // (all have been received before their numbers)
+			if(!exists){
+				if(report.id.length){
+					if(!ready("DELETE",options.reportChannel)) continue;
+					auto answer=discord.request("DELETE",path~"/"~report.id);
+					if(!answer.ok&&!answer.gone) return;
+				}
+				reports=reports.remove(i);
+				save();
+				return;
+			}
+			auto state=report.data[2];
+			if(report.shown==state||!report.shown.length&&state=="closed"||report.shown.length&&!report.id.length) continue;
+			if(!ready(report.id.length?"PATCH":"POST",options.reportChannel)) continue;
+			auto data=["embeds": JSONValue([reportEmbed(report.data)]), "allowed_mentions": JSONValue(["parse": JSONValue(string[].init)])];
+			if(!report.id.length){
+				data["nonce"]=JSONValue(report.nonce);
+				data["enforce_nonce"]=JSONValue(true);
+			}
+			auto answer=report.id.length?discord.request("PATCH",path~"/"~report.id,JSONValue(data)):discord.request("POST",path,JSONValue(data));
+			if(answer.ok&&!report.id.length&&answer.data.type==JSONType.object&&"id" in answer.data) report.id=answer.data["id"].str;
+			if(answer.gone) report.id=null; // (a moderator has removed it)
+			if(answer.ok||answer.rejected||answer.gone&&report.shown.length){
+				report.shown=state;
+				save();
+			}
+			return;
+		}
+	}
+
 	// chat
 	bool inRoom(){
 		import std.uni: icmp;
@@ -402,6 +485,14 @@ final class Bot{
 			case "online":
 				online=message[1..$];
 				onlineReceived=true;
+				break;
+			case "report":
+				if(message.length>=10) receivedReport(message);
+				break;
+			case "reports":
+				reportNumbers=null;
+				foreach(number;message[1..$]) reportNumbers[number]=true;
+				reportsReceived=true;
 				break;
 			case "chat","action":
 				if(!bridging||!options.chatChannel.length||!argument(1).length||argument(1)==session.nickname) break;
@@ -486,6 +577,7 @@ final class Bot{
 	void step(){
 		stepServer();
 		stepChat();
+		stepReports();
 		stepMessages();
 		stepOnline();
 	}
@@ -517,6 +609,7 @@ int main(string[] args){
 			"channel","id of the Discord channel for the messages",&options.channel,
 			"online-channel","id of the Discord channel for a message with the players who are online (none)",&options.onlineChannel,
 			"chat-channel","id of the Discord channel that is connected with the chat of the server (none)",&options.chatChannel,
+			"report-channel","id of a private Discord channel where moderators see what players report (none)",&options.reportChannel,
 			"room","chat room of the server for this (the first one)",&options.room,
 			"role","id of the Discord role that is mentioned when a new game is waiting for players (none)",&options.role,
 			"ping-interval","mention the role at most once in this many minutes (30)",&options.pingInterval,
@@ -533,7 +626,7 @@ int main(string[] args){
 		static bool isId(string text){ return text.length&&text.all!(c=>'0'<=c&&c<='9'); }
 		enforce(options.server.length,"--server=ADDRESS is missing (see --help)");
 		enforce(isId(options.channel),"--channel=ID is missing or not a number (see bot/README.md)");
-		foreach(id;[options.role,options.onlineChannel,options.chatChannel]) enforce(!id.length||isId(id),"--role, --online-channel and --chat-channel need an id, a number");
+		foreach(id;[options.role,options.onlineChannel,options.chatChannel,options.reportChannel]) enforce(!id.length||isId(id),"--role, --online-channel, --chat-channel and --report-channel need an id, a number");
 		std.file.mkdirRecurse(options.folder);
 		auto tokenFile=std.path.buildPath(options.folder,"token");
 		enforce(std.file.exists(tokenFile),text("Save the token of the bot in the file ",tokenFile," (see bot/README.md)"));

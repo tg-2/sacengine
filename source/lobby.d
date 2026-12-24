@@ -1541,7 +1541,7 @@ class Lobby(B){
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg", "/w" (to one player only, as in the original's internet chat),
-	// the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
+	// "/report" (to the moderators of a dedicated server), the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	Array!char proposal; // (host: the last proposal of another player)
 	bool chatCommand(ref LobbyAction action,ref Options options){
@@ -1584,8 +1584,13 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
+		if(isCommand("/report")){
+			B.internetReport(rest);
+			return false;
+		}
 		if(isCommand("/help","/?")){
 			B.lobbyChat("Commands: /me text, /kick name, /whisper name text.");
+			B.lobbyChat("/report name reason (to the moderators of a dedicated server).");
 			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
 			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
 			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");

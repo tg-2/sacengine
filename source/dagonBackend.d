@@ -3246,7 +3246,7 @@ final class SacScene: Scene{
 		else if(lobbyFormOpen) foreach(line;internetPending) lobbyChat(line);
 		else if(!mainMenuOpen&&controller&&controller.hasStarted){
 			foreach(line;internetPending){
-				auto message=makeChatMessage!DagonBackend(-1,-1,ChatMessageType.network,internet.server,line,controller.currentFrame);
+				auto message=makeChatMessage!DagonBackend(-1,-1,ChatMessageType.network,internet?internet.server:"",line,controller.currentFrame);
 				controller.sidechannel.chatMessages.addChatMessage(move(message)); // (only shown to this player)
 			}
 		}else return; // (until the game is loaded)
@@ -3257,6 +3257,14 @@ final class SacScene: Scene{
 		if(!internet||!internet.online) return false;
 		internet.say("/w "~line.idup);
 		return true;
+	}
+	// "/report PLAYER REASON" (to the moderators of the server)
+	void internetReport(scope const(char)[] line){
+		if(internet&&internet.online) internet.say("/report "~line.idup);
+		else{ // (it is not shown to the other players)
+			internetPending~="This is only possible on a dedicated server.";
+			showInternetPending();
+		}
 	}
 	string[] internetPlayerLines; // (what the list of players contains: rooms as "#name", then nicknames)
 	string[] internetGameLines; // (numbers of the games)
@@ -4321,6 +4329,10 @@ final class SacScene: Scene{
 		import std.uni: icmp;
 		auto command=message.findSplit(" ");
 		if(only("/w","/whisper","/msg").any!(name=>icmp(command[0],name)==0)&&internetWhisper(command[2])) return;
+		if(icmp(command[0],"/report")==0){
+			internetReport(command[2]);
+			return;
+		}
 		string name=null;
 		if(!observing){
 			if(!observing){
@@ -6595,6 +6607,7 @@ static:
 	void showLobby(LobbyView view){ scene.showLobby(view); }
 	void lobbyChat(scope const(char)[][] parts...){ scene.lobbyChat(parts); }
 	bool internetWhisper(scope const(char)[] line){ return scene.internetWhisper(line); }
+	void internetReport(scope const(char)[] line){ scene.internetReport(line); }
 	void hideLobby(){ scene.hideLobby(); }
 	void closeMainMenu(bool stopMusic=true){ scene.closeMainMenu(stopMusic); }
 	// "Restart" in the defeat form: the application starts a new game from the same game initialization
