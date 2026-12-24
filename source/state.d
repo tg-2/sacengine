@@ -705,6 +705,7 @@ final class DangerGrid{
 		}
 	}
 }
+bool checkPathCache=false; // --check-path-cache: search also when a cached result is used and compare (PathFinder.cachedSearch)
 class PathFinder(B){
 	bool[512][512] free;
 	uint edgeChangesHash=uint.max;
@@ -915,6 +916,91 @@ class PathFinder(B){
 			unreachable=otherComponent;
 			return true;
 		}
+		auto limit=startId!=-1&&(startId==endId||otherComponent)?4*8160:4*1024;
+		bool found=cachedSearch(path,nstart,nend,radius,limit,state);
+		unreachable=otherComponent&&found;
+		return true;
+	}
+
+	// Cache of search results.
+	// The search depends on its arguments, on data that is only written in the constructor (heights, terrainCost) and on
+	// the cells it reads with readCell, which notes each of them together with the value read. A stored result is reused
+	// only if all of those cells still hold the same values: the search then takes exactly the same steps again.
+	// Nothing else has to invalidate the cache, and what it holds never differs from a new search (rollback, other peers).
+	static struct SearchKey{ short startX,startY,endX,endY; uint radius; int limit; }
+	static struct CachedSearch{
+		SearchKey key;
+		bool found;
+		Array!Vector3f path;
+		Array!uint cellsRead; // x<<9|y, and the value read in the bits above (see readCell)
+		ulong lastUse;
+	}
+	CachedSearch[128] searchCache;
+	ulong searchCacheClock=0;
+	Array!uint cellsRead; // by the current search
+	uint[512][512] cellReadBy; // number of the last search that read the cell
+	uint searchNumber=0;
+	// all a search reads of the game state: 0 if the cell cannot be entered, otherwise 1 + the danger of the spells there
+	private int cellInput(short x,short y,ObjectState!B state){
+		return unblocked(x,y,state)?1+state.dangerGrid.spellDanger(position(x,y,state)):0;
+	}
+	private int readCell(short x,short y,ObjectState!B state){
+		auto input=cellInput(x,y,state);
+		if(cellReadBy[x][y]!=searchNumber){
+			cellReadBy[x][y]=searchNumber;
+			cellsRead~=cast(uint)(x<<9|y|input<<18);
+		}
+		return input;
+	}
+	private bool unchanged(ref CachedSearch cached,ObjectState!B state){
+		foreach(cell;cached.cellsRead.data)
+			if(cellInput(cast(short)(cell>>9&511),cast(short)(cell&511),state)!=cast(int)(cell>>18))
+				return false;
+		return true;
+	}
+	private bool cachedSearch(ref Array!Vector3f path,Tuple!(short,"x",short,"y") nstart,Tuple!(short,"x",short,"y") nend,float radius,int limit,ObjectState!B state){
+		auto key=SearchKey(nstart.x,nstart.y,nend.x,nend.y,*cast(uint*)&radius,limit);
+		CachedSearch* cached=null;
+		foreach(ref other;searchCache[]){
+			if(other.key==key){
+				cached=&other;
+				break;
+			}
+		}
+		bool valid=cached&&unchanged(*cached,state);
+		if(valid){
+			cached.lastUse=++searchCacheClock;
+			frameprof.countCachedPath();
+			if(!checkPathCache){
+				path=cached.path;
+				return cached.found;
+			}
+		}
+		bool found=search(path,nstart,nend,radius,limit,state);
+		if(valid&&(found!=cached.found||cast(ubyte[])path.data!=cast(ubyte[])cached.path.data||cellsRead.data!=cached.cellsRead.data))
+			stderr.writeln("path cache: wrong result for ",key," at frame ",state.frame);
+		if(!cached){ // take an unused entry or replace the result that has not been used for the longest time
+			cached=&searchCache[0];
+			foreach(ref other;searchCache[1..$])
+				if(other.lastUse<cached.lastUse)
+					cached=&other;
+		}
+		cached.key=SearchKey.init; // (limit 0, which no search has: the entry is not used if storing it fails half-way)
+		cached.found=found;
+		cached.path=path;
+		cached.cellsRead=cellsRead;
+		cached.lastUse=++searchCacheClock;
+		cached.key=key;
+		return found;
+	}
+	// returns whether the target was reached, otherwise the path leads to the cell closest to it
+	private bool search(ref Array!Vector3f path,Tuple!(short,"x",short,"y") nstart,Tuple!(short,"x",short,"y") nend,float radius,int limit,ObjectState!B state){
+		if(++searchNumber==0){
+			foreach(ref row;cellReadBy) row[]=0;
+			searchNumber=1;
+		}
+		cellsRead.length=0;
+		auto endpos=position(nend.expand,state);
 		import std.datetime.stopwatch;
 		/+auto sw=StopWatch(AutoStart.yes);
 		scope(success){ writeln(sw.peek.total!"hnsecs"*1e-7*1e3,"ms"); }+/
@@ -927,7 +1013,6 @@ class PathFinder(B){
 		pred[nstart.x][nstart.y]=0x7f;
 		auto x=nstart.x,y=nstart.y;
 		dist[x][y]=0.0f;
-		auto limit=startId!=-1&&(startId==endId||otherComponent)?4*8160:4*1024;
 		bool found=false;
 		auto bx=x,by=y;
 		float besth=float.infinity;
@@ -949,11 +1034,12 @@ class PathFinder(B){
 				foreach(ny;max(cast(short)0,cast(short)(cur.y-1))..min(cast(short)(cur.y+2),cast(short)ylen)){
 					if(cur.x==nx&&cur.y==ny) continue;
 					if(pred[nx][ny]&(1<<7)) continue;
-					if(!unblocked(nx,ny,state)) continue;
+					auto input=readCell(nx,ny,state);
+					if(!input) continue; // blocked
 					auto npos=position(nx,ny,state);
 					//if(!unblocked(npos,state)) continue;
 					// 5 per node every 5 units = the original's cost per 10-unit cell (0x46ee56)
-					auto distance=cur.distance+(pos-npos).length+5.0f*max(state.dangerGrid.spellDanger(npos),terrainCost[nx][ny]);
+					auto distance=cur.distance+(pos-npos).length+5.0f*max(input-1,terrainCost[nx][ny]);
 					//auto distance=cur.heuristic-max(0.0f,(endpos-pos).length-radius)+(pos-npos).length;
 					auto heuristic=distance+max(0.0f,(endpos-npos).length-radius);
 					if(heuristic>=dist[nx][ny]) continue;
@@ -964,7 +1050,6 @@ class PathFinder(B){
 			}
 		}
 		if(!found){ x=bx; y=by; }
-		unreachable=otherComponent&&found;
 		heap.clear();
 		path.length=0;
 		for(;;){
@@ -975,7 +1060,7 @@ class PathFinder(B){
 			auto dy=((pred[x][y]&((1<<7)-1))&3)-1;
 			x+=dx,y+=dy;
 		}
-		return true;
+		return found;
 	}
 }
 

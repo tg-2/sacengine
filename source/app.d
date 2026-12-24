@@ -242,6 +242,9 @@ int applySettings(string[] args,ref Options options){
 					return 1;
 				}
 			}else frameprof.enable();
+		}else if(opt=="--check-path-cache"){
+			import state: checkPathCache;
+			checkPathCache=true;
 		}else if(opt.startsWith("--export-frame=")){
 			options.exportFrame=to!int(opt["--export-frame=".length..$]);
 		}else if(opt.startsWith("--export-folder=")){
