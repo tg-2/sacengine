@@ -203,6 +203,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Sou
 void serialize(alias sink,B)(ref Souls!B souls){ serializeStruct!sink(souls); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Souls!B)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink)(ref BuildingFire fire){ serializeStruct!sink(fire); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==BuildingFire)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(ref Building!B building){ serializeStruct!sink(building); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Building!B)){ deserializeStruct(result,state,data); }
 
