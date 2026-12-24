@@ -34,6 +34,7 @@ enum char[4] gameEngineOptionsOkId="koei"; // (its OK button, back to igop)
 static immutable EngineOption[] engineOptions=[
 	{"~cpm",EngineOptionKind.checkbox,"Capture mouse","Keeps the mouse inside the window (--capture-mouse)."},
 	{"~fos",EngineOptionKind.checkbox,"Focus on start","Brings the window to the front when a game starts (--focus-on-start)."},
+	{"~mwi",EngineOptionKind.checkbox,"Mute when inactive","No sounds and music while another window is active (--mute-when-inactive)."},
 	{"~stf",EngineOptionKind.checkbox,"Scale to fit","Scales the image to fit the window (--scale-to-fit)."},
 	{"~ctv",EngineOptionKind.checkbox,"Center viewport","Centers the image in the window (--center-viewport)."},
 	{"~ftf",EngineOptionKind.checkbox,"FreeType fonts","High-resolution fonts (--freetype-fonts)."},
@@ -69,7 +70,7 @@ char[4] engineOptionLabelId(char[4] id){
 }
 
 // layout (as the original's Options: checkboxes as Other Options, sliders as SLID, cycle buttons as Texture Filtering Mode)
-enum engineCheckboxRows=8, engineCheckboxTop=8, engineCheckboxPitch=20, engineSliderTop=168, engineSliderPitch=22, engineCycleTop=366,
+enum engineCheckboxRows=9, engineCheckboxTop=6, engineCheckboxPitch=18, engineSliderTop=168, engineSliderPitch=22, engineCycleTop=366,
 	engineCyclePitch=22, engineOkTop=410;
 
 private Element findElement(char[4] formTag,char[4] id){

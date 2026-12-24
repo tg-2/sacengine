@@ -91,8 +91,20 @@ bool reopenAudioDevice(string deviceName){ // (null: the default device)
 }
 // gain of everything that is heard (end of the game: the volume fades out together with the screen, Sacrifice.exe 0x407d00)
 void setListenerGain(float gain){
+	listenerGain=gain;
+	updateListenerGain();
+}
+// nothing is heard, but sounds and music go on (--mute-when-inactive)
+void setListenerMuted(bool muted){
+	if(listenerMuted==muted) return;
+	listenerMuted=muted;
+	updateListenerGain();
+}
+private float listenerGain=1.0f;
+private bool listenerMuted=false;
+private void updateListenerGain(){
 	if(!device) return;
-	alListenerf(AL_GAIN,gain);
+	alListenerf(AL_GAIN,listenerMuted?0.0f:listenerGain);
 }
 private{
 	@property void listenerPosition(Vector3f position){

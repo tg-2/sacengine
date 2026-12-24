@@ -14,7 +14,7 @@ import lobby;
 import sacobject, sacspell, mrmm, nttData, sacmap, levl, state, form, sacform, controller, network;
 import sxsk : gpuSkinning;
 import renderer,audioBackend;
-import audio: setListenerGain, audioDevices, currentAudioDevice, reopenAudioDevice;
+import audio: setListenerGain, setListenerMuted, audioDevices, currentAudioDevice, reopenAudioDevice;
 import frameprof;
 import loading: loadingStatus, loadingScreenSample;
 import bots.shiny: SideType;
@@ -2434,6 +2434,7 @@ final class SacScene: Scene{
 				case "lift": setElementText(*element,textureFilterText(options.textureFilter)); break;
 				case "~cpm": element.checked=options.captureMouse; break;
 				case "~fos": element.checked=options.focusOnStart; break;
+				case "~mwi": element.checked=options.muteWhenInactive; break;
 				case "~stf": element.checked=options.scaleToFit; break;
 				case "~ctv": element.checked=options.centerViewport; break;
 				case "~ftf": element.checked=options.freetypeFonts; break;
@@ -2523,6 +2524,7 @@ final class SacScene: Scene{
 					}
 					break;
 				case "~fos": options.focusOnStart=element.checked; break;
+				case "~mwi": options.muteWhenInactive=element.checked; break; // (applied by onViewUpdate)
 				case "~stf": options.scaleToFit=element.checked; break; // (applied by onViewUpdate)
 				case "~ctv": options.centerViewport=element.checked; break; // (applied by onViewUpdate)
 				case "~ftf": options.freetypeFonts=element.checked; renderer.setFreetypeFonts(options.freetypeFonts); break;
@@ -5313,6 +5315,7 @@ final class SacScene: Scene{
 		camera.height=height;
 		updateWindowScale();
 		checkWindowSize();
+		setListenerMuted(options.muteWhenInactive&&!DagonBackend.hasFocus); // (as Sacrifice.exe 0x40b080)
 		info.windowWidth=eventManager.windowWidth;
 		info.windowHeight=eventManager.windowHeight;
 		centerViewport=options.centerViewport;
@@ -6557,6 +6560,7 @@ static:
 		return !!(SDL_GetWindowFlags(app.window) & (SDL_WINDOW_FULLSCREEN | SDL_WINDOW_FULLSCREEN_DESKTOP));
 	}
 	void grabFocus(){ SDL_RaiseWindow(app.window); }
+	bool hasFocus(){ return !!(SDL_GetWindowFlags(app.window)&SDL_WINDOW_INPUT_FOCUS); }
 	// the size of the window according to the X server (false: not X11, or not available)
 	bool actualWindowSize(out int width,out int height){
 		version(linux){
