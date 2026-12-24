@@ -80,12 +80,13 @@ enum AINodeStatus:uint{
 	wizard=0x2,       // setupWiz wizardInit composite only
 	unknown2=0x4,     // setupWiz wizardInit only; consumers: wizAttack threat weight &0x6, replanGuard &0xc (0x48a8f0)
 	unknown3=0x8,     // setupWiz wizardInit only; consumers: f489700 rater doubling, capture 'ucas' branch (0x48b185), claimGuard weight &9
+	manahoar=0x10,    // retail setupMaho 0x48a7f0: every manahoar (status!=0: they always get orders); counted by the summon choice (group+0x74)
 	ready=0x1000,     // updateMaho: manahoar ability active; updateStr: generating (bflags&generating && unknown1[3] rate)
 	canFly=0x2000,    // setupT4oBody 0x4870d6/0x489f36: from Cre8.behaviorFlags bit 9 via the creature flags word (thaum ntt+0xb24/retail +0xb38)&0x200; write-only upstream (no consumer in thaum or retail), so sacengine intentionally never writes it
 	openFount=0x8000, // updateStr: manafount && top==0 (unoccupied fount)
 	unknown14=0x4000, // updateStr: from BuildingFlagsAI.unknown14; per-category count 0x484af0, probOr radius 1000 vs 50, capture-attack branch (0x48dd43)
 	unknown18=0x40000,// updateStr: from BuildingFlagsAI.unknown1; capture-attack branch for non-altars (0x48dd43)
-	capturable=0x10000,   // order-issue marks an enemy-manafount capture target (orderIfChanged); required by the f489d70 (ndrg) rater
+	guarding=0x10000,     // order-issue marks a guard-structure order (5) with an own or allied structure as the record's target (orderIfChanged); required by the f489a20 (ndrg) rater
 	leader=0x20000,       // setupWiz wizardInit composite; guard-record leader eligibility (claim 0x48a740/0x48d490)
 	wizardInit=0x2000e,   // leader|unknown3|unknown2|wizard, written by setupWiz (thaum 0x48c827 / retail 0x48f3ba)
 }
@@ -291,6 +292,7 @@ struct AIGroup{
 	int healthSum=0;
 	int healthSum2=0;
 	int readyCount=0;
+	int manahoarCount=0; // retail +0x74
 	int soulsSum=0;
 	int number=0;
 	// list links
@@ -392,6 +394,23 @@ TypeStats typeStats(immutable(Cre8)* c,immutable(Wizd)* w){
 	return wizardTypeStats;
 }
 TypeStats typeStats(B)(SacObject!B so){ return typeStats(so.cre8,so.wizd); }
+// current stats of a creature or wizard in the units of the CRE8 record (0x48b7e0 reads the current stat words +0x8c4.., health: +0x8ce)
+TypeStats currentStats(B)(SacObject!B so,ref CreatureStats stats){
+	alias S=InterpolatedStat;
+	static int word(float value,S stat){ return ftol(value/interpolatedStatUnits[stat]); }
+	auto ts=typeStats!B(so); // melee strength: from the record
+	ts.unk10=word(stats.currentMeleeAccuracy,S.meleeAccuracy);
+	ts.unk11=word(stats.currentMeleeEvasion,S.meleeEvasion);
+	ts.run=word(stats.currentRunningSpeed,S.runningSpeed);
+	ts.fly=word(stats.currentFlyingSpeed,S.flyingSpeed);
+	ts.health=ftol(stats.health);
+	ts.regen=word(stats.currentRegeneration,S.regeneration);
+	ts.drain=word(stats.currentDrain,S.drain);
+	ts.rangedAcc=word(stats.currentRangedAccuracy,S.rangedAccuracy);
+	ts.meleeRes=word(stats.currentMeleeResistance,S.meleeResistance);
+	ts.dRangedRes=word(stats.currentDirectRangedResistance,S.directRangedResistance);
+	return ts;
+}
 
 // ability helper 0x489160 (no flag filter inside)
 void abilityAcc(ref RaterAcc acc,immutable(Spel)* spel,double unk10f,double rangedAccf,double manaf,double flyf){
@@ -402,18 +421,12 @@ void abilityAcc(ref RaterAcc acc,immutable(Spel)* spel,double unk10f,double rang
 }
 
 // shared ratings 0,2,3,4 (tail of 0x488de0; retail from-record core 0x48bd80)
-// NOTE: the from-OBJECT rater (thaum 0x488ab0 = retail 0x48b7e0) uses the thaum formula in BOTH binaries;
-// only the from-RECORD (by-tag) rater diverges, so `retail` is true solely on the fillByTag path
-void fillStats(ref RaterAcc acc,TypeStats ts,bool retail){
-	double p1;
-	if(retail){ // retail 0x48bd80: evasion->rating[0], accuracy->P1, (2*regen+drain), P1 kept extended
-		acc.rating[0]=cast(float)((ts.unk11*kMilli)*cast(double)ts.meleeStrength);
-		p1=((2.0*ts.regen+ts.drain)*kMilli)*((ts.unk10*kMilli)*ts.health);
-	}else{ // thaum 0x488de0: accuracy->rating[0], f32(evasion)->P1, (regen+2*drain), P1 rounded to f32
-		acc.rating[0]=cast(float)(cast(double)ts.meleeStrength*(ts.unk10*kMilli));
-		float unk11K=cast(float)(ts.unk11*kMilli);
-		p1=cast(float)(cast(double)unk11K*ts.health*((ts.regen+2.0*ts.drain)*kMilli));
-	}
+// accuracy->rating[0], evasion*health*(regen+2*drain)->P1, in the from-object (thaum 0x488ab0, retail 0x48b7e0) and the from-record rater
+// (retail 0x48bd80: arguments strength +0x8c, accuracy +0x34, evasion +0x36, health +0x3e, regeneration +0x40, drain +0x42, pushed at 0x48bc6a..)
+void fillStats(ref RaterAcc acc,TypeStats ts){
+	acc.rating[0]=cast(float)(cast(double)ts.meleeStrength*(ts.unk10*kMilli));
+	float unk11K=cast(float)(ts.unk11*kMilli);
+	double p1=cast(float)(cast(double)unk11K*ts.health*((ts.regen+2.0*ts.drain)*kMilli));
 	double r2=safediv(1000.0,ts.meleeRes==0?1.0:cast(double)ts.meleeRes)*p1;
 	if(ts.fly>0) r2*=4.0;
 	acc.rating[2]=cast(float)r2;
@@ -423,11 +436,11 @@ void fillStats(ref RaterAcc acc,TypeStats ts,bool retail){
 }
 
 // by-tag fill 0x488de0 (retail 0x48bd80 via wrapper 0x48bad0): type mana, unfiltered ability loop over record+0x5c[8]
-void fillByTag(B)(ref RaterAcc acc,char[4] tag,immutable(Cre8)* c8,immutable(Wizd)* wz,bool retail){
+void fillByTag(B)(ref RaterAcc acc,char[4] tag,immutable(Cre8)* c8,immutable(Wizd)* wz){
 	acc.clear();
 	acc.key=cast(ubyte)tag[0]|cast(ubyte)tag[1]<<8|cast(ubyte)tag[2]<<16|cast(ubyte)tag[3]<<24;
 	auto ts=typeStats(c8,wz);
-	fillStats(acc,ts,retail);
+	fillStats(acc,ts);
 	acc.rating[1]=0.0f;
 	auto rec=c8?cast(immutable(uint)*)c8:cast(immutable(uint)*)wz;
 	foreach(i;0..8){
@@ -439,12 +452,12 @@ void fillByTag(B)(ref RaterAcc acc,char[4] tag,immutable(Cre8)* c8,immutable(Wiz
 	}
 }
 
-// instance fill 0x488ab0: current mana, filtered ability loop, wizard spellbook loop
-// (thaum reads live-mutated instance stat words; we read the base type words)
-void fillFromObject(B)(ref RaterAcc acc,SacObject!B so,int curMana,Spellbook!B* spellbook){
+// instance fill 0x488ab0/0x48b7e0: current stats and mana, filtered ability loop, wizard spellbook loop
+void fillFromObject(B)(ref RaterAcc acc,SacObject!B so,ref CreatureStats stats,WizardInfo!B* wizard){
 	acc.clear();
-	auto ts=typeStats!B(so);
-	fillStats(acc,ts,false); // retail from-object rater 0x48b7e0 uses the thaum formula too
+	auto ts=currentStats!B(so,stats);
+	auto curMana=ftol(stats.mana);
+	fillStats(acc,ts);
 	acc.rating[1]=0.0f;
 	float manaF=curMana;
 	foreach(ab;so.abilities){
@@ -456,7 +469,8 @@ void fillFromObject(B)(ref RaterAcc acc,SacObject!B so,int curMana,Spellbook!B* 
 		if((spel.flags&SpelFlags.targetCreatures)==0) continue;
 		abilityAcc(acc,spel,ts.unk10,ts.rangedAcc,manaF,ts.fly);
 	}
-	if(spellbook) foreach(ref info;spellbook.spells.data){
+	if(wizard) foreach(ref info;wizard.spellbook.spells.data){
+		if(info.level>wizard.level) continue; // the original's spell book only has the spells of the levels reached (see wizSpellRebuild)
 		auto s=info.spell;
 		if(s.type!=SpellType.spell||!s.spel) continue;
 		auto spel=s.spel;
@@ -512,7 +526,8 @@ final class ShinyAI(B){
 	int schedTime=0;
 	uint forceFlags=ForceFlags.replan|ForceFlags.nodeSet|ForceFlags.ownScan|ForceFlags.globalScan;
 	uint handledFlags=0;
-	uint contactedSides=0; // thaum side+0x50: first-contact mask per owner side (set once, never reset)
+	int[32] contactFrames=0; // frame of the last sighting of a creature or wizard of the side (0: never), see botFirstContact
+	int numMapObjects=0; // objects at setup: creatures with id<=numMapObjects are from the map (retail ntt+0x238&0x10), they are never forgotten
 	int[6] nextRun=0;
 	// nodes ([0] = dummy)
 	NodeArray!B nodes;
@@ -563,7 +578,6 @@ final class ShinyAI(B){
 	bool betaCenterWizardExclude=false; // group/record aggregate membership mask: thaum status&1 (groupRefresh5 0x4865d0@0x486655, groupRefresh4 0x487e90@0x487f12 + its duplicate 0x488280@0x488308, recordRefresh 0x48be10@0x48be98; wizard counts toward the center via its aggressive bit) vs retail status&3 (0x489555, 0x48ad32, 0x48b098, 0x48eab8; wizard counts via the wizard bit; same renumbering as betaGuardWizardExclude)
 	bool betaCaptureAggGuardians=false; // CAPTURE::Assign aggregate pass: thaum 0x48b50a aggregates ALL members; retail 0x48e21b skips guardian-bound ([ntt+0x5c8]!=0)
 	bool betaStanceU4Quirk=false;       // stance u[4] (influenceGroups divisor 0x485cfa, summon gate 0x48d941): thaum reset 0x484700 never clears it (grows forever, influence decays to 0); retail reset 0x48677e clears to 1 per updateStance
-	bool betaSummonTypeRatings=false;   // from-record (by-tag) creature ratings: thaum 0x488de0 accuracy->rating[0], P1=f32(evasion)*health*(regen+2*drain) rounded to f32 vs retail 0x48bd80 evasion->rating[0], P1=accuracy*health*(2*regen+drain) kept extended (the from-object rater 0x488ab0/0x48b7e0 uses the thaum formula in BOTH binaries)
 	bool betaPupsThreatGate=false;      // 'pups' cmd-7 branch: retail 0x48c96d requires the casting wizard's node threat (+0x6c)!=0; thaum 0x489c40 has no gate
 	bool betaInfluenceWizardExclude=false; // influenceGroups group filter: thaum 0x485c14 statusOR&1 (wizard-only groups pass via the wizard aggressive bit) vs retail 0x4888ed statusOR&3 (same change as betaGuardWizardExclude)
 	bool betaWizardAggressive=false;    // setupWiz wizard status: thaum 0x48c827 only ORs wizardInit, keeping setupT4oBody's aggressive bit (status 0x2000f) vs retail 0x48f3ba clears it first (and al,0xfe -> status 0x2000e); retail compensates via betaGuardWizardExclude/betaCenterWizardExclude/betaInfluenceWizardExclude
@@ -585,7 +599,6 @@ final class ShinyAI(B){
 		betaCenterWizardExclude=beta;
 		betaCaptureAggGuardians=beta;
 		betaStanceU4Quirk=beta;
-		betaSummonTypeRatings=beta;
 		betaPupsThreatGate=beta;
 		betaInfluenceWizardExclude=beta;
 		betaWizardAggressive=beta;
@@ -609,7 +622,7 @@ RaterAcc* tagAcc(B)(ref ShinyAI!B ai,char[4] tag){
 	immutable(Cre8)* c8; immutable(Wizd)* wz;
 	if(!findRecord!B(tag,c8,wz)) return null;
 	auto acc=&ai.tagAccs[ai.tagAccCount];
-	fillByTag!B(*acc,tag,c8,wz,!ai.betaSummonTypeRatings);
+	fillByTag!B(*acc,tag,c8,wz);
 	ai.tagAccKeys[ai.tagAccCount]=tag;
 	ai.tagAccCount++;
 	return acc;
@@ -700,12 +713,12 @@ void notifyEvent(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind1,int id1,
 		case firstContactAlly,firstContactEnemy: ai.forceFlags|=ForceFlags.replan|ForceFlags.nodeSet; break;
 		case death: removeNodeByEnt(ai,state,kind2,id2); break;
 		case revive: // broadcast to all AIs (thaum notifies the owner side only; foreign re-adds came from its seen-list walk, our ever-seen gate)
-			if(entSide!B(state,kind2,id2)==ai.side||state.sid.lastSeenTick(ai.side,id2)>=0)
+			if(entSide!B(state,kind2,id2)==ai.side||isKnown(state,ai.side,id2))
 				addNode(ai,state,kind2,id2,true); // revived: skip IsDead (columns still show the pre-revive death state here); no-op if already tracked or untrackable
 			ai.forceFlags|=ForceFlags.replan|ForceFlags.nodeSet; // was |=7: bit 4 (scanOwn) is obsolete, the entity is added directly
 			break;
 		case sacrifice,enemyNearBuilding,buildingDamaged: ai.forceFlags|=ForceFlags.replan; break;
-		case buildingDestroyed: ai.forceFlags|=ForceFlags.replan|ForceFlags.nodeSet; break;
+		case buildingDestroyed: ai.forceFlags|=ForceFlags.nodeSet; break; // retail event 0x10: |=2
 		case addedToSide:
 			addNode(ai,state,kind1,id1); // direct add (was |=7: bit 4 prompted a full own-side rescan)
 			ai.forceFlags|=ForceFlags.replan|ForceFlags.nodeSet;
@@ -716,7 +729,7 @@ void notifyEvent(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind1,int id1,
 					removeNode(ai,state,n);
 					addNode(ai,state,kind1,id1); // re-add under the new relation (shouldTrack-gated)
 				}
-			}else if(entSide!B(state,kind1,id1)==ai.side||state.sid.lastSeenTick(ai.side,id1)>=0)
+			}else if(entSide!B(state,kind1,id1)==ai.side||isKnown(state,ai.side,id1))
 				addNode(ai,state,kind1,id1); // own acquisition, or foreign but ever-seen
 			ai.forceFlags|=ForceFlags.replan|ForceFlags.nodeSet;
 			break;
@@ -785,14 +798,23 @@ void botSpellListUpdated(B)(ObjectState!B state,int side,int wizardId){ // thaum
 void botRelationsChanged(B)(ObjectState!B state,int side){ // thaum NETSetupSideTeam 0x4a56b7; thaum also fires from alliance triggers, which sacengine does not implement
 	state.botEvent(side,BotEvent.relationsChanged);
 }
+// the side's list of known objects (side+0xc, records of 0x472820): 0x4939e0 removes a record 80 side ticks (of 32 ticks, 0x466cc0) after
+// the object was last seen; buildings (and souls) are marked 1000000 ticks ahead and are never removed
+enum knownFrames=80*32;
+bool isKnown(B)(ObjectState!B state,int side,int id){
+	auto tick=state.sid.lastSeenTick(side,id);
+	return tick>=0&&state.frame-tick<knownFrames;
+}
 void botFirstContact(B)(ObjectState!B state,int side,int id){ // thaum SIDE::MarkAsVisible 0x4723e0: one-shot AI wake per owner side (side+0x50, never reset); creature/wizard ntts only
 	if(state.targetTypeFromId(id)!=TargetType.creature) return;
 	auto ownerSide=state.objectReadById!(.side)(id,state);
 	if(!(0<=ownerSide&&ownerSide<32)||ownerSide==side) return; // thaum own-side additionally requires ntt+0x234&0x2000 (unknown flag); own additions wake via BotEvent.addedToSide
 	auto ai=botFor!B(state,side);
 	if(ai is null) return;
-	if(ai.contactedSides&(1u<<ownerSide)) return;
-	ai.contactedSides|=1u<<ownerSide;
+	// retail 0x466cc0 rebuilds the mask (side+0xd4) from the known creatures and wizards every 32 ticks: a new contact once all of them are forgotten
+	auto last=ai.contactFrames[ownerSide];
+	ai.contactFrames[ownerSide]=state.frame;
+	if(last&&state.frame-last<knownFrames) return;
 	final switch(state.getStance(side,ownerSide)){
 		case Stance.ally: notifyEvent(ai,state,NodeKind.none,0,NodeKind.none,0,BotEvent.firstContactAlly); break;
 		case Stance.enemy: notifyEvent(ai,state,NodeKind.none,0,NodeKind.none,0,BotEvent.firstContactEnemy); break;
@@ -850,6 +872,7 @@ void setup(B)(ref ShinyAI!B ai,ObjectState!B state,int side){
 	ai.groups4.length=1; // dummy
 	ai.groups5.length=1; // dummy
 	ai.records.length=1; // dummy
+	ai.numMapObjects=state.obj.numIds;
 	foreach(i,kind;[TaskKind.capture,TaskKind.guard,TaskKind.idle])
 		ai.tasks[i].kind=kind;
 }
@@ -859,7 +882,10 @@ void setup(B)(ref ShinyAI!B ai,ObjectState!B state,int side){
 int entSide(B)(ObjectState!B state,NodeKind kind,int id){
 	final switch(kind) with(NodeKind){
 		case wiz,maho,t4o: return state.movingObjectReadById!((ref cols,i,state)=>cols.sides[i],()=>-1)(id,state);
-		case cre: return state.soulById!((ref s,state)=>neutralSide,()=>-1)(id,state); // thaum assigns soul ntts the neutral side record at spawn (0x459df9: vtbl[0x58](ds:0x4d7c68)); the owner side lives only in the +0x434 touch-collect mask (pickupMask)
+		case cre: return state.soulById!((ref s,state){ // retail 0x475c90: the side of the creature the soul belongs to, the neutral side for free souls (gibs, map); thaum 0x459df9: always neutral
+				auto soulSide=.side(s,state);
+				return soulSide<0?neutralSide:soulSide;
+			},()=>-1)(id,state);
 		case str: return state.buildingById!((ref b,state)=>b.side,()=>-1)(id,state);
 		case none: return -1;
 	}
@@ -1062,7 +1088,7 @@ void setupCre(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int id,uint flags){ 
 void fillNodeAcc(B)(ref ShinyAI!B ai,ObjectState!B state,AINode!B* node){ // rater1 getOrCreateAccForNode/fillFromObject 0x488ab0
 	state.movingObjectReadById!((ref cols,i,ObjectState!B state){
 		auto wiz=node.kind==NodeKind.wiz?state.getWizardForSide(cols.sides[i]):null;
-		fillFromObject!B(node.acc,cols.sacObject,ftol(cols.creatureStatss[i].mana),wiz?&wiz.spellbook:null);
+		fillFromObject!B(node.acc,cols.sacObject,cols.creatureStatss[i],wiz);
 	},(){})(node.id,state);
 }
 void setupT4oBody(B)(ref ShinyAI!B ai,ObjectState!B state,int n,NodeKind kind,int id,uint flags){ // 0x487090
@@ -1092,6 +1118,7 @@ void setupMaho(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int id,uint flags){
 	setupBase(ai,state,n,NodeKind.maho,id,flags|AINodeFlags.creature);
 	auto node=&ai.nodes[n];
 	node.flags|=AINodeFlags.body;
+	node.status|=AINodeStatus.manahoar;
 	fillNodeAcc(ai,state,node);
 }
 void setupWiz(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int id,uint flags){ // 0x48c800
@@ -1238,16 +1265,23 @@ void updateT4o(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int dt){ // 0x4872e
 		node.cachedRate=rate(node.acc);
 	}
 }
+bool manahoarSupplied(B)(ref ShinyAI!B ai,int n){ // a finished own or allied manalith within 1000 (0x4915cb, 0x490f80; cf. ManaProximity.addManahoar)
+	auto pos=ai.nodes[n].curPos;
+	enum manalith=AINodeStatus.ready|AINodeStatus.unknown14;
+	foreach(k;0..2)
+		for(int m=ai.fam2Head[k];m;m=ai.nodes[m].famN)
+			if((ai.nodes[m].status&manalith)==manalith&&distSq3(pos,ai.nodes[m].curPos)<1000.0f*1000.0f) return true;
+	return false;
+}
 void updateMaho(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int dt){ // 0x487a90
 	updateT4o(ai,state,n,dt);
 	auto node=&ai.nodes[n];
 	if(node.age>=node.statusTick){
 		node.statusTick=node.age+8;
-		// thaum: tag-property 'anam' on the ntt; closest match is the ability-enabled predicate
-		state.movingObjectReadById!((ref cols,i,state){
-			if(manahoarAbilityEnabled(cols.creatureStates[i].mode)) node.status|=AINodeStatus.ready;
-			else node.status&=~AINodeStatus.ready;
-		},(){})(node.id,state);
+		// tag-property 'anam' on the ntt: set by the manahoar's ability (retail 0x4911c0) while it gets mana from a manalith
+		auto enabled=state.movingObjectReadById!((ref cols,i,state)=>manahoarAbilityEnabled(cols.creatureStates[i].mode),()=>false)(node.id,state);
+		if(enabled&&manahoarSupplied(ai,n)) node.status|=AINodeStatus.ready;
+		else node.status&=~AINodeStatus.ready;
 	}
 }
 void updateWiz(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int dt){ // 0x48dd70
@@ -1263,6 +1297,7 @@ void updateWiz(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int dt){ // 0x48dd7
 		influenceGroups(ai,state,3,node.extrapPos,10.0f,280.0f,&acc3);
 		node.threat=rate(acc3);
 		if(node.threat!=0.0f) node.threat=cast(float)safediv(cast(double)node.threat,cast(double)node.threat+rate(acc0)+rate(acc1));
+		state.movingObjectReadById!((ref cols,i,state){ node.minManaCost=cast(float)(ftol(cols.creatureStatss[i].maxMana)/4); },(){})(node.id,state); // retail 0x490a47: follows the wizard's level
 	}
 	if(node.spellDirty&1){
 		wizSpellRebuild(ai,state,n);
@@ -1409,7 +1444,7 @@ void updateStats(B)(ref ShinyAI!B ai,ObjectState!B state){ // 0x484540
 	ai.allianceTeams=n;
 }
 void updateStance(B)(ref ShinyAI!B ai,ObjectState!B state,int dTicks){ // rec1 0x4847f0
-	// reset 0x484700/0x486660: u[7..9] not reset in either binary; u[4] thaum never resets (quirk), retail 0x48677e resets to 1
+	// reset 0x484700/0x486660: u[7..9] (the ratios) not reset in either binary; u[4] thaum never resets (quirk), retail 0x48677e resets to 1
 	foreach(k;0..4){
 		auto rec=&ai.stanceRecs[k];
 		rec.acc.clear();
@@ -1428,7 +1463,7 @@ void updateStance(B)(ref ShinyAI!B ai,ObjectState!B state,int dTicks){ // rec1 0
 		rec.acc.clear();
 		for(int g=ai.grp4Head[k];g;g=ai.groups4[g].gN){ // 0x484790
 			auto grp=&ai.groups4[g];
-			setI(*rec,6,si(*rec,6)+grp.count); // dead store: overwritten below (thaum quirk)
+			setI(*rec,6,si(*rec,6)+grp.count); // number of creatures and wizards, divisor of acc1/acc2
 			setI(*rec,0,si(*rec,0)+grp.manaSum);
 			setI(*rec,1,si(*rec,1)+grp.maxManaSum);
 			combine(rec.acc,1.0f,grp.acc,1.0f);
@@ -1448,9 +1483,9 @@ void updateStance(B)(ref ShinyAI!B ai,ObjectState!B state,int dTicks){ // rec1 0
 			// safediv keeps the retail 0/0 NaN (branch-identical: every NaN comparison is false)
 			// but canonicalizes its bit pattern so network games stay in sync across architectures
 			foreach(j;0..3)
-				setF(*rec,6+j,cast(float)safediv(cast(double)si(*rec0,2+j),cast(double)(si(*rec,2+j)+si(*rec0,2+j))));
+				setF(*rec,7+j,cast(float)safediv(cast(double)si(*rec0,2+j),cast(double)(si(*rec,2+j)+si(*rec0,2+j))));
 		}else{
-			setF(*rec,6,1.0f); setF(*rec,7,1.0f); setF(*rec,8,1.0f);
+			setF(*rec,7,1.0f); setF(*rec,8,1.0f); setF(*rec,9,1.0f);
 		}
 	}
 	int ebx=0,ebp=0;
@@ -1464,7 +1499,7 @@ void updateStance(B)(ref ShinyAI!B ai,ObjectState!B state,int dTicks){ // rec1 0
 		if(ai.nodes[n].flags&AINodeFlags.seen) edi++;
 	}
 	ai.strengthRatio=cast(float)safediv(cast(double)(edi+ebp),cast(double)(edx+ebx)); // safediv: canonical NaN on 0/0, see above
-	// acc1/acc2; the divide divisor is fild of the int sum of the u[6] float bits (thaum quirk)
+	// acc1/acc2: average rating of the own+allied/enemy creatures (0x486f3d, 0x48701f: fild of u[6], the group counts summed by 0x4867e0)
 	ai.acc1.clear(); ai.acc1Valid=true;
 	combine(ai.acc1,1.0f,ai.stanceRecs[0].acc,1.0f);
 	combine(ai.acc1,1.0f,ai.stanceRecs[1].acc,1.0f);
@@ -1525,7 +1560,7 @@ void discoverScan(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind,int id){
 void discoverScanAll(B)(ref ShinyAI!B ai,ObjectState!B state){ // armed pickup scan (forceFlags 0x20): runs at setup and on wizard region changes only; was discover's phase 1, ran every 60 ticks
 	// thaum walks the side's seen-ntt list ([side+0xc], records written by SIDE::MarkAsVisible 0x4723e0; lookup 0x490f20 chains [side+0xc] matching rec+0x8==ntt), so only foreign entities the side has seen are added; own entities are always known
 	state.eachMoving!((ref MovingObject!B o,ObjectState!B state,ShinyAI!B ai){
-		if(o.side!=ai.side&&state.sid.lastSeenTick(ai.side,o.id)<0) return;
+		if(o.side!=ai.side&&!isKnown(state,ai.side,o.id)) return;
 		if(o.isWizard){
 			discoverScan(ai,state,NodeKind.wiz,o.id);
 		}else{
@@ -1546,9 +1581,9 @@ void discoverScanAll(B)(ref ShinyAI!B ai,ObjectState!B state){ // armed pickup s
 		discoverScan(ai,state,NodeKind.cre,s.id); // sacengine does not vision-track souls (no proximity entries), left ungated
 	})(state,ai);
 }
-bool nodeSeen(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind,int id){ // the phase-1 ever-seen filter, applied per tracked node
+bool nodeSeen(B)(ref ShinyAI!B ai,ObjectState!B state,NodeKind kind,int id){ // the phase-1 filter (known objects), applied per tracked node
 	final switch(kind) with(NodeKind){
-		case wiz,t4o,maho: return state.sid.lastSeenTick(ai.side,id)>=0;
+		case wiz,t4o,maho: return isKnown(state,ai.side,id);
 		case str: return state.buildingById!((ref b,int side,ObjectState!B state){
 				foreach(cid;b.componentIds.data) if(state.sid.lastSeenTick(side,cid)>=0) return true;
 				return false;
@@ -1578,8 +1613,8 @@ void discover(B)(ref ShinyAI!B ai,ObjectState!B state){ // 0x484b30
 				if(nodeSeen(ai,state,node.kind,node.id)&&shouldTrack(ai,state,node.kind,node.id)){
 					node.flags|=AINodeFlags.seen;
 					node.ageSeen=node.age;
-				}else if((node.flags&AINodeFlags.seen)&&cast(uint)node.ageSeen<cast(uint)node.age&&node.kind!=NodeKind.t4o&&node.kind!=NodeKind.maho)
-					remove=true; // thaum 0x484c3d, retail 0x48721e: creatures (ntt+0x238&0x10) are exempt from the stale-seen removal
+				}else if((node.flags&AINodeFlags.seen)&&cast(uint)node.ageSeen<cast(uint)node.age&&!(node.kind.among(NodeKind.t4o,NodeKind.maho)&&node.id<=ai.numMapObjects))
+					remove=true; // thaum 0x484c3d, retail 0x48721e: creatures of the map (ntt+0x238&0x10, set by 0x458240 for objects of the map file only) are exempt from the stale-seen removal
 			}
 			if(remove) removeNode(ai,state,n);
 		}
@@ -1597,11 +1632,11 @@ void updateTasks(B)(ref ShinyAI!B ai,ObjectState!B state,int dTicks){ // 0x48402
 		}
 	}
 }
-uint taskCmd(int kind){ // task vtbl[13]: capture=2 (0x4cfaa0), guard=1 (0x4cfa9c), idle=ds:0x4ee030 (0x64692e70, never written)
+uint taskCmd(int kind){ // task vtbl[13]: capture=2 (0x4cfaa0), guard=1 (0x4cfa9c), idle=0 (retail ds:0x4f1028, never written)
 	final switch(cast(TaskKind)kind) with(TaskKind){
 		case capture: return 2;
 		case guard: return 1;
-		case idle: return 0x64692e70;
+		case idle: return 0; // retail ds:0x4f1028, uninitialized data (0): weightTriple 0x48f800 uses the weights of guard for it
 	}
 }
 
@@ -1785,18 +1820,19 @@ void groupRefresh4(B)(ref ShinyAI!B ai,ObjectState!B state,int g){ // slot4 grou
 	grp.acc.clear();
 	grp.manaSum=0; grp.maxManaSum=0;
 	grp.healthSum=0; grp.healthSum2=0;
-	grp.readyCount=0; grp.soulsSum=0;
+	grp.readyCount=0; grp.manahoarCount=0; grp.soulsSum=0;
 	for(int n=grp.memberHead;n;n=ai.nodes[n].grpN){
 		auto node=&ai.nodes[n];
 		if(node.status==0) continue; // thaum tests the whole status dword, not the active bit
 		auto p5=outPair5(ai,state,n);
 		grp.manaSum+=p5[0]; grp.maxManaSum+=p5[1];
 		state.movingObjectReadById!((ref cols,i,ObjectState!B state){
-			grp.healthSum+=typeStats!B(cols.sacObject).health; // ntt stat word[3]
-			grp.healthSum2+=ftol(cols.creatureStatss[i].health);   // ntt word +0x8ea
+			grp.healthSum+=ftol(cols.creatureStatss[i].health); // ntt word +0x8ba (retail +0x8ce): current health
+			grp.healthSum2+=ftol(cols.creatureStatss[i].maxHealth); // ntt word +0x8ea (retail +0x8fe): maximum health
 		},(){})(node.id,state);
 		if(hasAcc(ai,n)) combine(grp.acc,1.0f,node.acc,1.0f);
 		if(node.status&AINodeStatus.ready) grp.readyCount++;
+		if(node.status&AINodeStatus.manahoar) grp.manahoarCount++;
 		auto p21=soulsPair21(ai,state,n);
 		grp.soulsSum+=p21[0]+p21[1];
 	}
@@ -2234,8 +2270,9 @@ float territorialScore(B)(ref ShinyAI!B ai,ObjectState!B state,Vector3f pos,int 
 float densityGroups(B)(ref ShinyAI!B ai,ObjectState!B state,Vector3f pos,float near,float far){ // 0x485e00
 	float acc=0.0f;
 	static immutable int[2] cats=[2,3];
-	foreach(k;cats){
-		for(int g=ai.grp5Head[k];g;g=ai.groups5[g].gN){
+	foreach(i,k;cats){
+		// 0x488b69: the soul groups are taken from list i, not cats[i]: souls of the own and allied creatures (the creature groups below use cats[i])
+		for(int g=ai.grp5Head[i];g;g=ai.groups5[g].gN){
 			auto grp=&ai.groups5[g];
 			auto d=pos-grp.center;
 			auto dist=sqrt(d.x*d.x+d.y*d.y+d.z*d.z);
@@ -2355,7 +2392,7 @@ void replanCapture(B)(ref ShinyAI!B ai,ObjectState!B state,ref AITask!B task){ /
 					s2=1.0f-ai.aggression;
 					flags=1;
 				}else{
-					auto t=2.0f*(sf(ai.stanceRecs[3],6)-0.3f);
+					auto t=2.0f*(sf(ai.stanceRecs[3],7)-0.3f);
 					if(t<0.0f) t=0.0f;
 					flags=9;
 					auto m=1.0-cast(double)ai.aggression;
@@ -2401,7 +2438,7 @@ void replanGuard(B)(ref ShinyAI!B ai,ObjectState!B state,ref AITask!B task){ // 
 				score=1.0f;
 			}else{
 				auto s=lerp(0.4f,0.5f,probOr(ai,state,node.curPos,0,AINodeFlags.altar,10.0f,3620.0f,n)); // 0x48a967/0x48d5d7: 0x45624000 (2592.0f occurs in neither binary)
-				total=lerp(s,0.2f,probOr(ai,state,node.curPos,3,AINodeFlags.altar,10.0f,3620.0f,n)); // 0x48a9a4/0x48d614: 0x45624000; thaum quirk: overwrites the accumulator mid-loop
+				s=lerp(s,0.2f,probOr(ai,state,node.curPos,3,AINodeFlags.altar,10.0f,3620.0f,n)); // 0x48a9a4/0x48d614: 0x45624000; retail 0x48d643 stores to [esp+0x1c] with 0xc bytes of arguments still on the stack: the same variable as s
 				score=lerp(s,0.2f,densityGroups(ai,state,node.curPos,10.0f,160.0f));
 			}
 		}
@@ -2454,7 +2491,7 @@ float claimCapture(B)(ref ShinyAI!B ai,ObjectState!B state,ref AITask!B task,ref
 		auto c=&state.obj.opaqueObjects.effects.sacDocCastings[i];
 		if(c.type==RitualType.desecrate&&c.side==ai.side) return 0.0f;
 	}
-	auto threshold=cast(float)si(ai.stanceRecs[0],2)*sf(ai.stanceRecs[3],6)*0.9f*ai.aggression; // thaum 0x48b4c9: fild rec0+0x8 * [rec0+0xa0]=rec3+0x1c (u[0], p0-souls ratio, AI+0x25c) * 0.9f * aggression
+	auto threshold=cast(float)si(ai.stanceRecs[0],2)*sf(ai.stanceRecs[3],7)*0.9f*ai.aggression; // thaum 0x48b4c9: fild rec0+0x8 * [rec0+0xa0]=rec3+0x1c (u[7], p0-souls ratio, AI+0x25c) * 0.9f * aggression
 	RaterAcc acc; acc.clear();
 	uint statusOR=0; int count=0;
 	for(int n=tempHead;n;n=ai.nodes[n].recN){
@@ -2564,15 +2601,16 @@ void issueOrder(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int ostate,int tar
 		if(node.kind==NodeKind.wiz&&ostate==AIOrderState.guardedAdvance){ // thaum 0x46e6e3: wizard guardedAdvance orders are converted to advance in place (0x46e1a0); the advance handler 0x46e539 is a plain move to the order's fixed position
 			ord.target=positionTarget(pos?*pos:ai.nodes[target].curPos,state);
 			ord.command=CommandType.move;
-		}else switch(ostate){
+		}else if(target&&ai.nodes[target].kind==NodeKind.cre) ord.command=CommandType.move; // souls: walk to them (sacengine's guard and attack orders need an object)
+		else switch(ostate){
 			case AIOrderState.gotoPos: ord.command=CommandType.move; break;
 			case AIOrderState.guard: ord.command=target?CommandType.retreat:CommandType.guardArea; break; // thaum guard/capture share handler 0x46e60a: move to live target pos, arrive at target ntt+0x2e4 + 10.0 (engine retreat matches)
-			case AIOrderState.move: ord.command=CommandType.move; break;
+			case AIOrderState.move: ord.command=node.kind==NodeKind.wiz?CommandType.move:CommandType.guardArea; break; // order 4 (0x493dd2): walks to the position and attacks enemies near it (wizards do not attack)
 			case AIOrderState.capture: ord.command=target?CommandType.capture:CommandType.move; break; // thaum order state 5: distinct from guard (3); on invalid target the engine degrades capture in place to a fixed move to the recorded position (0x46e1a0, 5->4)
 			case AIOrderState.guardedAdvance: ord.command=CommandType.attack; break;
 			case AIOrderState.advance: ord.command=CommandType.advance; break;
-			case AIOrderState.engage: // brain-driven engage; guard approximation for creatures (documented gap), move for soul targets (thaum touch-collects by walking onto the soul; sacengine collects by proximity)
-				ord.command=target?(ai.nodes[target].kind==NodeKind.cre?CommandType.move:CommandType.guard):CommandType.guardArea; break;
+			case AIOrderState.engage: // brain-driven engage; guard approximation for creatures (documented gap); soul targets: see above (thaum touch-collects by walking onto the soul; sacengine collects by proximity)
+				ord.command=target?CommandType.guard:CommandType.guardArea; break;
 			default: return;
 		}
 		static if(shinyAILog){
@@ -2610,15 +2648,14 @@ void orderIfChanged(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int ostate,int
 		node.ordTarget=target;
 		if(pos) node.ordPos=*pos;
 	}
-	// capturable-status maintenance: set iff capture-state order with capturable target structure (ntt vtbl[25]);
-	// thaum clears it on every other issued order (or broken record->target chain)
+	// guarding-status maintenance (retail 0x48a6c0): set iff order state 5 and the record's target is a structure that is
+	// friendly to the node's ntt (vtbl+0x70=0x46afa0: same side or allied either way); cleared on every other issued order
+	bool guarding=false;
 	if(ostate==AIOrderState.capture&&node.record){
 		auto t=ai.records[node.record].target;
-		if(t&&ai.nodes[t].kind==NodeKind.str){ // thaum also tests target ntt+0x4&0x10 (str class bit)
-			auto capturable=state.buildingById!((ref b,state)=>b.sacBuilding.isManafount&&b.side!=ai.side,()=>false)(ai.nodes[t].id,state);
-			if(capturable) node.status|=AINodeStatus.capturable; else node.status&=~AINodeStatus.capturable;
-		}else node.status&=~AINodeStatus.capturable;
-	}else node.status&=~AINodeStatus.capturable;
+		guarding=t&&ai.nodes[t].kind==NodeKind.str&&ccFriendly!B(state,entSide!B(state,node.kind,node.id),ai.nodes[t].kind,ai.nodes[t].id);
+	}
+	if(guarding) node.status|=AINodeStatus.guarding; else node.status&=~AINodeStatus.guarding;
 }
 int orderTargetRadius(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int ostate,int target,float radius,size_t line=__LINE__){ // 0x487450
 	auto node=&ai.nodes[n];
@@ -2665,6 +2702,7 @@ int orderInteract(B)(ref ShinyAI!B ai,ObjectState!B state,int n,Vector3f* pos,in
 void nodeSlot19(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int cmd,int ri,Vector3f* pos){ // node vtbl[19] 0x4873b0
 	final switch(ai.nodes[n].kind) with(NodeKind){
 		case wiz,maho,t4o:
+			if(ai.nodes[n].kind==NodeKind.wiz&&nodeIsRespawning(ai,state,n)){ nodeBrain(ai,state,n,cmd,ri); break; } // retail 0x490e00
 			auto cs=ai.nodes[n].ordState; // case table 0x487420/0x48a280 (byte-identical): gotoPos,guard,guardedAdvance,engage -> brain
 			static if(shinyAILog) ailog("SLOT19 ",ai.side," t",ai.schedTime," n",n,"(",ai.nodes[n].kind," id ",ai.nodes[n].id,") cmd ",cmd," ri ",ri," cachedOrdState ",cs,cs==AIOrderState.gotoPos||cs==AIOrderState.guard||cs==AIOrderState.guardedAdvance||cs==AIOrderState.engage?" -> brain":" -> move-to-center");
 			if(cs==AIOrderState.gotoPos||cs==AIOrderState.guard||cs==AIOrderState.guardedAdvance||cs==AIOrderState.engage) nodeBrain(ai,state,n,cmd,ri);
@@ -2987,6 +3025,7 @@ bool canCastSpellOn(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int target,Sac
 float aoeSpellBase(B)(ref ShinyAI!B ai,ObjectState!B state,ref SpellAcc!B acc,int target,float r2){
 	auto spel=acc.spell.spel;
 	auto tnode=&ai.nodes[target];
+	if(!(nttTypeBits(tnode.kind)&(NttTypeFlags.wizard|NttTypeFlags.creature|NttTypeFlags.structure))) return 0.0f; // 0x48c55b
 	auto inv=cast(float)safediv(1.0,cast(double)r2);
 	auto base=hasAcc(ai,target)?rate(tnode.acc):0.0f;
 	if(isSacDoctorEnt!B(state,tnode.kind,tnode.id)) base=cast(float)(cast(double)base*1000.0f); // thaum 0x4898fc / retail 0x48c5df: TARGET's summon-spell tag (ntt+0x414/0x41c -> +0x10)=="dcas" (sac doctor)
@@ -2999,7 +3038,7 @@ float aoeSpellBase(B)(ref ShinyAI!B ai,ObjectState!B state,ref SpellAcc!B acc,in
 			if(cast(double)d2>cast(double)r2) continue;
 			auto grpRate=cast(double)rate(grp.acc); // kept on the FPU stack in thaum
 			auto Ad=(cast(double)r2-d2)*amountI*inv; // extended, no f32 stores
-			auto Bd=cast(double)cast(float)grp.count;
+			auto Bd=cast(double)cast(float)grp.healthSum; // retail 0x48c67e: fild of group+0x68, the current health of the group
 			auto C=ftol(Ad<Bd?Ad:Bd);
 			auto E=cast(float)(safediv(cast(double)C,cast(double)grp.healthSum2)*grpRate);
 			base=cat==3?cast(float)(cast(double)E+base):cast(float)(cast(double)base-E);
@@ -3062,11 +3101,12 @@ float rateSpellAcc(B)(ref ShinyAI!B ai,ObjectState!B state,ref SpellAcc!B acc,in
 			return score;
 		case f489a20: // ndrg
 			if(!(nttTypeBits(tnode.kind)&NttTypeFlags.creature)) return 0.0f;
-			if(!(tnode.status&AINodeStatus.capturable)) return 0.0f;
+			if(isGuardianEnt!B(state,tnode.id)) return 0.0f; // retail 0x48c717: ntt+0x5c8, already a guardian
+			if(!(tnode.status&AINodeStatus.guarding)) return 0.0f;
 			auto ors=spellbookOR(state,tnode.id);
 			if(!(ors[0]&cast(uint)SpelFlags1.damage<<16)||!(ors[1]&SpelFlags.targetCreatures)) return 0.0f;
-			auto rec=&ai.records[tnode.record]; // non-null here: status&AINodeStatus.capturable implies a record
-			auto rg=influenceGroups(ai,state,3,rec.center,10.0f,280.0f,null);
+			auto rec=&ai.records[tnode.record]; // non-null here: status&AINodeStatus.guarding implies a record
+			auto rg=influenceGroups(ai,state,3,rec.anchor,10.0f,280.0f,null); // retail 0x48c749: record+0x18, the target's position
 			return cast(float)(cast(double)sortKey(ai,target)*(cast(double)rec.score+1.0f)*(cast(double)rg+1.0f)*4.0f);
 		case f489ae0: return 0.0f; // ccas
 		case f489af0: // heal
@@ -3131,7 +3171,7 @@ float rateSpellAcc(B)(ref ShinyAI!B ai,ObjectState!B state,ref SpellAcc!B acc,in
 	}
 }
 int spellAccAnchor(B)(ref ShinyAI!B ai,ObjectState!B state,ref SpellAcc!B acc,int n,int target){ // rater2 vtbl[4] 0x4896d0
-	if(acc.ratingFn==RatingFn.f489a20) return ai.records[ai.nodes[target].record].target; // node+0x70 non-null here (ndrg wins only with status&AINodeStatus.capturable)
+	if(acc.ratingFn==RatingFn.f489a20) return ai.records[ai.nodes[target].record].target; // node+0x70 non-null here (ndrg wins only with status&AINodeStatus.guarding)
 	return 0;
 }
 
@@ -3164,7 +3204,7 @@ float findBestSpell(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int target,uin
 }
 
 void weightTriple(B)(ref ShinyAI!B ai,int cmd,float[3]* w3){ // 0x48cc70
-	auto m=1.0-cast(double)sf(ai.stanceRecs[3],6); // fld 1.0f; fsub f32 (exact)
+	auto m=1.0-cast(double)sf(ai.stanceRecs[3],7); // fld 1.0f; fsub f32 (exact)
 	auto ag=cast(double)ai.aggression;
 	float o0,o1; // thaum stores these two as f32 and reloads them
 	double o2e;    // o2 stays on the fpu stack (extended)
@@ -3210,7 +3250,10 @@ bool isGuardianEnt(B)(ObjectState!B state,int creatureId){ // ntt+0x5b4!=0: crea
 }
 uint pickupMask(B)(ObjectState!B state,int id){ // thaum soul+0x434: static touch-collect side mask, from the soul record or 0xffffffff (0x4753e0/0x475abf); approximation via soulSide: creatureId==0 souls (e.g. gibs) are touch-collectible by everyone regardless of preferredSide
 	auto s=soulSide(id,state);
-	return s<0?0xffffffffu:1u<<s;
+	if(s<0) return 0xffffffffu;
+	auto mask=1u<<s;
+	if(state.collectAlliedSouls) mask|=state.sid.sides[s].alliedSides; // 0x475dfb: setting 'aspr' (Collect allied souls)
+	return mask;
 }
 uint convertMask(B)(ObjectState!B state,int id){ // 'ccas' attachment check (0x46a840): convertSideMask bits are cleared at cast start and restored only when the ritual aborts, so ~mask also covers the carry phase
 	return ~state.soulById!((ref soul)=>soul.convertSideMask,()=>-1u)(id);
@@ -3316,12 +3359,19 @@ void wizRetreat(B)(ref ShinyAI!B ai,ObjectState!B state,int n,float[3]* w3){ // 
 	if(node.convertSpell is null) return;
 	// ntt+0xb80==ntt+0xb88 && attachment(ntt+0xb88)=='sacu': home altar being desecrated (documented approximation)
 	if(desecrationOngoing!B(state,buildingIdOf!B(state,wiz.closestShrine))) return;
-	auto v=cast(float)((1.0-cast(double)sf(ai.stanceRecs[3],6))*(1.0-cast(double)node.threat)*cast(double)ai.aggression*500.0);
+	auto v=cast(float)((1.0-cast(double)sf(ai.stanceRecs[3],7))*(1.0-cast(double)node.threat)*cast(double)ai.aggression*500.0);
 	if(v<=10.0f) return; // fcomp 10.0d
 	auto t=findBestNear(ai,state,&node.curPos,v,0);
 	if(!t) return;
-	// thaum then reads an uninitialized stack local in the Q=0.5f*(r1/r2)*(d2^2+garbage^2) retreat-abort
-	// test and compares against f32(r1); it effectively never aborts deterministically (documented), fall through
+	// retail 0x490769: not if the wizard of the soul's side is closer: its squared distance (2D) to the soul is below half of ours times
+	// its health ratio (thaum reads an uninitialized local here)
+	if(auto owner=state.getWizardForSide(entSide!B(state,NodeKind.cre,ai.nodes[t].id))){
+		static float distSq2(Vector3f a,Vector3f b){ auto dx=a.x-b.x, dy=a.y-b.y; return dx*dx+dy*dy; }
+		auto soulPos=ai.nodes[t].curPos;
+		auto hp=healthPair!B(state,NodeKind.wiz,owner.id);
+		auto ownDist=distSq2(entPos!B(state,node.kind,node.id),soulPos), ownerDist=distSq2(entPos!B(state,NodeKind.wiz,owner.id),soulPos);
+		if(ownDist*safediv(cast(float)hp[0],cast(float)hp[1])*0.5f>ownerDist) return;
+	}
 	// thaum passes obj=0 (no approach: its cast path has no range check); sacengine's spellStatus gates range, so approach the soul (obj=t) or convert would never fire
 	enqueueCast(ai,n,cast(float)((1.0-cast(double)node.threat)*(*w3)[2]*0.8999999761581421),t,node.convertSpell,node.convertSpell.range,t,0);
 }
@@ -3338,8 +3388,8 @@ void wizSacrifice(B)(ref ShinyAI!B ai,ObjectState!B state,int n,float[3]* w3,int
 	if(cast(double)randv>=cast(double)threatv){ // BLOCK1: emergency manahoar; thaum 0x48d900 fcompp+test 0x41 takes the tie too (randv>=threatv)
 		auto mcount=si(ai.stanceRecs[0],5)+(ai.betaSummonAccounting?0:si(ai.stanceRecs[1],5)); // retail: own+ally manaliths; thaum: own only
 		if(mcount>0&&node.manahoarSpell !is null){
-			int ready=0;
-			for(int g=ai.grp4Head[0];g;g=ai.groups4[g].gN) ready+=ai.groups4[g].readyCount; // slot4 cat0 groups, +0x70
+			int ready=0; // retail 0x49048e: all manahoars (+0x74), not only those that give mana (+0x70)
+			for(int g=ai.grp4Head[0];g;g=ai.groups4[g].gN) ready+=ai.groups4[g].manahoarCount; // slot4 cat0 groups
 			if(ready<si(ai.stanceRecs[0],4)/(ai.betaSummonAccounting?4:2)){ // sdiv4 thaum / sdiv2 retail
 				if(ready==0||safediv(cast(double)(2*si(ai.stanceRecs[0],1)-si(ai.stanceRecs[0],0)),cast(double)(mcount*ready))>1400.0){
 					enqueueCast(ai,n,0.0f,0,node.manahoarSpell,0.0f,0,1); // 0x48d050 forced manahoar
@@ -3368,7 +3418,7 @@ void wizSacrifice(B)(ref ShinyAI!B ai,ObjectState!B state,int n,float[3]* w3,int
 			if(recPath) combine(ctx,1.0f,ai.records[ri].targetAcc,1.0f); // rec+0x4c (targetAcc approximation)
 		}
 		if(!recPath){
-			auto m=sf(ai.stanceRecs[3],6);
+			auto m=sf(ai.stanceRecs[3],7);
 			combine(ctx,1.0f,ai.acc1,m);
 			combine(ctx,1.0f,ai.acc2,cast(float)(1.0f-m)); // fld 1.0f; fsub f32
 		}
@@ -3456,10 +3506,14 @@ int executeBestCast(B)(ref ShinyAI!B ai,ObjectState!B state,int n,int checkOnly)
 			}
 			goto exit;
 		}
-		// thaum step 6 (0x48d212): cast target (entry+0x8) is a building ntt (type 2) && (ntt+0x430&0xc0000000 || rise anim ntt+0x444<1.0) -> orderPosRadius toward e.obj with e.range instead of casting.
-		// building ntts init +0x444=0 (0x4663dd) and rise to 1.0 (updater 0x4754c0); fount ntts persist (occupier at fount+0x440) while the shrine/manalith ntts rise on top,
-		// so for bot structure casts (target = fount, never rising) step 6 could only fire via the unresolved +0x430 top bits; sacengine has no building-rise state
-		// and occupancy already rejects casting a second structure on a fount - documented gap, deferred
+		// step 6 (0x48d212, retail 0x48fdc4): the target is a soul (ntt type 2) that is still emerging (+0x44c<1.0) or being collected/reabsorbed
+		// (+0x438&0xc0000000): walk to it instead of casting
+		if(e.target&&ai.nodes[e.target].kind==NodeKind.cre&&!state.soulById!((ref s)=>s.state==SoulState.normal,()=>true)(ai.nodes[e.target].id)){
+			if(checkOnly) goto exit;
+			if(!e.obj) goto exit; // (always set for souls, see enqueueCast)
+			orderPosRadius(ai,state,n,AIOrderState.gotoPos,&ai.nodes[e.obj].curPos,e.range);
+			return 1;
+		}
 		if(e.obj){
 			bool half=false;
 			auto waim=entAimPos!B(state,node.kind,node.id), oaim=entAimPos!B(state,ai.nodes[e.obj].kind,ai.nodes[e.obj].id); // live ntt aim positions (thaum passes ntts)
@@ -3642,8 +3696,11 @@ void recordUpdate(B)(ref ShinyAI!B ai,ObjectState!B state,int ri,uint cmd){ // 0
 	}
 	if(rec.flags&2){
 		auto dx=rec.anchor.x-rec.center.x, dy=rec.anchor.y-rec.center.y; // 2D
-		static if(shinyAILog) ailog("RECUPD ",ai.side," t",ai.schedTime," r",ri," anchor-center d2 ",dx*dx+dy*dy,dx*dx+dy*dy<=10000.0f?" (<=100^2, proximity path)":" (>100^2, member brains)");
-		if(dx*dx+dy*dy<=10000.0f&&proximityTrigger(ai,state,ri,cmd)) return;
+		// retail 0x48cf3e: the squared distance is squared again (fmul st(1)) before the compare with 10000.0, i.e. farther than 10;
+		// a spread out group gathers on its way to the target, not at the target
+		auto d2=dx*dx+dy*dy;
+		static if(shinyAILog) ailog("RECUPD ",ai.side," t",ai.schedTime," r",ri," anchor-center d2 ",d2,d2*d2>10000.0f?" (>10^2, proximity path)":" (<=10^2, member brains)");
+		if(d2*d2>10000.0f&&proximityTrigger(ai,state,ri,cmd)) return;
 	}
 	for(int m=rec.memberHead;m;){
 		auto node=&ai.nodes[m];
