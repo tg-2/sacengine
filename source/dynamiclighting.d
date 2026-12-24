@@ -479,10 +479,10 @@ struct DynamicLighting {
                 continue;
             }
             auto id = cast(long)building.id;
-            if (building.burnFrames > 0) {
+            if (building.fire.light > 0) { // original: 0x43c0e0
                 auto bounds = st.staticObjectReadById!((ref o,j) => o.hitbox(j), () => Bounds.init)(building.componentIds[0]);
-                float size = min(49.0f,0.5f*(bounds[1]-bounds[0]).length);
-                transientLight((bounds[0]+bounds[1])*0.5f,orange,1,min(50.0f,5*size),size);
+                float size = (bounds[1].xy-bounds[0].xy).length;
+                transientLight(pos,orange,building.fire.light,min(50.0f,5*size),min(size,49.0f));
             }
             foreach (ref portal; effects.buildingPortals.data)
                 if (portal.building == building.id && portal.fade > 0)

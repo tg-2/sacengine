@@ -981,7 +981,8 @@ final class SacBuilding(B){
 		return Vector3f(offset[0],offset[1],offset[2]);
 	}
 
-	bool canBurn;
+	bool canBurn(){ return !!(bldg.flags&BldgFlags.burnable); }
+	int burnThreshold(){ return cast(int)(bldg.maxHealth*bldg.unknown1[0]); } // original: 0x46520f
 
 	float xpOnDestruction(){ return 5000.0f; } // TODO: ok?
 
@@ -1019,19 +1020,6 @@ final class SacBuilding(B){
 			regeneration=75;
 		}else{
 			regeneration=0;
-		}
-		// canBurn
-		switch(tag){
-			case "ertp", "1tcp", "2tcp", "4tcp", "5tcp", "6tcp", "7tcp", "8tcp", "9tcp", "olis", "1tuh", "2hcp", "3hcp", "mwcp", "3ram", "wpcp": // persephone
-			case "1typ", "2typ", "3typ", "4typ", "5typ", "6typ", "4ram", "1mlp", "2mlp", "3mlp": // pyro
-			case "1ccj", "2ccj", "3ccj", "4ccj", "tuhj", "2ram", "qrmj", "1gwj": // james
-			case "tsts", "1gis", "5ram", "1ths": // stratos
-			case "1ram", "1wpc", "_fmc", "_u2e", "1tac", "2tac", "3tac", "4tac", "5tac", "6tac", "7tac", "8tac", "2sam", "_ctc", "1thc", "2thc", "suam": // charnel
-				canBurn=true;
-				break;
-			default:
-				canBurn=false;
-				break;
 		}
 	}
 }
@@ -1358,6 +1346,7 @@ enum ParticleType{
 	gibCloud,
 	corpseFire,
 	darkSmoke,
+	buildingFire,
 	dustCloud,
 	poisonCloud,
 	steamCloud,
@@ -1443,7 +1432,7 @@ final class SacParticle(B){
 				return false;
 			case blood:
 				return true;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
 				return false; // has its own motion, see updateParticles
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return true;
@@ -1483,7 +1472,7 @@ final class SacParticle(B){
 				return ParticleKind.relative;
 			case hoverBlood,blood,locustBlood,locustDebris:
 				return ParticleKind.standard;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
 				return ParticleKind.decaying;
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return ParticleKind.standard;
@@ -1860,6 +1849,13 @@ final class SacParticle(B){
 				texture=B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Misc.FLDR/txtr.FLDR/pkup.TXTR"));
 				meshes=makeSpriteMeshes!B(4,4,width,height);
 				break;
+			case buildingFire:
+				width=height=1.0f; // particle scale is the full width of the sprite
+				this.energy=8.0f;
+				texture=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/firy.TXTR"));
+				auto flames=makeSpriteMeshes!B(4,4,width,height);
+				foreach(i;0..4) meshes~=flames; // (animates four times over the lifetime)
+				break;
 			case darkSmoke:
 				// original: material flags 0x1a010401. The renderer DLL is missing, but the colors of these particles fade to
 				// black instead of fading out, so the glow darkens what is behind it (zero, one minus source color).
@@ -2041,7 +2037,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.5f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return 1.0f;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
 				return 1.0f; // decaying particles fade with their lifetime, see renderer
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.5f*numFrames))^^2);
@@ -2103,7 +2099,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing: // (each one shrinks linearly to 0.25 to 0.5 of its size)
 				return 0.375f+0.625f*min(1.0f,lifetime/(1.5f*updateFPS));
-			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
+			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
 				return 1.0f;
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.75f*numFrames)));

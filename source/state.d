@@ -1860,6 +1860,16 @@ enum AdditionalBuildingFlags{
 	inactive=32, // TODO: make sure this doesn't clash with anything
 	occupied=64, // TODO: make sure this doesn't clash with anything
 }
+// original: BurnableBuildingInterrupt 0x43be80, BurningBuildingRun 0x43bef0
+struct BuildingFire{
+	int fuel=0; // sum of the direct fire damage, burns down by one per frame, but only below the threshold of the building
+	int timer=0; // frames that the fire stays without fuel (0: no fire)
+	float rate=0.0f; // of the particles
+	float light=0.0f;
+	int particleEmitter=0; // particle emitter handle (buildingFireParticles)
+	enum emptyFrames=4*updateFPS;
+	enum damagePerSecond=50.0f;
+}
 struct Building(B){
 	SacBuilding!B sacBuilding;
 	int id=0;
@@ -1876,7 +1886,7 @@ struct Building(B){
 	enum splashSpellResistance=1.0f;
 	enum directRangedResistance=1.0f;
 	enum splashRangedResistance=1.0f;
-	int burnFrames=0;
+	BuildingFire fire;
 	Array!int guardianIds;
 	int activeValue=0; // set by triggers
 	NotificationState notificationState;
@@ -2929,6 +2939,7 @@ alias particleFunctions=AliasSeq!(
 	corpseFadeParticles,
 	miniVolcanoParticles,
 	dynamoSmokeParticles,
+	buildingFireParticles,
 );
 
 // random numbers for the particles of an emission (not part of the game state)
@@ -11168,7 +11179,10 @@ float dealDamageIgnoreGuardians(B)(ref Building!B building,float damage,int atta
 		if(damageMod&DamageMod.splash) damageMultiplier*=building.splashSpellResistance;
 		else damageMultiplier*=building.directSpellResistance;
 	}
-	auto actualDamage=min(building.health,damageMultiplier*damage*state.sideDamageMultiplier(attackingSide,building.side,damageMod));
+	auto totalDamage=damageMultiplier*damage*state.sideDamageMultiplier(attackingSide,building.side,damageMod);
+	if(damageMod&DamageMod.ignite&&!(damageMod&DamageMod.continuous)) // original: accumulated damage (0x454810) calls no interrupts
+		igniteBuilding(building,cast(int)totalDamage,state);
+	auto actualDamage=min(building.health,totalDamage);
 	if(actualDamage>0.0f&&0<=attackingSide&&attackingSide<32&&0<=building.side&&building.side<32)
 		state.trig.sideAttackedBySides[building.side]|=1u<<attackingSide; // original: side event 15 (0x465ec4), not if guardians take the damage
 	building.health-=actualDamage;
@@ -11177,8 +11191,6 @@ float dealDamageIgnoreGuardians(B)(ref Building!B building,float damage,int atta
 	state.botDamaged(building,actualDamage);
 	if(state.getStance(attackingSide,building.side)==Stance.enemy)
 		recordDamage(building,attackingSide,actualDamage,state);
-	if(damageMod&DamageMod.ignite)
-		igniteBuilding(building,cast(int)damage+1,state);
 	if(building.health==0.0f){
 		recordDestruction(building,attackingSide,state);
 		state.botDestroyed(building);
@@ -14213,8 +14225,7 @@ bool warmongerShootSingle(B)(int attacker,int side,int intendedTarget,float accu
 	if(end.type==TargetType.none) end.position=position+rangedAttack.range*direction;
 	if(end.type==TargetType.creature||end.type==TargetType.building){
 		if(end.id==intendedTarget||state.objectById!(.side)(end.id,state)!=side){
-			dealRangedDamage(end.id,rangedAttack,attacker,side,direction,DamageMod.none,state);
-			igniteBuilding(end.id,int.max,state);
+			dealRangedDamage(end.id,rangedAttack,attacker,side,direction,end.type==TargetType.building?DamageMod.ignite:DamageMod.none,state);
 		}
 	}
 	animateWarmongerHit(end.position,rangedAttack,state);
@@ -18415,7 +18426,6 @@ bool updateBuildingDestruction(B)(ref BuildingDestruction buildingDestruction,Ob
 		}
 		building.componentIds.length=newLength;
 		if(building.base) state.buildingById!(freeManafount,(){})(building.base,state);
-		building.burnFrames=min(building.burnFrames,10*updateFPS);
 		building.activeValue=0; // original: 0x4653cb (triggers check it, e.g. for the Magnifryers of (ja06).scp)
 		return newLength==0;
 	},()=>false)(buildingDestruction.id,state)){
@@ -18447,12 +18457,16 @@ Vector3f victimPosition(B)(ref Building!B building,ObjectState!B state){
 // Dark smoke of volcanoes and of the Pyrodraulic Dynamo: particle preset 0x80 (game3d.dll 0x1601f848) with the
 // parameters size, height, duration, starting in a box of 4x4x4 (property 2). One particle per frame at rate 1.
 void addDarkSmokeParticle(B)(Vector3f position,ParticleContext!B state,float size,float height,float duration){
-	auto sacParticle=SacParticle!B.get(ParticleType.darkSmoke);
+	static immutable Vector3f[2] box=[Vector3f(-2.0f,-2.0f,-2.0f),Vector3f(2.0f,2.0f,2.0f)];
+	addRisingParticle(position,state,ParticleType.darkSmoke,box,size,height,duration);
+}
+void addRisingParticle(B)(Vector3f position,ParticleContext!B state,ParticleType type,Vector3f[2] box,float size,float height,float duration){
+	auto sacParticle=SacParticle!B.get(type);
 	auto seconds=state.uniform(0.75f*duration,duration);
 	auto lifetime=max(1,cast(int)(seconds*updateFPS));
 	auto scale=2.0f*state.uniform(0.7f*size,1.4f*size);
 	auto scaleRate=(state.uniform(0.15f,0.25f)-1.0f)*scale/lifetime;
-	auto offset=state.uniform(cast(Vector3f[2])[Vector3f(-2.0f,-2.0f,-2.0f),Vector3f(2.0f,2.0f,2.0f)]);
+	auto offset=state.uniform(box);
 	auto angle=state.uniform(0.0f,2.0f*pi!float);
 	offset.x*=sin(angle);
 	offset.y*=cos(angle);
@@ -26356,7 +26370,7 @@ bool updateVolcano(B)(ref Volcano!B volcano,ObjectState!B state){
 			addSpellScar("clov",position,state); // original: VolcanoEruptRun
 			// TODO: weather, widgets
 			playSoundAt("tpre",position,state);
-			dealSplashSpellDamageAt(0,spell,volcanoGroundZeroRadius,wizard,side,position,DamageMod.none,state);
+			dealSplashSpellDamageAt(0,spell,volcanoGroundZeroRadius,wizard,side,position,DamageMod.ignite,state); // original: 0x42a94f, type of the spell (0x22)
 			soundId=0; // (the bore sound fades out)
 			loopSoundAt(soundId,"3avl",position,state);
 			animateVolcanoAsh(position,64,state);
@@ -27774,6 +27788,11 @@ bool updateTickfernoProjectile(B)(ref TickfernoProjectile!B tickfernoProjectile,
 					manaDrain=state.movingObjectById!((ref object)=>0.5f*object.creatureStats.maxMana,()=>0.0f)(target.id);
 					goto case;
 				case TargetType.building:
+					if(target.type==TargetType.building){ // original: GenericShootRun 0x412054
+						dealRangedDamage(target.id,rangedAttack,attacker,side,direction,DamageMod.ignite,state);
+						terminate();
+						break;
+					}
 					// tickferno attack does not ignite oil
 					setAblazeWithManaDrain(target.id,cast(int)(updateFPS*rangedAttack.duration),rangedAttack.amount,manaDrain,attacker,side,DamageMod.none,state);
 					terminate();
@@ -28268,6 +28287,11 @@ bool updatePhoenixProjectile(B)(ref PhoenixProjectile!B phoenixProjectile,Object
 					manaDrain=state.movingObjectById!((ref object)=>0.5f*object.creatureStats.maxMana,()=>0.0f)(target.id);
 					goto case;
 				case TargetType.building:
+					if(target.type==TargetType.building){ // original: GenericShootRun 0x412054
+						dealRangedDamage(target.id,rangedAttack,attacker,side,direction,DamageMod.ignite,state);
+						terminate();
+						break;
+					}
 					// phoenix attack does not ignite oil
 					setAblazeWithManaDrain(target.id,cast(int)(updateFPS*rangedAttack.duration),rangedAttack.amount,manaDrain,attacker,side,DamageMod.none,state);
 					terminate();
@@ -31888,7 +31912,6 @@ void setAblaze(B)(int target,int lifetime,bool ranged,float damage,int attacker,
 	state.addEffect(Fire!B(target,lifetime,ranged?damage/lifetime:0.0f,!ranged?damage/lifetime:0.0f,0.0f,attacker,side,damageMod));
 }
 void setAblazeWithManaDrain(B)(int target,int lifetime,float damage,float manaDrain,int attacker,int side,DamageMod damageMod,ObjectState!B state){
-	igniteBuilding(target,cast(int)damage+1,state);
 	state.addEffect(Fire!B(target,lifetime,damage/lifetime,0.0f,manaDrain/lifetime,attacker,side,damageMod));
 }
 void refreshAblaze(B)(int target,int lifetime,bool ranged,int side,DamageMod damageMod,ObjectState!B state){
@@ -31901,19 +31924,58 @@ void refreshAblaze(B)(int target,int lifetime,bool ranged,int side,DamageMod dam
 	setAblaze(target,lifetime,ranged,0.0f,0,side,damageMod,state);
 }
 
-bool igniteBuilding(B)(ref Building!B bldg,int lifetime,ObjectState!B state){
-	if(!bldg.canDamage(state)||!bldg.sacBuilding.canBurn)
-		return false;
-	if(bldg.burnFrames>=typeof(bldg.burnFrames).max-lifetime)
-		bldg.burnFrames=typeof(bldg.burnFrames).max;
-	else bldg.burnFrames+=lifetime;
-	return true;
+void igniteBuilding(B)(ref Building!B building,int fuel,ObjectState!B state){
+	if(fuel<=0||!building.sacBuilding.canBurn||building.flags&Flags.destroyed) return;
+	if(building.fire.timer<=0){
+		building.fire.fuel=0;
+		building.fire.timer=BuildingFire.emptyFrames;
+		building.fire.rate=1.0f;
+		playSoundAt("malf",building.position(state),state);
+	}
+	building.fire.fuel=min(building.fire.fuel,int.max-fuel)+fuel;
 }
-
-bool igniteBuilding(B)(int target,int lifetime,ObjectState!B state){ // target: id of static object
-	auto building=state.staticObjectById!((obj)=>obj.buildingId,()=>0)(target);
-	if(!building) return false;
-	return state.buildingById!(igniteBuilding,()=>false)(building,lifetime,state);
+int buildingFireParticlesMaxLifetime(B)(float rate,Vector3f[2] hitbox){ return 3*updateFPS; }
+@particleType(ParticleType.buildingFire) void buildingFireParticles(B)(float rate,Vector3f[2] hitbox,ParticleContext!B state){
+	auto center=boxCenter(hitbox),dim=hitbox[1]-hitbox[0];
+	auto size=max(1.0f,min(0.3f*dim.xy.length,3.0f));
+	auto height=max(3.0f,0.5f*dim.z);
+	auto duration=max(1.5f,min(0.5f*height,3.0f));
+	Vector3f[2] box=[hitbox[0]-center,hitbox[1]-center];
+	emitContinuously!addRisingParticle(rate,center,center,state,ParticleType.buildingFire,box,size,height,duration);
+}
+void updateBuildingFire(B)(ref Building!B building,ObjectState!B state){
+	if(building.fire.timer<=0&&building.fire.light<=0.0f) return;
+	auto intensity=0.0f;
+	if(building.health==0.0f) building.fire.timer=building.fire.fuel=0; // destroyed
+	if(building.fire.timer>0){
+		auto threshold=building.sacBuilding.burnThreshold;
+		if(building.fire.fuel<threshold){
+			if(--building.fire.fuel<=0){
+				building.fire.fuel=0;
+				--building.fire.timer;
+			}
+			intensity=float(building.fire.fuel)/threshold;
+		}else intensity=1.0f; // burns until the building is destroyed
+		static assert(updateFPS==60);
+		// the side of the fire is the one of the building, so this is friendly damage; nobody gets credit for it
+		auto damage=cast(int)(cast(int)(BuildingFire.damagePerSecond*intensity)*state.friendlyDamageFactor);
+		if(damage>0){
+			bool destroyed=false;
+			dealDamage(building,float(damage)/updateFPS,-1,DamageMod.spell|DamageMod.splash|DamageMod.continuous,destroyed,state);
+		}
+		if(building.fire.timer<=0) intensity=0.0f;
+	}
+	static float approach(float current,float target){
+		return current<target?min(target,current+1.0f/updateFPS):max(target,current-1.0f/updateFPS);
+	}
+	building.fire.rate=approach(building.fire.rate,intensity);
+	building.fire.light=approach(building.fire.light,intensity);
+	if(building.fire.timer>0&&state.enableParticles){
+		auto rate=ceil(16.0f*building.fire.rate)/16.0f; // (few different rates, so runs of the emitter are long)
+		state.staticObjectById!((ref obj,rate,emitter,state){
+			state.continueParticles!buildingFireParticles(*emitter,rate,obj.hitbox);
+		},(){})(building.componentIds[0],rate,&building.fire.particleEmitter,state);
+	}
 }
 
 void updateCommandCones(B)(ref CommandCones!B commandCones, ObjectState!B state){
@@ -32247,15 +32309,7 @@ void updateBuilding(B)(ref Building!B building, ObjectState!B state){
 			animateShrine(!!(building.flags&AdditionalBuildingFlags.occupied),position,building.side,state,building.particleEmitter);
 		}
 	}
-	if(building.burnFrames>0){
-		--building.burnFrames;
-		foreach(id;building.componentIds.data){
-			enum numParticles=3;
-			state.staticObjectById!(spawnFireParticles,(){})(id,numParticles,state);
-		}
-		bool destroyed=false;
-		dealDamage(building,25.0f/updateFPS,-1,DamageMod.none,destroyed,state);
-	}
+	updateBuildingFire(building,state);
 }
 
 void updateStructure(B)(ref StaticObject!B structure, ObjectState!B state){

@@ -8,6 +8,7 @@ import util;
 enum BldgFlags:uint{
 	none=0,
 	unknown=1<<3,
+	burnable=1<<6, // original: 0x465412
 	shelter=1<<15, // TODO: correct?
 	ground=1<<31,
 }
@@ -15,7 +16,7 @@ struct BldgHeader{
 	BldgFlags flags;
 	ubyte[8][8] ground;
 	uint maxHealth;
-	float[4] unknown1;
+	float[4] unknown1; // 0: fraction of maxHealth, see burnThreshold in sacobject.d
 	float[3] flamePosition;
 	float[3] victimPosition;
 	char[4] tileset;
