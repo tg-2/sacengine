@@ -971,6 +971,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Qua
 void serialize(alias sink)(ref FirewalkEffect firewalkEffect){ serializeStruct!sink(firewalkEffect); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==FirewalkEffect)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink)(ref FuseEffect fuseEffect){ serializeStruct!sink(fuseEffect); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==FuseEffect)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(ref Firewalk!B firewalk){ serializeStruct!sink(firewalk); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Firewalk!B)){ deserializeStruct(result,state,data); }
 
