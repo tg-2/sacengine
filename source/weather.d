@@ -22,7 +22,8 @@ enum WeatherType{ // (original: 1 to 6)
 
 struct WeatherParameters{ // original: table at 0x160572c0
 	int numDrops; // at full intensity
-	int numDrawn; // the original draws at most this many of the drops in front of the camera (0x16044ad6, 0x16045060)
+	int numDrawn; // at most this many of the drops in front of the camera (the original counts the triangles of the sprites
+	              // instead and draws only half as many, 0x16044ad6, 0x16045060)
 	float extent; // the drops are in a cube around the camera, 2*extent wide
 	float speed; // m/s, downwards
 	float drift=0.0f, driftZ=0.0f; // m/s, standard deviation of the random velocity
@@ -31,11 +32,11 @@ struct WeatherParameters{ // original: table at 0x160572c0
 // random velocity: v=(v+uniform(-a,a))*d in each tick (0x16044e40), so its variance is d²·a²/3/(1-d²)
 static immutable WeatherParameters[WeatherType.max+1] weatherParameters=[
 	WeatherType.rain:    {768,256,50.0f,30.0f},
-	WeatherType.snow:    {768,128,50.0f, 3.0f,1.054f,0.527f,3.078f}, // a: 0.01, 0.005 (z), d: 0.95
-	WeatherType.hail:    {768,128,50.0f,30.0f},
-	WeatherType.cinders: {768,128,50.0f, 3.0f,1.054f,0.527f,3.078f},
-	WeatherType.ash:     {768,128,50.0f, 3.0f,1.054f,0.527f,3.078f},
-	WeatherType.insects: {256, 43,25.0f, 0.0f,4.560f,4.560f,1.519f}, // a: 0.03, d: 0.975
+	WeatherType.snow:    {768,256,50.0f, 3.0f,1.054f,0.527f,3.078f}, // a: 0.01, 0.005 (z), d: 0.95
+	WeatherType.hail:    {768,256,50.0f,30.0f},
+	WeatherType.cinders: {768,256,50.0f, 3.0f,1.054f,0.527f,3.078f},
+	WeatherType.ash:     {768,256,50.0f, 3.0f,1.054f,0.527f,3.078f},
+	WeatherType.insects: {256, 86,25.0f, 0.0f,4.560f,4.560f,1.519f}, // a: 0.03, d: 0.975
 ];
 
 struct WeatherEffect{
@@ -100,18 +101,39 @@ void updateRandomWeather(B)(ObjectState!B state){
 	enum interval=60*updateFPS/60;
 	if(++state.weather.randomTimer<interval) return;
 	state.weather.randomTimer=state.uniform(32*updateFPS/60);
-	void random(WeatherType type,float minStrength,float minTransition,float maxTransition){
+	playAmbientSound(state);
+	void random(WeatherType type,float minStrength,float minTransition,float maxTransition,float maxStrength=1.0f,float minDuration=30.0f,float maxDuration=180.0f){
 		if(state.uniform(600)!=0) return;
 		auto transition=state.uniform(minTransition,maxTransition);
-		auto strength=state.uniform(minStrength,1.0f);
-		state.weather.set(type,strength,transition,state.uniform(30.0f,180.0f));
+		auto strength=state.uniform(minStrength,maxStrength);
+		state.weather.set(type,strength,transition,state.uniform(minDuration,maxDuration));
 	}
 	switch(state.map.tileset) with(Tileset){
 		case persephone: random(WeatherType.rain,0.5f,5.0f,20.0f); break;
 		case stratos: random(WeatherType.snow,0.2f,5.0f,10.0f); break;
 		case charnel: state.weather.set(WeatherType.insects,1.0f,0.0f,0.0f); break;
-		// The original also has ash (0.2 to 0.5, 10 to 45 seconds) for "PYRO", but the tag of Pyro's tileset is "PY_A".
+		// never happens in the original: it checks for "PYRO", but the tag of Pyro's tileset is "PY_A" (0x4520fb)
+		case pyro: random(WeatherType.ash,0.2f,5.0f,10.0f,0.5f,10.0f,45.0f); break;
 		default: break;
+	}
+}
+
+// animals and wind (0x45227d), from the same function in the original
+private void playAmbientSound(B)(ObjectState!B state){
+	if(state.uniform(16)>=3) return;
+	auto kind=state.uniform(32); // (table at 0x4ceb44)
+	auto type=SoundType.none; // (the original has 12 sets of sounds here, but only these 7 exist)
+	switch(state.map.tileset) with(Tileset) with(SoundType){
+		case persephone: type=kind<18?persephoneBird:none; break;
+		case james: type=kind<18||kind>=31?none:kind<27?jamesAnimals:jamesWind; break;
+		case stratos: type=kind<27||kind>=31?none:stratosWind; break;
+		case charnel: type=kind<18?insects2:kind<27?charnelAnimals:kind<31?charnelWind:none; break;
+		default: break;
+	}
+	if(type==SoundType.none) return;
+	if(auto sset=SacSpell!B.sset){
+		auto sounds=sset.getSounds(type);
+		if(sounds.length) playSound(-1,sounds[state.uniform(cast(int)$)],state,0.5f);
 	}
 }
 

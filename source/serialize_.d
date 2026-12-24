@@ -1301,7 +1301,7 @@ void serialize(alias sink,B)(Recording!B recording)in{
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
 	version(Windows){}else mapName=mapName.replace("\\","/"); // hack
-	if(mapName.endsWith(".scp")){
+	if(isScpFilename(mapName)){
 		if(!(mapName.length>=".01234567.scp".length&&mapName[$-".01234567.scp".length]=='.'&&mapName[$-".01234567.scp".length..$].all!(c=>'0'<=c&&c<='9'||'a'<=c&&c<='f'))){
 			import std.path:setExtension;
 			import std.format:format;

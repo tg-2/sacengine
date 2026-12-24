@@ -2,7 +2,7 @@ import std.stdio, std.string, std.algorithm, std.exception;
 import trig, text_, samp, sacmap, sacobject, state, app, options, util;
 
 void exportSpeech(B)(ref Options options){
-	if(!(options.map.endsWith(".scp")||options.map.endsWith(".HMAP"))){
+	if(!(isScpFilename(options.map)||options.map.endsWith(".HMAP"))){
 		auto folder=options.map;
 		scope(exit) options.map=folder;
 		import std.file;

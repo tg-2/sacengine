@@ -113,12 +113,12 @@ enum SoundType:char[4]{
 	blade="dlbX",
 	thunder="nhtX",
 	wind="dnwA",
-	stratosWind="UtsA", // ?
-	jamesWind="UajA", // ?
+	stratosWind="UtsA",
+	jamesWind="UajA",
 	bird="drbA",
-	persephoneBird="CepA", // ?
+	persephoneBird="CepA",
 	coyote="yocA",
-	jamesAnimals="NajA", // ?
+	jamesAnimals="NajA",
 	charnelAnimals="NhcA",
 	crows="ercA",
 	crickets="ircA",
@@ -126,7 +126,7 @@ enum SoundType:char[4]{
 	charnelWind="UhcA",
 	howl="wohA",
 	insects="sniA",
-	insects2="ChcA", // ?
+	insects2="ChcA",
 	owl="lwoA",
 	snake="ansA",
 	unknown1="rtsA",

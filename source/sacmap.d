@@ -772,8 +772,8 @@ final class SacMap(B){
 		auto bumps=loadDTs(land);
 		loadingStep(3,4);
 		auto edge=loadTXTR(buildPath(land,chain(retro(envi.edge[]),".TXTR").to!string));
-		//auto sky_=loadTXTR(buildPath(land,chain(retro(envi.sky_[]),".TXTR").to!string)); // TODO: smk files
 		auto sky_=loadTXTR(buildPath(land,"SKY_.TXTR"));
+		loadSkyFilm();
 		auto skyb=loadTXTR(buildPath(land,chain(retro(envi.skyb[]),".TXTR").to!string));
 		auto skyt=loadTXTR(buildPath(land,chain(retro(envi.skyt[]),".TXTR").to!string));
 		auto sun_=loadTXTR(buildPath(land,chain(retro(envi.sun_[]),".TXTR").to!string));
@@ -794,6 +794,51 @@ final class SacMap(B){
 		this.sids=sids;
 		this.ntts=ntts;
 		this.trig=trig;
+	}
+	// the clouds can be a film (original: LAND::SetSky, Game3d.dll 0x16040000). It is small (64x64, 59 frames), so all of its
+	// frames are loaded with the map
+	B.Texture[] skyFilm;
+	int skyFrameTime; // in 1/100000 s
+	private void loadSkyFilm(){
+		import std.string: indexOf;
+		import std.uni: toLower;
+		import dlib.image.unmanaged: UnmanagedImageRGBA8;
+		import dlib.core.memory: New;
+		import util: findFileIgnoringCase;
+		import smk: SmkFilm;
+		auto length=envi.sky_[].indexOf('\0');
+		auto name=(length==-1?envi.sky_[]:envi.sky_[0..length]).idup.toLower.replace("\\","/");
+		if(!name.endsWith(".smk")) return;
+		auto filename=findFileIgnoringCase(name.split("/"));
+		string error;
+		SmkFilm film;
+		if(filename) try{
+			auto file=File(filename,"rb");
+			Array!ubyte data;
+			data.length=to!size_t(file.size);
+			if(data.length) enforce(file.rawRead(data.data).length==data.length,"cannot read the file");
+			error=film.load(data);
+			if(!error&&(film.numFrames>256||film.width>256||film.height>256)) error="too large";
+			if(!error) foreach(i;0..film.numFrames){
+				enforce(film.decodeNext(),"damaged frame");
+				auto image=New!UnmanagedImageRGBA8(film.width,film.height);
+				foreach(k,index;film.indices.data){
+					image.data[4*k..4*k+3]=film.palette[index];
+					image.data[4*k+3]=255;
+				}
+				skyFilm~=B.makeTexture(image,false);
+			}
+			skyFrameTime=film.frameTime;
+		}catch(Exception e) error=e.msg;
+		else error="file not found";
+		if(!error) return;
+		skyFilm=[];
+		stderr.writeln("warning: no moving sky from ",name," (",error,")");
+	}
+	B.Texture skyTexture(int frame){
+		import state: updateFPS;
+		if(!skyFilm.length) return textures[skyIndex];
+		return skyFilm[cast(size_t)(100000L*frame/(updateFPS*skyFrameTime)%$)];
 	}
 	bool applyEdgeChanges(uint hash,scope const(uint)[] changes){
 		if(appliedEdgeChangesHash==hash) return false;
