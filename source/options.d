@@ -52,6 +52,7 @@ struct Options{
 	bool enableBloodStains=true; // blood on the ground (--no-blood-stains)
 	bool enableScars=true; // scorch marks, cracks, ... of spells on the ground (--no-scars)
 	bool enableFog=false;
+	bool enableWeather=true; // rain, snow, ... and their effect on the sky and the fog (--no-weather)
 	TextureFilterMode textureFilter=TextureFilterMode.trilinear;
 	float gamma=1.3f; // gamma correction as the original's option (1.0 to 2.0; 1.3, its default, leaves the image as it is)
 	bool enableSSAO=false;

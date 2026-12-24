@@ -771,9 +771,10 @@ final class AudioBackend(B){
 				}
 				sound.source.position=sound.position;
 			}
-			auto fade=events[i].fade(frame);
-			if(fade!=sound.fade||!sound.started){
+			auto fade=events[i].fade(frame), gain=soundGainFactor(events[i].gain);
+			if(fade!=sound.fade||gain!=sound.gain||!sound.started){
 				sound.fade=fade;
+				sound.gain=gain;
 				sound.source.gain=soundGain*sound.gain*fade;
 			}
 			if(sound.loop&&!sound.flat){

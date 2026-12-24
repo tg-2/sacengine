@@ -22,6 +22,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import ritualcloud : RitualCloudBackend;
+import weatherbackend : WeatherBackend;
 import engineoptions;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
@@ -387,7 +388,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("shadow");
 		super.renderShadowCastingEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderShadowCastingEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawShadowCasters(this,rc);
 	}
@@ -404,15 +405,18 @@ final class SacScene: Scene{
 		}
 		super.renderOpaqueEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderOpaqueEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawOpaque(this,rc);
+	}
+	void updateWeatherEnvironment(){
+		if(state) renderer.updateWeather(state.current.weather,options.enableWeather,options.enableFog);
 	}
 	override void renderTransparentEntities3D(RenderingContext* rc){
 		scope(exit) frameprof.markRender("transparent");
 		super.renderTransparentEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderTransparentEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawTransparent(this,rc);
 	}
@@ -6554,6 +6558,7 @@ class SacApplication: SceneApplication{
 		DagonBackend.renderFrame++;
 		frameprof.beginRenderFrame();
 		scope(exit) frameprof.markRender("scene");
+		scene.updateWeatherEnvironment();
 		scene.render();
 	}
 	override void endRender(){
@@ -6994,6 +6999,15 @@ static:
 	}
 	void setRitualCloud(Vector3f radii,Vector3f phase,Vector3f eye,Vector4f textureFrame){
 		ritualCloudMaterialBackend.setCloud(radii,phase,eye,textureFrame);
+	}
+	// rain, snow, ... (the material is bound)
+	private WeatherBackend weatherBackend;
+	@property WeatherBackend weatherMaterialBackend(){
+		if(!weatherBackend) weatherBackend=New!WeatherBackend(scene.assetManager);
+		return weatherBackend;
+	}
+	void setWeather(Vector3f offset,float extent,Vector4f drift,Vector3f drops,Vector2f size,float time,bool silhouette){
+		weatherMaterialBackend.setWeather(offset,extent,drift,drops,size,time,silhouette);
 	}
 	private GenericMaterialBackend staticBackend(Material material,RenderContext rc){
 		if(rc.shadowMode) return scene.staticShadowBackend;
