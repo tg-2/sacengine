@@ -20,6 +20,7 @@ Responsible: [name, address], contact: [email]. The server is in [country], host
 | What | Why | How long |
 |---|---|---|
 | Account: public key, nickname, roles, time of the first and the last visit | so that you keep your nickname | until you ask us to delete it |
+| The id of your Discord account, only if you link it (`/link`). Only the operators can see it | so that you get your account back if you lose your key | until you use `/unlink` or your account is deleted |
 | Mutes, and bans with their reason | so that they work | a ban until it is lifted (also if the account is deleted), a mute until the account is deleted |
 | Recordings of games: what the players did, their nicknames, and the chat in the game. Only if the host wants one and no player declines. The players of the game can get it, everyone if the host allows it | to watch the game again | until deleted by us. If you delete your account, your nickname is removed from them |
 | Reports: who reports whom, the reason, the last messages of the room (at most 20, from the last hour) if the reported player has written one of them, and what this player has whispered to the one who reports | so that moderators can decide | 90 days after the report was closed |
@@ -37,6 +38,7 @@ Players who host a game or have been in it can save a recording on their own com
 - What you write in the room [name] is also posted there. Players are told so when they enter this room. Other rooms, whispers and the chat in games are not posted.
 - What you write in the channel [name] on Discord is shown to the players in this room, with your name. If you are muted or reported there, your Discord name and id are saved with it.
 - Reports are posted in a channel that only the moderators can read, and deleted there when they are deleted on the server.
+- If you use the commands `/link` and `/recover` on Discord, our bot gets your Discord name and id. Only you see its answers.
 - Discord is a company in the USA with its own privacy note: https://discord.com/privacy
 
 ## Legal basis and your rights

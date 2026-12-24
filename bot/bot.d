@@ -4,8 +4,9 @@
 
 // Discord bot for a dedicated server (see server/server.d): one message for each game, which is edited while the game changes and
 // deleted when it is gone. It logs in to the server like a player, with its own key, and reads the list of games.
-// Optional: a message with the players who are online, a channel that is connected with a chat room of the server, and a private channel
-// where moderators see what players report. For these the bot needs the role "bridge" on the server.
+// Optional: a message with the players who are online, a channel that is connected with a chat room of the server, a private channel
+// where moderators see what players report, and commands that link accounts of the server with Discord, so that players who have lost
+// their key get them back. For these the bot needs the role "bridge" on the server.
 
 import internet, secure, gateway;
 import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json;
@@ -19,6 +20,7 @@ struct Options{
 	string channel, role; // (Discord ids. role: is mentioned when there is a new game)
 	string onlineChannel, chatChannel, reportChannel; // (Discord ids, empty: not used)
 	string room; // (of the server, for the chat. Empty: the first one)
+	bool linkAccounts=false; // (offer the commands /link and /recover on Discord)
 	string nickname="DiscordBot"; // (on the server, for a new account)
 	string folder="bot-data"; // (token, key of the bot, which messages exist)
 	int pingInterval=30; // (minutes: the role is mentioned at most this often)
@@ -82,9 +84,11 @@ final class Discord{
 	}
 	static string kindOf(string method,string path){ // (without the id of the message)
 		auto parts=path.split("/");
-		return text(method," ",parts[0..min($,4)].join("/"));
+		return text(method," ",parts[0..min($,isAnswer(path)?2:4)].join("/"));
 	}
-	private void wait(string kind,Duration duration){ nextOf[kind]=max(nextOf.get(kind,MonoTime.init),MonoTime.currTime+duration); }
+	// answers to commands: the path contains a secret, and Discord does not accept them if they are too late, which is not a problem of the others
+	static bool isAnswer(string path){ return path.startsWith("/interactions/")||path.startsWith("/webhooks/"); }
+	void wait(string kind,Duration duration){ nextOf[kind]=max(nextOf.get(kind,MonoTime.init),MonoTime.currTime+duration); }
 	void wait(Duration duration){ next=max(next,MonoTime.currTime+duration); }
 	Answer request(string method,string path,JSONValue data=JSONValue(null)){
 		import std.net.curl: HTTP;
@@ -134,11 +138,11 @@ final class Discord{
 			if(global) wait(seconds(retry));
 			else wait(kind,seconds(retry));
 		}else if(!answer.ok&&(!answer.gone||method=="POST")){ // (POST: there is no such channel)
-			log("Discord refuses ",method," ",path,": ",answer.status," ",received[0..min($,300)]);
+			log("Discord refuses ",isAnswer(path)?kind:text(method," ",path),": ",answer.status," ",received[0..min($,300)]);
 			if(answer.status==401){
 				failed=true;
 				log("The token is not valid.");
-			}else wait(kind,answer.status==403||answer.status==404?5.minutes:30.seconds);
+			}else if(!isAnswer(path)) wait(kind,answer.status==403||answer.status==404?5.minutes:30.seconds);
 		}
 		return answer;
 	}
@@ -197,9 +201,10 @@ final class Bot{
 		login=ServerLogin.parse(options.server,false,KeyPair.fromFile(file("player-key")),file("server-keys"));
 		load();
 		lost=MonoTime.currTime;
-		if(options.chatChannel.length){
-			gateway=new Gateway(discord.token,options.caFile,"Sacrifice",&findGateway,(string text){ log(text); });
-			gateway.onMessage=&fromGateway;
+		if(options.chatChannel.length||options.linkAccounts){
+			gateway=new Gateway(discord.token,options.caFile,"Sacrifice",options.chatChannel.length>0,options.linkAccounts,&findGateway,(string text){ log(text); });
+			if(options.chatChannel.length) gateway.onMessage=&fromGateway;
+			if(options.linkAccounts) gateway.onInteraction=&fromInteraction;
 		}
 	}
 	string file(string name){ return std.path.buildPath(options.folder,name); }
@@ -274,10 +279,10 @@ final class Bot{
 			}
 			reconnectDelay=5.seconds;
 			lost=time;
-			if(!bridging&&(options.chatChannel.length||options.onlineChannel.length||options.reportChannel.length)&&time>=nextBridge){
+			if(!bridging&&(options.chatChannel.length||options.onlineChannel.length||options.reportChannel.length||options.linkAccounts)&&time>=nextBridge){
 				if(inRoom){
 					nextBridge=time+1.minutes; // (until it has the role)
-					session.bridge("start",options.chatChannel.length?"1":"",options.reportChannel.length?"1":"");
+					session.bridge("start",options.chatChannel.length?"1":"",options.reportChannel.length?"1":"",options.linkAccounts?"1":"");
 				}else{
 					nextBridge=time+5.seconds;
 					session.enterRoom(options.room);
@@ -486,6 +491,13 @@ final class Bot{
 				online=message[1..$];
 				onlineReceived=true;
 				break;
+			case "account":
+				foreach(ref command;commands) if(command.id==argument(1)&&!command.result.length){
+					command.result=argument(2);
+					command.text=argument(3);
+					command.code=argument(4);
+				}
+				break;
 			case "report":
 				if(message.length>=10) receivedReport(message);
 				break;
@@ -543,8 +555,8 @@ final class Bot{
 		fromDiscord~=FromDiscord(field(author,"id"),nameOf(author,"member" in message),content,MonoTime.currTime);
 	}
 	void stepChat(){
+		if(gateway) gateway.step();
 		if(!options.chatChannel.length) return;
-		gateway.step();
 		auto time=MonoTime.currTime;
 		while(fromDiscord.length&&time-fromDiscord[0].since>=30.seconds) fromDiscord=fromDiscord[1..$]; // (the server was gone for too long)
 		if(fromDiscord.length&&session&&session.online&&bridging&&time>=nextFromDiscord){
@@ -568,6 +580,103 @@ final class Bot{
 			"enforce_nonce": JSONValue(true), "flags": JSONValue(suppressEmbeds), "allowed_mentions": JSONValue(["parse": JSONValue(string[].init)])]));
 		if(answer.ok||answer.rejected) chatContent=null;
 	}
+
+	// commands of Discord, only who uses them sees the answers: /link CODE and /recover CODE, the server decides (see Server.discordAccount)
+	struct Command{
+		string id, token, application; // (of the interaction)
+		string user, name, command, code;
+		bool button; // (of an earlier answer, which is replaced)
+		MonoTime since;
+		bool accepted=false, sent=false; // (Discord wants an answer in 3 seconds: "please wait")
+		string result, text; // (of the server, empty: not yet)
+	}
+	Command[] commands;
+	string guild; // (id of the Discord server)
+	size_t registered=0;
+	static immutable string[2][] commandTexts=[["link","Link your player in Sacrifice with your Discord account, so that you can get it back"],
+	                                           ["recover","Get your player in Sacrifice back if you have lost its key"]];
+	void fromInteraction(ref JSONValue interaction){
+		auto type=interaction["type"].integer;
+		if(!type.among(2,3)) return;
+		auto data=interaction["data"], user="member" in interaction?interaction["member"]["user"]:interaction["user"];
+		auto command=Command(interaction["id"].str,interaction["token"].str,interaction["application_id"].str,user["id"].str,user["username"].str);
+		command.button=type==3;
+		command.since=MonoTime.currTime;
+		if(command.button){
+			auto parts=data["custom_id"].str.findSplit(":");
+			command.command=parts[0];
+			command.code=parts[2];
+		}else{
+			command.command=data["name"].str;
+			if(auto values="options" in data) foreach(value;values.array) if(value["name"].str=="code") command.code=value["value"].str;
+		}
+		if(!command.command.among("link","recover","confirm","cancel")) return;
+		if(commands.length>=maxWaiting||commands.count!(other=>other.user==command.user)>=3) return; // (Discord says that the bot does not answer)
+		commands~=command;
+	}
+	void register(){ // (this replaces the same commands from the last time)
+		if(!gateway.application.length||registered==commandTexts.length) return;
+		if(!guild.length){
+			auto path="/channels/"~options.channel;
+			if(!discord.ready(Discord.kindOf("GET",path))) return;
+			auto answer=discord.request("GET",path);
+			if(answer.ok&&answer.data.type==JSONType.object&&"guild_id" in answer.data) guild=answer.data["guild_id"].str;
+			else discord.wait(Discord.kindOf("GET",path),1.minutes);
+			return;
+		}
+		auto path=text("/applications/",gateway.application,"/guilds/",guild,"/commands");
+		if(!discord.ready(Discord.kindOf("POST",path))) return;
+		auto code=JSONValue(["type": JSONValue(3), "name": JSONValue("code"), "description": JSONValue("The code that you see in the game"), "required": JSONValue(true), "max_length": JSONValue(20)]);
+		auto answer=discord.request("POST",path,JSONValue(["type": JSONValue(1), "name": JSONValue(commandTexts[registered][0]), "description": JSONValue(commandTexts[registered][1]), "options": JSONValue([code])]));
+		if(answer.ok&&++registered==commandTexts.length) log("the commands /link and /recover are available on Discord");
+	}
+	void stepCommands(){
+		if(!options.linkAccounts) return;
+		enum ephemeral=1<<6;
+		auto time=MonoTime.currTime;
+		foreach(ref command;commands) if(!command.sent){
+			command.sent=true;
+			if(command.command=="cancel"){
+				command.result="done";
+				command.text="Nothing was changed.";
+			}else if(session&&session.online&&bridging) session.bridge("account",command.id,command.user,command.name,command.command,command.code);
+			else{
+				command.result="refused";
+				command.text="The game server cannot be reached at the moment, try again later.";
+			}
+		}
+		foreach(i,ref command;commands) if(!command.accepted){
+			auto path=text("/interactions/",command.id,"/",command.token,"/callback");
+			if(!discord.ready(Discord.kindOf("POST",path))) return;
+			auto answer=JSONValue(["type": JSONValue(command.button?6:5)]);
+			if(!command.button) answer["data"]=JSONValue(["flags": JSONValue(ephemeral)]);
+			auto status=discord.request("POST",path,answer);
+			if(status.ok) command.accepted=true;
+			else if(status.status&&status.status!=429||time-command.since>=10.seconds) commands=commands.remove(i); // (too late)
+			return;
+		}
+		foreach(i,ref command;commands){
+			if(!command.result.length&&time-command.since>=10.seconds){
+				command.result="refused";
+				command.text="The game server has not answered. Look in the game whether it has worked, or try again later.";
+			}
+			if(!command.result.length) continue;
+			auto path=text("/webhooks/",command.application,"/",command.token,"/messages/@original");
+			if(!discord.ready(Discord.kindOf("PATCH",path))) return;
+			JSONValue[] rows;
+			if(command.result=="confirm"){
+				static JSONValue button(string label,int style,string id){
+					return JSONValue(["type": JSONValue(2), "style": JSONValue(style), "label": JSONValue(label), "custom_id": JSONValue(id)]);
+				}
+				rows~=JSONValue(["type": JSONValue(1), "components": JSONValue([button("Yes, it was me",4,"confirm:"~command.code), button("Cancel",2,"cancel")])]);
+			}
+			auto answer=discord.request("PATCH",path,JSONValue(["content": JSONValue(escapedLine(command.text)), "components": JSONValue(rows),
+				"allowed_mentions": JSONValue(["parse": JSONValue(string[].init)])]));
+			if(answer.status&&answer.status!=429&&answer.status<500||time-command.since>=2.minutes) commands=commands.remove(i);
+			return;
+		}
+		register();
+	}
 	static string randomNonce(){
 		ubyte[12] bytes;
 		randomBytes(bytes[]);
@@ -577,6 +686,7 @@ final class Bot{
 	void step(){
 		stepServer();
 		stepChat();
+		stepCommands();
 		stepReports();
 		stepMessages();
 		stepOnline();
@@ -610,6 +720,7 @@ int main(string[] args){
 			"online-channel","id of the Discord channel for a message with the players who are online (none)",&options.onlineChannel,
 			"chat-channel","id of the Discord channel that is connected with the chat of the server (none)",&options.chatChannel,
 			"report-channel","id of a private Discord channel where moderators see what players report (none)",&options.reportChannel,
+			"link-accounts","offer the commands /link and /recover on Discord, so that players who have lost their key get their account back (false)",&options.linkAccounts,
 			"room","chat room of the server for this (the first one)",&options.room,
 			"role","id of the Discord role that is mentioned when a new game is waiting for players (none)",&options.role,
 			"ping-interval","mention the role at most once in this many minutes (30)",&options.pingInterval,
