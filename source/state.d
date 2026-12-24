@@ -35343,17 +35343,21 @@ struct TriggerState(B){
 	char[4] nextMissionFilename=0; // "Set next mission filename": text in the FILE folder of the map
 
 	void copyFrom(ref TriggerState rhs){
-		this=rhs;
-		// State snapshots must not share mutable trigger arrays.
-		runs=rhs.runs.dup;
-		variableValues=rhs.variableValues.dup;
-		displayedValues=rhs.displayedValues.dup;
-		objectiveFlags=rhs.objectiveFlags.dup;
-		speeches=rhs.speeches.dup;
-		audioEvents=rhs.audioEvents.dup;
-		asks=rhs.asks.dup;
-		speechHistory=rhs.speechHistory.dup;
-		shakes=rhs.shakes.dup;
+		// State snapshots must not share mutable trigger arrays. Each one keeps its own and copies into them: network games copy the
+		// state in every step, and with the GC disabled, new arrays would stay in memory until the game ends.
+		static T[] copy(T)(T[] to,T[] from){
+			if(to.length>from.length){
+				to=to[0..from.length];
+				to.assumeSafeAppend();
+			}else to.length=from.length;
+			to[]=from[];
+			return to;
+		}
+		if(&this is &rhs) return;
+		foreach(i,ref field;this.tupleof){
+			static if(is(typeof(field)==T[],T)) field=copy(field,rhs.tupleof[i]);
+			else field=rhs.tupleof[i];
+		}
 	}
 }
 

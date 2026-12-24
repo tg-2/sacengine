@@ -1214,6 +1214,15 @@ struct Listener{
 		enforce(err==zts_err_ok,"failed to set socket option");
 		return new ZerotierTCPConnection(nfd);
 	}
+	SocketSet acceptSet=null;
+	// Whether accept will find a connection. Without one it throws, and the host asks in every update: the exceptions stay in memory for
+	// the whole game (the GC is disabled), each with a malloced stack trace.
+	private bool isConnectionPending(){
+		if(!acceptSet) acceptSet=new SocketSet(1);
+		acceptSet.reset(); acceptSet.add(listener);
+		try return Socket.select(acceptSet,null,null,Duration.zero)>0;
+		catch(Exception){ return false; }
+	}
 	Connection accept(){
 		if(relay) return relay.accept();
 		if(fd!=-1){
@@ -1222,6 +1231,7 @@ struct Listener{
 			if(!listener) return null;
 		}
 		enforce(listener!is null,"cannot accept connections");
+		if(!isConnectionPending) return null;
 		Socket socket=null;
 		try socket=listener.accept();
 		catch(Exception){}
