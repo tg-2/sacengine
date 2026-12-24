@@ -1006,9 +1006,8 @@ class Lobby(B){
 
 	void initMapSettings(ref Options options){
 		if(options.gameMode==GameMode.scenario){ // TODO: move to gameInit!B?
-			auto singleplayerSides=iota(map.sids.length).filter!(i=>!!(map.sids[i].assignment&PlayerAssignment.singleplayerSide)).map!(i=>map.sids[i].id);
-			if(!singleplayerSides.empty && options.slot==0){
-				auto side=singleplayerSides.front;
+			if(options.slot==0){
+				auto side=singlePlayerSide(map.sids);
 				if(0<=side&&side<32){
 					options.minLevel=to!int(map.levl.singleStartLevel);
 					options.level=options.minLevel;

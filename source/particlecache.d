@@ -162,7 +162,7 @@ struct ParticleCache(B){
 private:
 	void prepare(ref Group group,int g,ObjectState!B state){
 		auto sacParticle=particleOfGroup(state,g);
-		group.gravity=sacParticle.gravity?15.0f/updateFPS:0.0f; // change of velocity.z per frame, as in eachEmitterParticle
+		group.gravity=sacParticle.fallAcceleration/updateFPS; // change of velocity.z per frame, as in eachEmitterParticle
 		group.framesPerMesh=updateAnimFactor*sacParticle.delay;
 		auto meshes=sacParticle.meshes;
 		group.numMeshes=cast(int)meshes.length;

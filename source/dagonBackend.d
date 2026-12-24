@@ -810,10 +810,10 @@ final class SacScene: Scene{
 			if(speech.startTick>=0&&speech.pauseForInput) return &speech;
 		return null;
 	}
-	TriggerSpeech* currentTriggerSpeech(){
+	TriggerSpeech* currentTriggerSpeech(){ // (that can be skipped)
 		if(!state) return null;
 		foreach(ref speech;state.current.trig.speeches)
-			if(speech.startTick>=0) return &speech;
+			if(speech.queued&&speech.startTick>=0) return &speech;
 		return null;
 	}
 	bool triggerCameraInputCaptured(){
@@ -2083,7 +2083,7 @@ final class SacScene: Scene{
 		triggerAskFormRunId=-1;
 		triggerAskFormOpen=false;
 		triggerCameraStartCursor=0;
-		triggerCameraLocalActive=triggerCameraRevisionValid=triggerCameraPoseValid=triggerCameraSavedValid=false;
+		triggerCameraLocalActive=triggerCameraRevisionValid=triggerCameraPoseValid=triggerCameraSavedValid=triggerCameraReturning=false;
 		triggerCameraZoomRevisionValid=triggerCameraSavedTargetZoomValid=false;
 		triggerShakeLocalCursor=0;
 		triggerProjectionValid=false;
@@ -2184,8 +2184,11 @@ final class SacScene: Scene{
 	}
 	// the game menu, mission objectives, speech history, options and surrender? pause games with a single active player
 	// (see Controller.updateMenuPause)
+	// original: 0x47add1, 0x47dea0, a question of a trigger pauses the game, but not during cinematics
+	bool triggerQuestionPauses(){ return triggerAskFormOpen&&currentTriggerAsk()!is null&&!state.current.trig.cinematics; }
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
+		if(triggerQuestionPauses()) return true;
 		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","poki","rrus",gameEngineOptionsFormTag);
 	}
 
@@ -3051,6 +3054,7 @@ final class SacScene: Scene{
 			if(entry.spoken) historyEntry.speaker=renderer.triggerSpeakerName(entry.speech,current,info);
 			else historyEntry.speaker=historySpeaker();
 			if(!entry.intro&&entry.text!="\0\0\0\0") historyEntry.text=renderer.resolveTriggerText(entry.text,mapFolder);
+			if(entry.spoken&&entry.speech.quoted&&historyEntry.text.length) historyEntry.text='"'~historyEntry.text~'"';
 			historyEntry.sample=entry.sample;
 			speechHistory~=historyEntry;
 		}
@@ -5162,9 +5166,29 @@ final class SacScene: Scene{
 		result.focus=result.position+Vector3f(0.0f,0.0f,0.5f*result.height);
 		return result;
 	}
+	// (the trigger camera looks at the base component of a building, not the building; original: 0x44e020)
+	static TriggerCameraTargetInfo staticTriggerCameraTargetInfo(T)(ref T objects,int index){
+		TriggerCameraTargetInfo result;
+		result.position=objects.positions[index];
+		Vector3f sum=Vector3f(0.0f,0.0f,0.0f);
+		int count=0;
+		foreach(hitbox;objects.sacObject.hitboxes(objects.rotations[index],objects.scales[index])){
+			sum+=0.5f*(hitbox[0]+hitbox[1]);
+			++count;
+		}
+		result.focus=result.position+(count?(1.0f/count)*sum:sum);
+		auto hitbox=objects.relativeHitbox(index);
+		auto size=hitbox[1]-hitbox[0];
+		auto halfSize=0.5f*size;
+		result.radius=1.0f+sqrt(halfSize.x*halfSize.x+halfSize.y*halfSize.y);
+		result.height=0.9f*size.z;
+		return result;
+	}
 	TriggerCameraTargetInfo getTriggerCameraTargetInfo(int target){
 		if(state.current.isValidBuilding(target))
 			return state.current.buildingById!(buildingTriggerCameraTargetInfo,function TriggerCameraTargetInfo(){ assert(0); })(target,state.current);
+		if(state.current.isValidTarget(target,TargetType.building))
+			return state.current.staticObjectReadById!(staticTriggerCameraTargetInfo,function TriggerCameraTargetInfo(){ assert(0); })(target);
 		return state.current.movingObjectById!(movingTriggerCameraTargetInfo,function TriggerCameraTargetInfo(){ assert(0); })(target);
 	}
 	Vector3f resolveTriggerCameraFocusTarget(int target,Vector3f fallback){
@@ -5267,6 +5291,44 @@ final class SacScene: Scene{
 		triggerCameraSeenZoom=record.zoom;
 		triggerCameraZoomRevisionValid=true;
 	}
+	// At the end of cinematics the camera flies back to the wizard, looking at the wizard (original: 0x47f2c0). If the scene was seen from
+	// the wizard, the view keeps its direction instead (0x480190).
+	bool triggerCameraReturning=false;
+	Vector3f triggerCameraReturnStart=Vector3f(0.0f,0.0f,0.0f);
+	int triggerCameraReturnTick=0,triggerCameraReturnDuration=0;
+	void startTriggerCameraReturn(){
+		triggerCameraReturning=false;
+		if(!triggerCameraPoseValid||!camera.target||!state.current.isValidTarget(camera.target,TargetType.creature)) return;
+		if(triggerCameraLocalRecord.originValid&&triggerCameraLocalRecord.originTarget==camera.target){
+			auto delta=triggerCameraCurrentFocus-triggerCameraCurrentOrigin;
+			camera.turn=radtodeg(atan2(delta.x,delta.y));
+			return;
+		}
+		auto position=state.current.movingObjectById!((ref obj)=>obj.position,function Vector3f(){ assert(0); })(camera.target);
+		auto distance=(triggerCameraCurrentOrigin-position).length;
+		triggerCameraReturnStart=triggerCameraCurrentOrigin;
+		triggerCameraReturnTick=state.current.trig.tick;
+		triggerCameraReturnDuration=cast(int)(max(0.2f,min(0.002f*distance,1.0f))*updateFPS);
+		triggerCameraReturning=true;
+	}
+	void updateTriggerCameraReturn(){ // after the normal camera has been updated
+		if(!triggerCameraReturning) return;
+		auto tick=state.current.trig.tick;
+		if(!camera.target||!state.current.isValidTarget(camera.target,TargetType.creature)||tick<triggerCameraReturnTick||tick>=triggerCameraReturnTick+triggerCameraReturnDuration){
+			triggerCameraReturning=false;
+			return;
+		}
+		auto normal=camera;
+		camera.position=interpolateTriggerCamera(triggerCameraReturnStart,camera.position,triggerCameraReturnTick,triggerCameraReturnDuration,tick);
+		camera.position.z=triggerCameraTerrainClearance(camera.position);
+		auto delta=getTriggerCameraTargetInfo(camera.target).focus-camera.position;
+		camera.turn=radtodeg(atan2(delta.x,delta.y));
+		camera.pitch=-90.0f;
+		camera.pitchOffset=radtodeg(atan2(-delta.z,delta.xy.length));
+		camera.roll=0.0f;
+		positionFPCamera();
+		camera=normal;
+	}
 	bool updateTriggerCamera(){
 		if(!state) return false;
 		auto record=state.current.trig.camera;
@@ -5282,6 +5344,7 @@ final class SacScene: Scene{
 					camera.width=width;
 					camera.height=height;
 				}
+				startTriggerCameraReturn();
 				triggerCameraLocalActive=false;
 				triggerCameraSavedValid=false;
 				triggerCameraRevisionValid=false;
@@ -5296,6 +5359,7 @@ final class SacScene: Scene{
 			triggerCameraLocalActive=true;
 			triggerCameraRevisionValid=false;
 			triggerCameraPoseValid=false;
+			triggerCameraReturning=false;
 		}
 		updateCameraZoom();
 		if(triggerCameraUseOrdinaryView(triggerCameraPoseValid,record,camera.target)){
@@ -5652,6 +5716,7 @@ final class SacScene: Scene{
 					updateCameraPosition(dt,targetFacing!=camera.lastTargetFacing,mouse.dragging||mouse.rotating);
 					camera.lastTargetFacing=targetFacing;
 				}
+				updateTriggerCameraReturn();
 			}
 		}
 		foreach(sac;sacs.data){
@@ -5664,7 +5729,7 @@ final class SacScene: Scene{
 		frameprof.markLogic("camera");
 		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
 		if(audio&&mapShown()){
-			audio.setGamePaused(controller&&controller.gamePaused); // (the sounds of the game pause with the game state)
+			audio.setGamePaused(controller&&controller.gamePaused,triggerQuestionPauses()); // (the sounds of the game pause with the game state)
 			audio.update(dt,fpview.viewMatrix,state.current,renderSide);
 		}
 		else if(audio&&(state||lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
@@ -6864,10 +6929,10 @@ static:
 
 	Material createMaterial(SacParticle!DagonBackend particle){
 		final switch(particle.type) with(ParticleType){
-			case manafount, manalith, manahoar, shrine, firy, fire, fireball, firewall, cold, explosion, explosion2, speedUp, heal, scarabHit, relativeHeal, ghostTransition, ghost, lightningCasting, chainLightningCasting, needle, freeze, etherealFormSpark, shard, snowballShard, flurryShard, redVortexDroplet, blueVortexDroplet, spark, styxSpark, rend, castPersephone, castPersephone2, castPyro, castPyro2, castJames, castJames2, castStratos, castCharnel, castCharnel2, breathOfLife, wrathCasting, wrathExplosion1, wrathExplosion2, wrathParticle, rainbowParticle, rainOfFrogsCasting, frogExplosion, gnomeHit, warmongerHit, steam, ashParticle, volcanoAsh, smoke, dirt, dust, slowDust, splat, rock, bombardmentCasting, webDebris, oil, poison, relativePoison, swarmHit, slime, hoverBlood, blood, locustBlood, locustDebris, heart, bouncingHeart, tornadoDirt, tornadoCasting, bloodDrop, gibCloud, corpseFire:
+			case manafount, manalith, manahoar, shrine, firy, fire, fireball, firewall, cold, explosion, explosion2, speedUp, heal, scarabHit, relativeHeal, ghostTransition, ghost, lightningCasting, chainLightningCasting, needle, freeze, etherealFormSpark, shard, snowballShard, flurryShard, redVortexDroplet, blueVortexDroplet, spark, styxSpark, rend, castPersephone, castPersephone2, castPyro, castPyro2, castJames, castJames2, castStratos, castCharnel, castCharnel2, breathOfLife, wrathCasting, wrathExplosion1, wrathExplosion2, wrathParticle, rainbowParticle, rainOfFrogsCasting, frogExplosion, gnomeHit, warmongerHit, steam, ashParticle, volcanoAsh, smoke, dirt, dust, slowDust, splat, rock, bombardmentCasting, webDebris, oil, poison, relativePoison, swarmHit, slime, hoverBlood, blood, locustBlood, locustDebris, heart, bouncingHeart, tornadoDirt, tornadoCasting, bloodDrop, gibCloud, corpseFire, dustCloud, poisonCloud, steamCloud, boonPersephone, boonPyro, boonJames, boonStratos, boonCharnel, boonTransform, boonHealing:
 				auto mat=makeMaterial(scene.shadelessMaterialBackend);
 				mat.depthWrite=false;
-				mat.blending=particle.type.among(styxSpark,rend,castJames2,ashParticle,smoke,dirt,dust,splat,rock,bombardmentCasting,oil,poison,relativePoison,swarmHit,slime,hoverBlood,blood,locustBlood,tornadoDirt,bloodDrop,gibCloud)?Transparent:Additive;
+				mat.blending=particle.type.among(styxSpark,rend,castJames2,ashParticle,smoke,dirt,dust,splat,rock,bombardmentCasting,oil,poison,relativePoison,swarmHit,slime,hoverBlood,blood,locustBlood,tornadoDirt,bloodDrop,gibCloud,dustCloud,poisonCloud)?Transparent:Additive;
 				if(particle.type==dust) mat.alpha=0.25f;
 				mat.energy=particle.energy;
 				mat.diffuse=particle.texture;

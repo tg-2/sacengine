@@ -59,13 +59,17 @@ final class AudioBackend(B){
 	auto currentTheme=Theme.none;
 	auto nextTheme=Theme.none;
 	auto themeAfter=Theme.none;
+	// gains of music and sounds, and of speech of triggers: while such a speech plays, everything else is quieter
 	float musicGain;
 	float soundGain;
+	float speechGain;
+	float baseMusicGain;
+	float duckGain=1.0f;
 	float themeGain=1.0f;
 	enum _3dSoundVolumeMultiplier=1.0f;
 	this(float volume,float musicVolume,float soundVolume){
-		musicGain=volume*musicVolume;
-		soundGain=volume*soundVolume;
+		baseMusicGain=musicGain=volume*musicVolume;
+		speechGain=soundGain=volume*soundVolume;
 		themes[Theme.sacrifice]=MP3("data/music/Sacrifice 1.mp3");
 		themes[Theme.battle1]=MP3("data/music/Battle 1.mp3");
 		themes[Theme.battle2]=MP3("data/music/Battle 2.mp3");
@@ -106,17 +110,31 @@ final class AudioBackend(B){
 	}
 	// the volumes changed (Options screens): as in the original, playing sounds and the current theme change at once
 	void setVolume(float volume,float musicVolume,float soundVolume){
-		musicGain=volume*musicVolume;
-		soundGain=volume*soundVolume;
+		baseMusicGain=volume*musicVolume;
+		speechGain=volume*soundVolume;
+		applyVolume();
+	}
+	private void applyVolume(){
+		musicGain=duckGain*baseMusicGain;
+		soundGain=duckGain*speechGain;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
 		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;eventSounds.data) if(sound.source.valid) sound.source.gain=soundGain*sound.gain*sound.fade;
 		foreach(ref sound;endedEventSounds.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
-		foreach(ref sound;triggerSounds.data) sound.source.gain=soundGain;
+		foreach(ref sound;triggerSounds.data) sound.source.gain=sound.kind==0?speechGain:soundGain;
 		dialogSource.gain=soundGain;
-		if(hasLoadingSample) loadingSampleSource.gain=soundGain;
-		if(hasHistorySample) historySampleSource.gain=soundGain;
+		if(hasLoadingSample) loadingSampleSource.gain=speechGain;
+		if(hasHistorySample) historySampleSource.gain=speechGain;
+	}
+	// original: 0x45c6b0 (speech of creatures) and 0x473910 (other speakers), Sound.dll 0x12004cb0, 0x12004b80
+	private void updateDuckGain(ObjectState!B state){
+		float gain=1.0f;
+		if(state) foreach(ref sound;triggerSounds.data)
+			if(sound.kind==0&&!finished(sound.source)) gain=min(gain,sound.attached?0.3f:0.5f);
+		if(gain==duckGain) return;
+		duckGain=gain;
+		applyVolume();
 	}
 	// gain of a sound relative to the sound volume: as in the original (volume·127, at most 127), a sound is never louder than full volume
 	// (factors > 1 in the game code made sounds carry further with the former linear attenuation)
@@ -125,20 +143,27 @@ final class AudioBackend(B){
 	// the game state is paused (game menu without a network, a paused network game): the sounds of the game pause with it,
 	// the music and the sounds of the menus keep playing
 	bool gamePaused=false;
-	void setGamePaused(bool paused){
+	private static void pauseOrResume(ref Source source,bool paused){
+		if(!source.valid) return;
+		if(paused){
+			if(source.isPlaying) source.pause();
+		}else if(source.state==AL_PAUSED||source.isInitial&&source.buffer.id!=0) source.play();
+	}
+	// (speech pauses, 0x473fcd, but the sample of the question that pauses the game still plays, 0x47e01e)
+	bool triggerSamplesPaused=false;
+	bool triggerSoundPaused(int kind){ return kind==1?triggerSamplesPaused:gamePaused; }
+	void setGamePaused(bool paused,bool question=false){
+		if(triggerSamplesPaused!=(paused&&!question)){
+			triggerSamplesPaused=paused&&!question;
+			foreach(ref sound;triggerSounds.data) if(sound.kind==1) pauseOrResume(sound.source,triggerSamplesPaused);
+		}
 		if(gamePaused==paused) return;
 		gamePaused=paused;
-		static void pauseOrResume(ref Source source,bool paused){
-			if(!source.valid) return;
-			if(paused){
-				if(source.isPlaying) source.pause();
-			}else if(source.state==AL_PAUSED||source.isInitial&&source.buffer.id!=0) source.play();
-		}
+		foreach(ref sound;triggerSounds.data) if(sound.kind!=1) pauseOrResume(sound.source,paused);
 		foreach(ref sound;sounds0.data) if(sound.game) pauseOrResume(sound.source,paused);
 		foreach(ref sound;eventSounds.data) if(sound.started) pauseOrResume(sound.source,paused); // (not started yet: reconcileEventSounds)
 		foreach(ref sound;endedEventSounds.data) pauseOrResume(sound.source,paused);
 		foreach(ref sound;sounds3.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
-		foreach(ref sound;triggerSounds.data) pauseOrResume(sound.source,paused);
 		if(paused||currentDialogSound!=DialogSound.init) pauseOrResume(dialogSource,paused);
 	}
 	// a sound that has ended (not one that is paused or has not started yet)
@@ -269,7 +294,7 @@ final class AudioBackend(B){
 
 	struct TriggerSound{
 		Source source;
-		int kind; // 0: speech, 1: standalone audio event
+		int kind; // 0: speech, 1: standalone audio event, 2, 3: the picture of a speaking god appears, disappears
 		int id;
 		int side;
 		char[4] sample;
@@ -277,21 +302,26 @@ final class AudioBackend(B){
 		string mapFolder;
 		int duration=-1; // trigger ticks (-1: until the speech is removed)
 		bool ended=false; // removed from the trigger state after its duration: plays out (a longer localized voice is not cut)
+		bool attached=false; // speech of a creature
 	}
 	Array!TriggerSound triggerSounds;
 	static bool triggerSoundMatches(ref TriggerSound sound,int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
 		return sound.kind==kind&&sound.id==id&&sound.side==side&&sound.sample==sample&&sound.startTick==startTick&&sound.mapFolder==mapFolder;
 	}
-	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration){
-		auto filename=genericSpeechSample(sample,mapFolder);
-		if(!filename.length) return;
+	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,bool attached=false){
+		string filename=null;
+		if(kind<2){
+			filename=genericSpeechSample(sample,mapFolder);
+			if(!filename.length) return;
+		}else if(sample !in samps) return;
 		auto source=makeSource();
 		if(!source.valid) return;
-		source.gain=soundGain;
-		source.buffer=getBuffer(filename);
-		if(!gamePaused) source.play(); // (otherwise once the game continues)
-		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder,duration);
+		source.gain=kind==0?speechGain:soundGain;
+		source.buffer=kind<2?getBuffer(filename):getBuffer(sample);
+		if(!triggerSoundPaused(kind)) source.play(); // (otherwise once the game continues)
+		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder,duration,false,attached);
 	}
+	enum char[4] godAppearsSound="adog",godDisappearsSound="ddog"; // (original: 0x473400)
 	void reconcileTriggerSounds(ObjectState!B state,int renderSide){
 		for(int i=0;i<triggerSounds.length;){
 			if(triggerSounds[i].ended){
@@ -307,6 +337,10 @@ final class AudioBackend(B){
 			bool keep=false;
 			foreach(ref speech;state.trig.speeches){
 				if(speech.startTick>=0&&triggerSoundMatches(triggerSounds[i],0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder)){
+					keep=!(speech.cutSample&&speech.closeTick>=0);
+					break;
+				}
+				if(triggerSounds[i].kind>=2&&triggerSounds[i].id==speech.id&&triggerSounds[i].startTick==(triggerSounds[i].kind==2?speech.startTick:speech.closeTick)){
 					keep=true;
 					break;
 				}
@@ -341,7 +375,18 @@ final class AudioBackend(B){
 					break;
 				}
 			}
-			if(!found) startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.duration);
+			// (gods: the sample starts once their picture has appeared, and is not started any more while it disappears)
+			if(!found&&speech.closeTick<0&&state.trig.tick>=speech.startTick+speech.intro)
+				startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.cutSample||speech.duration<0?-1:speech.intro+speech.duration,speech.kind.among(TriggerSpeechKind.creature,TriggerSpeechKind.sampleOnly)!=0);
+			void godSound(int kind,char[4] sample,int startTick){
+				foreach(ref sound;triggerSounds.data)
+					if(triggerSoundMatches(sound,kind,speech.id,speech.side,sample,startTick,state.map.mapFolder)) return;
+				startTriggerSound(kind,speech.id,speech.side,sample,startTick,state.map.mapFolder,0);
+			}
+			if(speech.kind==TriggerSpeechKind.god){
+				if(speech.intro>0&&state.trig.tick<speech.startTick+speech.intro) godSound(2,godAppearsSound,speech.startTick);
+				if(speech.closeTick>=0) godSound(3,godDisappearsSound,speech.closeTick);
+			}
 		}
 		foreach(ref event;state.trig.audioEvents){
 			bool found=false;
@@ -373,7 +418,7 @@ final class AudioBackend(B){
 		if(!device) return;
 		loadingSampleSource=makeSource();
 		if(!loadingSampleSource.valid) return;
-		loadingSampleSource.gain=soundGain;
+		loadingSampleSource.gain=speechGain;
 		loadingSampleSource.buffer=getBuffer(filename);
 		loadingSampleSource.play();
 		hasLoadingSample=true;
@@ -398,7 +443,7 @@ final class AudioBackend(B){
 		if(!filename.length) return;
 		historySampleSource=makeSource();
 		if(!historySampleSource.valid) return;
-		historySampleSource.gain=soundGain;
+		historySampleSource.gain=speechGain;
 		historySampleSource.buffer=getBuffer(filename);
 		historySampleSource.play();
 		hasHistorySample=true;
@@ -523,12 +568,13 @@ final class AudioBackend(B){
 		oldSounds3.length=0;
 		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
 		triggerSounds.length=0;
+		updateDuckGain(null);
 		while(!dialogQueue.empty) dialogQueue.popBack();
 		dialogSource.stop();
 		currentDialogSound=DialogSound.init;
 		stopLoadingSample();
 		stopHistorySample();
-		gamePaused=false;
+		gamePaused=triggerSamplesPaused=false;
 	}
 	void deleteLoopingSounds(){
 		foreach(i;0..sounds3.length)
@@ -586,6 +632,7 @@ final class AudioBackend(B){
 
 	void updateSounds(Duration dt,Matrix4f viewMatrix,ObjectState!B state,int renderSide){
 		reconcileTriggerSounds(state,renderSide);
+		updateDuckGain(state);
 		if(!gamePaused&&!dialogSource.isPlaying){
 			currentDialogSound=DialogSound.init;
 			if(!dialogQueue.empty){

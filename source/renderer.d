@@ -6,7 +6,7 @@ import dlib.math.portable;
 import dlib.math.vector, dlib.math.matrix, dlib.math.quaternion, dlib.math.transformation, dlib.math.utils: Axis, degtorad;
 import dlib.image.color;
 import std.stdio;
-import std.algorithm: min, max, among, map, filter, all, splitter, swap, countUntil;
+import std.algorithm: min, max, among, map, filter, all, splitter, swap, countUntil, canFind;
 import std.range: iota, walkLength, enumerate;
 import std.typecons: tuple, Tuple;
 import std.conv: to;
@@ -2580,7 +2580,7 @@ struct Renderer(B){
 						}
 					}
 					foreach(ref explosionCasting;objects.explosionCastings.data)
-						foreach(ref effect;explosionCasting.effects)
+						foreach(ref effect;explosionCasting.effects[0..explosionCasting.count])
 							renderExplosionEffect(effect);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&& // TODO: cloud shadows?
@@ -6783,13 +6783,36 @@ struct Renderer(B){
 				return narratorToString(cast(TrigNarrator)speech.actor);
 		}
 	}
+	// original: 0x466430 (<n>, <time>), 0x466090 (hours, minutes and seconds of a number of frames)
+	string triggerValueText(int value,ObjectState!B state){
+		if(value==TriggerState!B.displayedTimer){
+			import nttData: texts;
+			auto seconds=max(0,state.trig.gameTimer)/updateFPS;
+			auto time=seconds>=3600?format("%02d:%02d:%02d",seconds/3600,seconds/60%60,seconds%60):format("%02d:%02d",seconds/60,seconds%60);
+			auto text="uTMG" in texts;
+			return text&&(*text).canFind("<time>")?(*text).replace("<time>",time):time;
+		}
+		auto triggers=state.triggers;
+		foreach_reverse(i,offset;triggers.variableOffsets){
+			if(offset>value) continue;
+			auto text=triggers.variableNames[i];
+			if(triggers.variablePerSide[i]) text=text[6..$]; // (without "[SIDE]")
+			else if(text.startsWith("[CAMPAIGN]")) text=text[10..$];
+			if(text.length==4){
+				auto localized=resolveTriggerText(cast(char[4])text[0..4],state.map.mapFolder,"TVAR.FLDR");
+				if(localized.length) text=localized;
+			}
+			return text.replace("<n>",format("%d",value<state.trig.variableValues.length?state.trig.variableValues[value]:0));
+		}
+		return null;
+	}
 	void renderTriggerStatus(R2DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		auto scale=info.hudScaling;
 		auto background=Color4f(0.0f,0.0f,0.0f,0.68f);
 		auto foreground=Color4f(1.0f,1.0f,1.0f,1.0f);
 		auto y=12.0f*scale;
 		int numObjectives=0;
-		if(options.objectivesOverlay) foreach(i,flags;state.trig.objectiveFlags){ // (otherwise in the game menu, Mission Objectives)
+		if(options.objectivesOverlay&&!state.trig.cinematics) foreach(i,flags;state.trig.objectiveFlags){ // (otherwise in the game menu, Mission Objectives)
 			if(!(flags&1)||i>=state.triggers.objectives.length) continue;
 			if(numObjectives>=6) break;
 			numObjectives++;
@@ -6799,28 +6822,17 @@ struct Renderer(B){
 			auto color=flags&2?Color4f(0.5f,0.5f,0.5f,1.0f):foreground;
 			y+=triggerTextPanel(text,Vector2f(12.0f*scale,y),min(360.0f*scale,0.45f*info.width),scale,background,color,info,rc)+4.0f*scale;
 		}
-		foreach(i,visible;state.trig.variableDisplayFlags){
-			if(!visible||i>=state.triggers.variableOffsets.length) continue;
-			int side=state.triggers.variablePerSide[i]&&0<=info.renderSide&&info.renderSide<32?info.renderSide:0;
-			auto offset=state.triggers.variableOffsets[i]+side;
-			if(offset>=state.trig.variableValues.length) continue;
-			auto text=state.triggers.variableNames[i];
-			if(text.startsWith("[SIDE]")) text=text[6..$];
-			else if(text.startsWith("[CAMPAIGN]")) text=text[10..$];
-			if(text.length==4){
-				auto localized=resolveTriggerText(cast(char[4])text[0..4],state.map.mapFolder,"TVAR.FLDR");
-				if(localized.length) text=localized;
-			}
-			text=text.replace("<n>",format("%d",state.trig.variableValues[offset]));
-			y+=triggerTextPanel(text,Vector2f(12.0f*scale,y),min(360.0f*scale,0.45f*info.width),scale,background,foreground,info,rc)+4.0f*scale;
+		// original: 0x4665b0, 0x466430, white 10 point text with a black shadow, 12 pixels per line
+		auto valueY=numObjectives?y:5.0f*scale; // (below the objectives, if they are shown)
+		foreach(value;state.trig.displayedValues){
+			auto text=triggerValueText(value,state);
+			auto font=SacFont!B.get(FontType.fn10);
+			FormatSettings settings={flowType:FlowType.left,scale:scale};
+			drawTriggerText(font,text,Vector2f(6.0f*scale,valueY+scale),settings,Color4f(0.0f,0.0f,0.0f,1.0f),info,rc);
+			drawTriggerText(font,text,Vector2f(5.0f*scale,valueY),settings,foreground,info,rc);
+			valueY+=12.0f*scale;
 		}
-		if(state.trig.gameTimerVisible){
-			auto seconds=(state.trig.gameTimer+updateFPS-1)/updateFPS;
-			auto text=format("%d:%02d",seconds/60,seconds%60);
-			auto width=110.0f*scale;
-			triggerTextPanel(text,Vector2f(0.5f*(info.width-width),12.0f*scale),width,scale,background,foreground,info,rc);
-		}
-		if(0<=info.renderSide&&info.renderSide<32){
+		if(!state.trig.cinematics&&0<=info.renderSide&&info.renderSide<32){
 			auto tip=state.trig.tips[info.renderSide];
 			bool dismissed=options.dismissedTipSide==info.renderSide&&options.dismissedTipStartTick==tip.startTick&&options.dismissedTipText==tip.text;
 			if(tip.active&&!dismissed){
@@ -6835,7 +6847,17 @@ struct Renderer(B){
 	void triggerSpeechLayout(ref TriggerSpeech speech,ObjectState!B state,ref RenderInfo!B info,int yOffset,out Vector2f position,out Vector2f size,out string body,out int textWidth,out int textHeight){
 		auto scale=info.hudScaling;
 		auto font=SacFont!B.get(FontType.fn10);
+		// (gods: while their picture appears and disappears there is no text)
+		if(speech.closeTick>=0||state.trig.tick<speech.startTick+speech.intro) return;
 		body=resolveTriggerText(speech.text,state.map.mapFolder);
+		if(speech.quoted&&body.length){ // (original: 0x4735a0)
+			static string unquoted,quoted;
+			if(body !is unquoted){
+				quoted='"'~body~'"';
+				unquoted=body;
+			}
+			body=quoted;
+		}
 		auto measureSettings=FormatSettings(FlowType.left,1.0f,ChatMessage!B.maxWidth);
 		auto measuredSize=font.getSize(body,measureSettings);
 		textWidth=to!int(measuredSize.x),textHeight=to!int(measuredSize.y);
@@ -6936,11 +6958,11 @@ struct Renderer(B){
 		if(!(amount>0.0f)) return;
 		triggerPanel(Vector2f(0.0f,0.0f),Vector2f(info.width,info.height),Color4f(0.0f,0.0f,0.0f,amount),rc);
 	}
+	// (original: values on the screen and speech are drawn with the scene, 0x452f4c, below the forms, 0x40ae3b)
 	void renderTriggerPresentation(R2DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderTriggerCinematics(state,info,rc);
-		if(!state.trig.cinematics) renderTriggerStatus(options,state,info,rc);
+		renderTriggerStatus(options,state,info,rc);
 		renderTriggerSpeeches(state,info,rc);
-		renderTriggerFade(state,info,rc);
 	}
 
 	void renderEntities2D(R2DOpt options,ObjectState!B state,NetworkState!B networkState,scope SacFormState!B[] forms,ref RenderInfo!B info,B.RenderContext rc){
@@ -6958,12 +6980,16 @@ struct Renderer(B){
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
 			renderNetworkProgress(info,rc);
+			if(state) renderTriggerPresentation(options,state,info,rc);
 			renderForms(forms,info,rc);
 			renderRectangleSelectFrame(info,rc);
-			if(state) renderTriggerPresentation(options,state,info,rc);
+			if(state) renderTriggerFade(state,info,rc);
 			renderScreenFade(info,rc);
-			renderCursor(options.cursorSize,state,info,rc);
-			renderMouseoverBox(options.cursorSize,state,forms,info,rc);
+			// original: cinematics hide all of the interface (0x4534e5) including the cursor (0x40ae57), a form shows it again (0x451da5)
+			if(!state||!state.trig.cinematics||forms.length){
+				renderCursor(options.cursorSize,state,info,rc);
+				renderMouseoverBox(options.cursorSize,state,forms,info,rc);
+			}
 		}else{
 			if(state&&!state.trig.cinematics){
 				renderHUD(state,info,rc);
@@ -6977,7 +7003,10 @@ struct Renderer(B){
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
 			renderNetworkProgress(info,rc);
-			if(state) renderTriggerPresentation(options,state,info,rc);
+			if(state){
+				renderTriggerPresentation(options,state,info,rc);
+				renderTriggerFade(state,info,rc);
+			}
 			renderScreenFade(info,rc);
 		}
 	}
