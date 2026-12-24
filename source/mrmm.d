@@ -18,8 +18,14 @@ struct Vertex{
 }
 static assert(Vertex.sizeof==40);
 
+// How the axis-aligned hitbox of a rotated building is computed (MODEL::GetCollision, game3d.dll 0x1601b550).
+enum HitboxRotation:uint{
+	corners,     // bounding box of the rotated corners (no building uses it)
+	faceCenters, // bounding box of the rotated face centers (almost all buildings)
+	none,        // the hitbox does not rotate (tops of altars, pillars of Stratos' altar)
+}
 struct Hitbox{
-	uint unknown0;
+	HitboxRotation rotation;
 	float[3][2] coords;
 }
 static assert(Hitbox.sizeof==28);
@@ -53,6 +59,7 @@ Model parseMRMM(ubyte[] data){
 	auto numFrames=*cast(uint*)&data[24];
 	auto numHitboxes=*cast(uint*)&data[68];
 	auto hitboxes=cast(Hitbox[])data[72..72+Hitbox.sizeof*numHitboxes];
+	foreach(ref hitbox;hitboxes) enforce(hitbox.rotation<=HitboxRotation.max);
 	auto vertexOff=*cast(uint*)&data[184];
 	auto faceOff=*cast(uint*)&data[188];
 	static assert(Vertex.sizeof==40);
@@ -71,9 +78,9 @@ Model parseMRMM(ubyte[] data){
 	return Model(vertices, faces, hitboxes);
 }
 
-Tuple!(B.Mesh[][], B.Texture[], Vector3f[2][]) loadMRMM(B)(string filename, float scaling){
+Tuple!(B.Mesh[][], B.Texture[], Vector3f[2][], HitboxRotation[]) loadMRMM(B)(string filename, float scaling){
 	enforce(filename.endsWith(".MRMM"));
 	auto dir = dirName(filename);
 	auto model = parseMRMM(readFile(filename));
-	return tuple(convertModel!B(dir, model, scaling).expand,model.hitboxes.map!(b=>[Vector3f(b.coords[0])*scaling,Vector3f(b.coords[1])*scaling].staticArray).array);
+	return tuple(convertModel!B(dir, model, scaling).expand,model.hitboxes.map!(b=>[Vector3f(b.coords[0])*scaling,Vector3f(b.coords[1])*scaling].staticArray).array,model.hitboxes.map!(b=>b.rotation).array);
 }
