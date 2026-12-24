@@ -281,10 +281,17 @@ struct DynamicLighting {
             foreach (ref orb; e.effects[0..e.count]) if (orb.scale > 0)
                 transientLight(orb.position,yellow,sqrt(orb.scale),25);
         void vortexLight(ref RedVortex v) {
-            transientLight(v.position,Vector3f(1,0,0),v.scale,50);
+            transientLight(v.position,Vector3f(1,0,0),v.scale,5+45*v.scale,5);
         }
         foreach (ref e; effects.sacDocCastings.data) vortexLight(e.vortex);
-        foreach (ref e; effects.rituals.data) vortexLight(e.vortex);
+        foreach (ref e; effects.rituals.data) {
+            vortexLight(e.vortex);
+            // The bolt above the victim (0x4480a0, light 0x435819): white, range 1 to 100, at the end of the bolt.
+            if (!e.visualsStarted) continue;
+            auto part = e.victimBolt.visiblePart(e.frame,6,10);
+            if (part.x < part.y)
+                transientLight(e.victimCenter+Vector3f(0,0,30.0f*part.y),white,1.0f-part.x,100);
+        }
         // Breath of Life is the explicit ranged revival effect. No Animate Dead light.
         revivalTargets.clear();
         foreach (ref e; effects.breathOfLifes.data) {
@@ -495,7 +502,7 @@ struct DynamicLighting {
                     uint noise = (cast(uint)id*1664525u + cast(uint)st.frame)*2654435761u;
                     float activity = (building.flags & AdditionalBuildingFlags.occupied) ? 1.0f : 0.25f;
                     float flicker = 0.75f + (noise >> 17)/131072.0f;
-                    emitPersistent([cast(long)LightKind.shrine,1L,id,0L,0L],pos+Vector3f(0,0,3),color,activity*flicker,30);
+                    emitPersistent([cast(long)LightKind.shrine,1L,id,0L,0L],pos+Vector3f(0,0,3),color,activity*flicker,activity == 1.0f ? 50 : 30); // (0x43bdc8)
                 }
             }
         }

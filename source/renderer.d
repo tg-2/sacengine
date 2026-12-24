@@ -22,6 +22,7 @@ import trig_state: genericTriggerText, triggerResourceFilename;
 import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor;
 import util;
 import menutunnel: MenuTunnel;
+import ritualvisuals;
 import core.time: MonoTime;
 
 struct Camera{
@@ -315,23 +316,23 @@ struct Renderer(B){
 		SacVortex!B result;
 		result.loadTextures();
 		result.rimMeshes=typeof(return).createRimMeshes();
-		result.redRimMat=B.makeMaterial(B.shadelessMaterialBackend);
+		result.redRimMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
 		result.redRimMat.depthWrite=false;
 		result.redRimMat.blending=B.Blending.Additive;
 		result.redRimMat.energy=10.0f;
 		result.redRimMat.diffuse=result.redRim;
-		result.blueRimMat=B.makeMaterial(B.shadelessMaterialBackend);
+		result.blueRimMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
 		result.blueRimMat.depthWrite=false;
 		result.blueRimMat.blending=B.Blending.Additive;
 		result.blueRimMat.energy=10.0f;
 		result.blueRimMat.diffuse=result.blueRim;
 		result.centerMeshes=typeof(return).createCenterMeshes();
-		result.redCenterMat=B.makeMaterial(B.shadelessMaterialBackend);
+		result.redCenterMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
 		result.redCenterMat.depthWrite=false;
 		result.redCenterMat.blending=B.Blending.Additive;
 		result.redCenterMat.energy=1.0f;
 		result.redCenterMat.diffuse=result.redCenter;
-		result.blueCenterMat=B.makeMaterial(B.shadelessMaterialBackend);
+		result.blueCenterMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
 		result.blueCenterMat.depthWrite=false;
 		result.blueCenterMat.blending=B.Blending.Additive;
 		result.blueCenterMat.energy=1.0f;
@@ -360,6 +361,106 @@ struct Renderer(B){
 		self.buildingPortal.material.backend.setTransformationScaled(position,rotation,SacBuildingPortal!B.fadeScale(portal.radius,portal.fade),rc);
 		self.buildingPortal.getFrame(state.frame).render(rc);
 	}
+	// convert and desecration rituals (see ritualvisuals.d)
+	static void renderRituals(ref Effects!B effects,Renderer!B* self,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
+		auto materials=&self.ritual.materials;
+		auto batch=&self.meshBatch;
+		auto bones=&self.boneBatch;
+		void addBolt(RitualBoltParameters parameters,uint seed,int frame,Vector3f start,Vector3f end,Vector2f part){
+			if(!(part.x<part.y)||isNaN(start.x)||isNaN(end.x)) return;
+			auto mesh=self.ritual.getBolt(frame);
+			foreach(strand;0..parameters.numStrands){
+				Matrix4f[numRitualBoltSegments+1] pose;
+				ritualBoltPose(pose,parameters,seed,strand,frame,start,end,part.x,part.y);
+				bones.add(mesh,Matrix4f.identity,pose[],rc.information);
+			}
+		}
+		foreach(type;0..self.ritual.numTypes){
+			bool any=false;
+			foreach(ref ritual;effects.rituals.data) any|=ritual.type==type&&ritual.visualsStarted;
+			if(!any) continue;
+			{
+				auto material=materials.cloud[type];
+				material.bind(rc);
+				B.disableCulling();
+				scope(success) material.unbind(rc);
+				foreach(ref ritual;effects.rituals.data) if(ritual.type==type&&ritual.visualsStarted){
+					auto frame=ritual.visualFrame, alpha=ritualCloudAlpha(frame,ritual.visualStopFrame);
+					if(alpha<=0.0f) continue;
+					auto position=ritual.cloudPosition;
+					// the noise is fixed to the world and moves by one unit (1/320 cell) per frame along each axis
+					Vector3f phase;
+					foreach(k,ref x;phase.arrayof) x=fmod((position.arrayof[k]+frame)/320.0f,32.0f);
+					material.backend.setAlpha(alpha);
+					material.backend.setTransformation(position,Quaternionf.identity(),rc);
+					B.setRitualCloud(0.5f*(1.0f+alpha)*ritualCloudRadii,phase,info.camera.position-position,self.ritual.cloudTextureFrame(frame));
+					self.ritual.cloud.render(rc);
+				}
+			}
+			foreach(ref ritual;effects.rituals.data) if(ritual.type==type&&ritual.visualsStarted){
+				auto radius=ritualColumnRadius(ritual.visualFrame,ritual.visualStopFrame);
+				if(radius>0.0f) batch.add(self.ritual.getColumn(ritual.visualFrame),modelTransformationScaled(ritual.victimPosition,Quaternionf.identity(),Vector3f(radius,radius,ritualColumnHeight)));
+			}
+			batch.flush(materials.column[type],rc,false);
+			foreach(ref ritual;effects.rituals.data) if(ritual.type==type&&ritual.visualsStarted){
+				auto mesh=self.ritual.getStreamer(ritual.visualFrame);
+				foreach(k;0..numRitualStreamers){
+					Matrix4f[ritualStreamerLength] pose;
+					if(ritualStreamerPose(pose,ritual.visualSeed,k,ritual.visualFrame,ritual.visualStopFrame,ritual.victimPosition))
+						bones.add(mesh,Matrix4f.identity,pose[],rc.information);
+				}
+			}
+			bones.flush(materials.streamer[type],rc,false);
+			foreach(ref ritual;effects.rituals.data) if(ritual.type==type&&ritual.visualsStarted){
+				foreach(start;ritual.cloudBolts) if(start>=0){
+					auto part=RitualBolt(start,start+2*ritualCloudBoltFrames).visiblePart(ritual.frame,ritualCloudBoltFrames,ritualCloudBoltFrames);
+					addBolt(cloudBoltParameters,ritual.visualSeed+start,ritual.frame-start,ritualCloudBoltStart(ritual.visualSeed,start,ritual.cloudPosition),ritual.victimCenter,part);
+				}
+			}
+			bones.flush(materials.bolt[type],rc,false);
+			foreach(ref ritual;effects.rituals.data) if(ritual.type==type&&ritual.visualsStarted){
+				foreach(start;ritual.cloudBolts) if(start>=0){
+					auto age=ritual.frame-start-ritualCloudBoltFrames;
+					if(age<0||age>=ritualSparkLifetime) continue;
+					foreach(k;0..numRitualSparks){
+						RitualSprite spark;
+						if(ritualSpark(ritual.visualSeed,start,k,age,ritual.victimCenter,ritual.victimExtent,spark))
+							batch.add(self.ritual.sprites[spark.frame],modelSpriteTransformationScaled(spark.position,spark.size,rc));
+					}
+				}
+			}
+			batch.flush(materials.spark[type],rc);
+		}
+		foreach(ref ritual;effects.rituals.data) if(ritual.visualsStarted){
+			auto frame=ritual.visualFrame, stopFrame=ritual.visualStopFrame;
+			foreach(age;0..ritualSkullLifetime){
+				if(age>frame) break;
+				if(stopFrame>=0&&frame-age>stopFrame) continue;
+				RitualSprite skull;
+				if(ritualSkull(ritual.visualSeed,frame,age,ritual.victimPosition,skull))
+					batch.add(self.ritual.sprites[skull.frame],modelSpriteTransformationScaled(skull.position,skull.size,rc));
+			}
+		}
+		batch.flush(materials.skull,rc);
+		foreach(ref ritual;effects.rituals.data){
+			addBolt(victimBoltParameters,ritual.visualSeed+1,ritual.frame,ritual.victimCenter,ritual.victimCenter+Vector3f(0.0f,0.0f,30.0f),ritual.victimBolt.visiblePart(ritual.frame,6,6));
+			auto part=ritual.globeBolt.visiblePart(ritual.frame,15,15);
+			if(part.x<part.y&&ritual.targetWizard){
+				auto end=state.movingObjectReadById!(.center,()=>Vector3f.init)(ritual.targetWizard);
+				addBolt(globeBoltParameters,ritual.visualSeed+2,ritual.frame,ritual.vortex.position,end,part);
+			}
+		}
+		bones.flush(materials.lightning,rc,false);
+		foreach(ref ritual;effects.rituals.data){
+			foreach(k,ref beam;ritual.beams){
+				auto part=beam.visiblePart(ritual.frame,20,13);
+				if(!(part.x<part.y)) continue;
+				auto start=state.movingObjectReadById!(.needlePosition,()=>Vector3f.init)(ritual.sacDoctors[k]);
+				addBolt(beamParameters,ritual.visualSeed+3+cast(int)k,ritual.frame,start,ritual.victimCenter,part);
+			}
+		}
+		bones.flush(materials.beam,rc,false);
+	}
 	SacTether!B createTether(){
 		auto texture=typeof(return).loadTexture();
 		auto mat=B.makeMaterial(B.shadelessBoneMaterialBackend);
@@ -382,6 +483,38 @@ struct Renderer(B){
 		return SacGuardianTether!B(texture,mat,frames);
 	}
 	SacGuardianTether!B guardianTether;
+	SacRitual!B createRitual(){
+		SacRitual!B result;
+		B.Material make(B.MaterialBackend backend,int blending,float energy,string texture){
+			auto mat=B.makeMaterial(backend);
+			mat.depthWrite=false;
+			mat.blending=blending;
+			mat.energy=energy;
+			mat.diffuse=typeof(result).loadTexture(texture);
+			return mat;
+		}
+		with(result.materials){
+			static immutable columnTextures=["scyl","dcyl"], cloudTextures=["scld","dcld"], streamerTextures=["sacs","dess"];
+			static immutable boltTextures=["sltn","dltn"], sparkTextures=["sspk","dspk"];
+			foreach(type;0..result.numTypes){
+				column[type]=make(B.shadelessMaterialBackend,B.Blending.Additive,5.0f,columnTextures[type]);
+				cloud[type]=make(B.ritualCloudMaterialBackend,B.Blending.Transparent,5.0f,cloudTextures[type]);
+				streamer[type]=make(B.shadelessBoneMaterialBackend,B.Blending.Additive,10.0f,streamerTextures[type]);
+				bolt[type]=make(B.shadelessBoneMaterialBackend,B.Blending.Additive,15.0f,boltTextures[type]);
+				spark[type]=make(B.shadelessMaterialBackend,B.Blending.Additive,10.0f,sparkTextures[type]);
+			}
+			skull=make(B.shadelessMaterialBackend,B.Blending.Additive,5.0f,"skul");
+			lightning=make(B.shadelessBoneMaterialBackend,B.Blending.Additive,15.0f,"ltng");
+			beam=make(B.shadelessBoneMaterialBackend,B.Blending.Additive,15.0f,"ltn2");
+		}
+		result.columns=result.createColumns();
+		result.cloud=result.createCloud();
+		result.streamers=result.createStreamers();
+		result.bolts=result.createBolts();
+		result.sprites=result.createSprites();
+		return result;
+	}
+	SacRitual!B ritual;
 	SacLightning!B createLightning(){
 		auto texture=typeof(return).loadTexture();
 		auto mat=B.makeMaterial(B.shadelessBoneMaterialBackend);
@@ -1165,6 +1298,7 @@ struct Renderer(B){
 		buildingPortal=createBuildingPortal();
 		tether=createTether();
 		guardianTether=createGuardianTether();
+		ritual=createRitual();
 		lightning=createLightning();
 		wrath=createWrath();
 		rock=new SacObject!B("extracted/models/MODL.WAD!/rock.MRMC/rock.MRMM");
@@ -1846,63 +1980,41 @@ struct Renderer(B){
 					}
 					batch.flush(material,rc);
 				}
-				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCastings.length||objects.rituals.length)){
-					auto batch=&self.meshBatch;
-					auto centerMat=self.vortex.redCenterMat;
-					void renderRedCenter(ref RedVortex vortex){
-						auto mesh=self.vortex.getCenterFrame(vortex.frame%self.vortex.numRimFrames);
-						batch.add(mesh,modelSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc));
+				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCastings.length||objects.sacDocCarries.length||objects.rituals.length)){
+					auto bones=&self.boneBatch;
+					void addVortex(bool center)(Vector3f position,Vector2f size,float alpha,int frame){
+						if(isNaN(position.x)||size.x<=0.0f||size.y<=0.0f) return;
+						auto rings=RedVortex.ringSizes(frame);
+						Matrix4f[3] pose;
+						foreach(i,ref x;pose) x=scaleMatrix(Vector3f(size.x*rings[i].x,size.y*rings[i].y,1.0f));
+						auto model=modelSpriteTransformation(position,rc);
+						static if(center) bones.add(self.vortex.getCenterFrame(frame),model,pose[1..2],rc.information,alpha);
+						else bones.add(self.vortex.getRimFrame(frame),model,pose[],rc.information,alpha);
 					}
-					auto rimMat=self.vortex.redRimMat;
-					void renderRedRim(ref RedVortex vortex){
-						auto mesh=self.vortex.getRimFrame(vortex.frame%self.vortex.numRimFrames);
-						batch.add(mesh,modelSpriteTransformationScaled(vortex.position,vortex.scale*vortex.radius,rc));
+					void addRed(bool center)(){
+						foreach(ref casting;objects.sacDocCastings.data) with(casting.vortex) addVortex!center(position,size,scale,frame);
+						foreach(ref ritual;objects.rituals.data) with(ritual.vortex) addVortex!center(position,size,scale,frame);
 					}
-					foreach(j;0..objects.sacDocCastings.length) renderRedCenter(objects.sacDocCastings[j].vortex);
-					foreach(j;0..objects.rituals.length) if(!isNaN(objects.rituals[j].vortex.position.x)) renderRedCenter(objects.rituals[j].vortex);
-					batch.flush(centerMat,rc);
-					foreach(j;0..objects.sacDocCastings.length) renderRedRim(objects.sacDocCastings[j].vortex);
-					foreach(j;0..objects.rituals.length) if(!isNaN(objects.rituals[j].vortex.position.x)) renderRedRim(objects.rituals[j].vortex);
-					batch.flush(rimMat,rc);
+					addRed!true();
+					bones.flush(self.vortex.redCenterMat,rc,false);
+					addRed!false();
+					bones.flush(self.vortex.redRimMat,rc,false);
+					void addBlue(bool center)(){
+						foreach(ref carry;objects.sacDocCarries.data){
+							if(!carry.creature||!carry.status.among(SacDocCarryStatus.move,SacDocCarryStatus.shrinking)) continue;
+							alias H=Vector3f[2];
+							auto hitbox=state.movingObjectReadById!((ref objects,i)=>objects.hitbox(i),()=>H.init)(carry.creature);
+							auto length=boxSize(hitbox).length, scale=carry.vortexScale;
+							addVortex!center(boxCenter(hitbox),0.65f*length*Vector2f(1.1f*scale^^2,0.9f*scale),scale,carry.frame); // TODO: size
+						}
+					}
+					addBlue!true();
+					bones.flush(self.vortex.blueCenterMat,rc,false);
+					addBlue!false();
+					bones.flush(self.vortex.blueRimMat,rc,false);
 				}
+				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.rituals.length) renderRituals(objects,self,state,info,rc);
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.sacDocCarries.length){
-					auto getPositionAndScaleForId(int id,float scale){
-						alias H=Vector3f[2];
-						auto hitbox=state.movingObjectReadById!((ref objects,i)=>objects.hitbox(i),()=>H.init)(id);
-						auto size=boxSize(hitbox);
-						return tuple(boxCenter(hitbox),scale*0.65f*Vector3f(1.1f*size.length,0.9f*size.length,0.0f)); // TODO
-					}
-					auto batch=&self.meshBatch;
-					auto centerMat=self.vortex.blueCenterMat;
-					void renderBlueCenter(Vector3f position,Vector3f scale,int frame){
-						if(isNaN(position.x)) return;
-						auto mesh=self.vortex.getCenterFrame(frame%self.vortex.numRimFrames);
-						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
-					}
-					void renderBlueCenterForId(int id,float scale,int frame){
-						if(!id) return;
-						return renderBlueCenter(getPositionAndScaleForId(id,scale).expand,frame);
-					}
-					auto rimMat=self.vortex.blueRimMat;
-					void renderBlueRim(Vector3f position,Vector3f scale,int frame){
-						if(isNaN(position.x)) return;
-						auto mesh=self.vortex.getRimFrame(frame%self.vortex.numRimFrames);
-						batch.add(mesh,modelSpriteTransformationScaled(position,scale,rc));
-					}
-					void renderBlueRimForId(int id,float scale,int frame){
-						if(!id) return;
-						return renderBlueRim(getPositionAndScaleForId(id,scale).expand,frame);
-					}
-					foreach(j;0..objects.sacDocCarries.length)
-						if(objects.sacDocCarries[j].status.among(SacDocCarryStatus.move,SacDocCarryStatus.shrinking))
-							renderBlueCenterForId(objects.sacDocCarries[j].creature,objects.sacDocCarries[j].vortexScale,objects.sacDocCarries[j].frame);
-					batch.flush(centerMat,rc);
-					foreach(j;0..objects.sacDocCarries.length)
-						if(objects.sacDocCarries[j].status.among(SacDocCarryStatus.move,SacDocCarryStatus.shrinking))
-							renderBlueRimForId(objects.sacDocCarries[j].creature,objects.sacDocCarries[j].vortexScale,objects.sacDocCarries[j].frame);
-					batch.flush(rimMat,rc);
-				}
-				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.sacDocCarries.length||objects.rituals.length)){
 					auto material=self.tether.material;
 					auto bones=&self.boneBatch;
 					scope(success) bones.flush(material,rc,false);
@@ -1920,7 +2032,6 @@ struct Renderer(B){
 						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information,float.nan,energy);
 					}
 					foreach(j;0..objects.sacDocCarries.length) renderTether(objects.sacDocCarries[j].tether,objects.sacDocCarries[j].frame);
-					foreach(j;0..objects.rituals.length) foreach(k;0..4) renderTether(objects.rituals[j].tethers[k],objects.rituals[j].frame);
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.guardians.length){
 					auto material=self.guardianTether.material;
@@ -2057,7 +2168,6 @@ struct Renderer(B){
 					    objects.chainLightningCastingEffects.length||
 					    objects.soulWindEffects.length||
 					    objects.cagePulls.length||
-					    objects.rituals.length||
 					    objects.styxBolts.length||
 					    objects.deathEffects.length)
 				){
@@ -2133,19 +2243,6 @@ struct Renderer(B){
 						if(frame<travelDelay) β=frame/float(travelDelay);
 						auto bolts=(&objects.cagePulls[j].bolt)[0..1];
 						renderBolts!(totalFrames,0.75f)(bolts,start,end,frame,α,β);
-					}
-					foreach(j;0..objects.rituals.length){
-						auto frame=objects.rituals[j].frame;
-						if(!isNaN(objects.rituals[j].altarBolts[0].displacement[0].x)){
-							auto start=state.staticObjectReadById!((ref objects,i)=>objects.positions[i]+Vector3f(0.0f,0.0f,60.0f),()=>Vector3f.init)(objects.rituals[j].shrine);
-							auto end=state.movingObjectReadById!(.center,()=>Vector3f.init)(objects.rituals[j].creature);
-							if(!isNaN(end.x)&&!isNaN(start.x)) renderBolts!(Lightning!B.totalFrames)(objects.rituals[j].altarBolts[],start,end,frame,0.0f,1.0f);
-						}
-						if(objects.rituals[j].targetWizard){
-							auto start=objects.rituals[j].vortex.position;
-							auto end=state.movingObjectReadById!(.center,()=>Vector3f.init)(objects.rituals[j].targetWizard);
-							if(!isNaN(end.x)&&!isNaN(start.x)) renderBolts!(Lightning!B.totalFrames)(objects.rituals[j].desecrateBolts[],start,end,frame,0.0f,1.0f);
-						}
 					}
 					foreach(j;0..objects.styxBolts.length){
 						auto start=objects.styxBolts[j].position;

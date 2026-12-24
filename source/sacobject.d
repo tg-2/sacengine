@@ -16,6 +16,7 @@ alias Tuple=std.typecons.Tuple;
 import dlib.math.portable;
 import std.exception, std.algorithm, std.range, std.path;
 import state:updateFPS,updateAnimFactor;
+import ritualvisuals: ritualStreamerLength,numRitualBoltSegments;
 
 enum animFPS=30;
 
@@ -4192,59 +4193,61 @@ struct SacVortex(B){
 		blueRim=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/ltn2.TXTR"));
 		blueCenter=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/vtx3.TXTR"));
 	}
-	B.Mesh[] rimMeshes;
-	static B.Mesh[] createRimMeshes(){
+	// three rings of 12 points in the plane facing the camera (SACPRIM, Game3d.dll 0x1600ee50), one bone per ring; the
+	// center is a disk within the second ring
+	enum numSegments=12;
+	B.BoneMesh[] rimMeshes;
+	static B.BoneMesh[] createRimMeshes(){
 		enum nU=4,nV=4;
-		auto meshes=new B.Mesh[](nU*nV);
+		auto meshes=new B.BoneMesh[](nU*nV);
 		foreach(t,ref mesh;meshes){
-			enum resolution=32;
-			enum numSegments=16*resolution;
-			enum textureMultiplier=1.0f/resolution;
-			auto numVertices=3*numSegments,numFaces=2*2*numSegments;
-			mesh=B.makeMesh(numVertices,numFaces);
-			int u=cast(int)t%nU,v=cast(int)t/nU;
-			int curNumFaces=0;
-			void addFace(uint[3] face...){
-				mesh.indices[curNumFaces++]=face;
-			}
-			enum thickness=0.35f;
+			mesh=B.makeBoneMesh(3*numSegments,2*2*numSegments);
+			auto u=t%nU, v=t/nU;
+			enum inset=0.5f/64.0f;
 			foreach(i;0..numSegments){
-				auto top=3*i,middle=3*i+1,bottom=3*i+2;
-				auto alpha=2*pi!float*i/numSegments;
-				auto direction=Vector2f(cos(alpha),sin(alpha));
-				mesh.vertices[top]=Vector3f(direction.x,direction.y,0.0f);
-				mesh.vertices[middle]=Vector3f((1.0f-0.5f*thickness)*direction.x,(1.0f-0.5f*thickness)*direction.y,0.0f);
-				mesh.vertices[bottom]=Vector3f((1.0f-thickness)*direction.x,(1.0f-thickness)*direction.y,0.0f);
-				float zigzag(float x,float a,float b){
-					auto α=fmod(x,1);
-					if(cast(int)x&1) α=1-α;
-					return (1-α)*a+α*b;
+				auto φ=2.0f*pi!float*i/numSegments;
+				foreach(ring;0..3){
+					setVertex(mesh,3*i+ring,Vector3f(sin(φ),cos(φ),0.0f),ring,Vector2f((u+(i&1?1.0f-inset:inset))/nU,(v+(ring==1?1.0f-inset:inset))/nV));
 				}
-				enum offset=1.0f/64.0f;
-				auto x=zigzag(i*textureMultiplier,1.0f/nU*(u+offset),1.0f/nU*(u+1.0f-offset));
-				mesh.texcoords[top]=Vector2f(x,1.0f/nV*(v+offset));
-				mesh.texcoords[bottom]=mesh.texcoords[top];
-				mesh.texcoords[middle]=Vector2f(x,1.0f/nV*(v+1.0f-offset));
-				int next(int id){ return (id+3)%numVertices; }
-				addFace(top,next(top),middle);
-				addFace(next(top),next(middle),middle);
-				addFace(bottom,middle,next(bottom));
-				addFace(next(bottom),middle,next(middle));
+				foreach(ring;0..2){
+					uint a=3*i+ring, b=3*((i+1)%numSegments)+ring;
+					mesh.indices[4*i+2*ring]=[a,a+1,b];
+					mesh.indices[4*i+2*ring+1]=[b,a+1,b+1];
+				}
 			}
-			assert(numFaces==2*2*numSegments);
-			mesh.normals[]=Vector3f(0.0f, 0.0f, 0.0f);
-			B.finalizeMesh(mesh);
+			mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+			B.finalizeBoneMesh(mesh);
 		}
 		return meshes;
 	}
-	enum numRimFrames=16*updateAnimFactor;
-	B.Mesh getRimFrame(int i){ return rimMeshes[i/updateAnimFactor]; }
-	B.Mesh[] centerMeshes;
-	static B.Mesh[] createCenterMeshes(){
-		return makeSpriteMeshes!B(4,4,2.0f,2.0f);
+	private static void setVertex(B.BoneMesh mesh,uint index,Vector3f position,uint bone,Vector2f texcoord){
+		foreach(l;0..3){
+			mesh.vertices[l][index]=position;
+			mesh.boneIndices[index][l]=bone;
+		}
+		mesh.weights[index]=Vector3f(1.0f,0.0f,0.0f);
+		mesh.texcoords[index]=texcoord;
 	}
-	enum numCenterFrames=16*updateAnimFactor;
-	B.Mesh getCenterFrame(int i){ return centerMeshes[i/updateAnimFactor]; }
+	B.BoneMesh getRimFrame(int i){ return rimMeshes[i/5%$]; } // 0.2 frames per tick
+	B.BoneMesh[] centerMeshes;
+	static B.BoneMesh[] createCenterMeshes(){
+		enum nU=4,nV=4;
+		auto meshes=new B.BoneMesh[](nU*nV);
+		foreach(t,ref mesh;meshes){
+			mesh=B.makeBoneMesh(numSegments+1,numSegments);
+			auto center=Vector2f((t%nU+0.5f)/nU,(t/nU+0.5f)/nV);
+			foreach(i;0..numSegments){
+				auto φ=2.0f*pi!float*i/numSegments;
+				setVertex(mesh,i,Vector3f(sin(φ),cos(φ),0.0f),0,center+Vector2f(0.5f/nU*sin(φ),0.5f/nV*cos(φ)));
+				mesh.indices[i]=[numSegments,(i+1)%numSegments,i];
+			}
+			setVertex(mesh,numSegments,Vector3f(0.0f,0.0f,0.0f),0,center);
+			mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+			B.finalizeBoneMesh(mesh);
+		}
+		return meshes;
+	}
+	B.BoneMesh getCenterFrame(int i){ return centerMeshes[3*i/10%$]; } // 0.3 frames per tick
 }
 
 struct SacBuildingPortal(B){
@@ -4640,6 +4643,101 @@ struct SacTether(B){
 		enum nU=4,nV=4;
 		return makeLineMeshes!B(numSegments,nU,nV,0.0f,0.3f,true);
 	}
+}
+
+// Convert and desecration rituals (see ritualvisuals.d). The textures depend only on the spell: tags "lyct" (column),
+// "dlct" (cloud), "xtSt" (streamers), "ntlt" (bolts) and "KPSt" (sparks) of sacc.SPEL and sacu.SPEL.
+struct SacRitual(B){
+	enum numTypes=2; // RitualType: convert, desecrate
+	static struct Materials{ B.Material[numTypes] column,cloud,streamer,bolt,spark; B.Material skull,lightning,beam; }
+	Materials materials;
+	static B.Texture loadTexture(string name){
+		static immutable main=["skul","ltn2"];
+		if(main.canFind(name)) return B.makeTexture(loadTXTR(text("extracted/main/MAIN.WAD!/bits.FLDR/",name,".TXTR")));
+		return B.makeTexture(loadTXTR(text("extracted/charlie/Bloo.WAD!/",name=="ltng"?"Stra":"Misc",".FLDR/txtr.FLDR/",name,".TXTR")));
+	}
+
+	// cylinder (RINGEXP, Game3d.dll 0x16023330) with radius 1 and height 1, 16 texture frames
+	B.Mesh[] columns;
+	B.Mesh getColumn(int frame){ return columns[frame/2%$]; }
+	static B.Mesh[] createColumns(){
+		enum nU=4,nV=4,numSegments=16,numRows=5;
+		auto meshes=new B.Mesh[](nU*nV);
+		foreach(t,ref mesh;meshes){
+			auto u=t%nU, v=t/nU;
+			mesh=B.makeMesh(numRows*(numSegments+1),2*(numRows-1)*numSegments);
+			foreach(i;0..numRows){
+				static immutable float[numRows] textureV=[0.0f,0.5f,1.0f,0.5f,0.0f];
+				foreach(j;0..numSegments+1){
+					auto φ=2.0f*pi!float*j/numSegments;
+					auto vertex=i*(numSegments+1)+j;
+					mesh.vertices[vertex]=Vector3f(-sin(φ),cos(φ),float(i)/(numRows-1)-0.5f);
+					mesh.texcoords[vertex]=Vector2f((u+atlasInset(j&1,64))/nU,(v+atlasInset(textureV[i],64))/nV);
+				}
+			}
+			gridFaces(mesh.indices,0,numRows-1,numSegments);
+			mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+			B.finalizeMesh(mesh);
+		}
+		return meshes;
+	}
+
+	// unit sphere for the cloud (CLOUDPRIM, Game3d.dll 0x1600fff0, GenerateSphereUV 0x16022590)
+	B.Mesh cloud;
+	static B.Mesh createCloud(){
+		enum numColumns=40,numRings=17;
+		auto mesh=B.makeMesh(numRings*numColumns+2,2*numRings*(numColumns-1));
+		foreach(i;0..numRings){
+			auto progress=(i+1.0f)/(numRings+1), θ=pi!float*progress, r=min(progress,1.0f-progress);
+			foreach(j;0..numColumns){
+				auto φ=2.0f*pi!float*j/(numColumns-1);
+				mesh.vertices[i*numColumns+j]=Vector3f(-sin(θ)*sin(φ),sin(θ)*cos(φ),cos(θ));
+				mesh.texcoords[i*numColumns+j]=r*Vector2f(-sin(φ),cos(φ));
+			}
+		}
+		auto top=numRings*numColumns, bottom=top+1;
+		mesh.vertices[top]=Vector3f(0.0f,0.0f,1.0f);
+		mesh.vertices[bottom]=Vector3f(0.0f,0.0f,-1.0f);
+		mesh.texcoords[top]=Vector2f(0.0f,0.0f);
+		mesh.texcoords[bottom]=Vector2f(0.0f,0.0f);
+		gridFaces(mesh.indices,0,numRings-1,numColumns-1);
+		auto faces=mesh.indices[2*(numRings-1)*(numColumns-1)..$];
+		foreach(j;0..numColumns-1){
+			faces[2*j]=[top,j,j+1];
+			faces[2*j+1]=[bottom,(numRings-1)*numColumns+j+1,(numRings-1)*numColumns+j];
+		}
+		mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+		B.finalizeMesh(mesh);
+		return mesh;
+	}
+	// texture frame (center, size) of the cloud: 25 frames of 51 texels, 15 per second
+	static Vector4f cloudTextureFrame(int frame){
+		auto f=frame/4%25;
+		return Vector4f((f%5+0.5f)*51.0f/256.0f,(f/5+0.5f)*51.0f/256.0f,50.0f/256.0f,50.0f/256.0f);
+	}
+	static void gridFaces(uint[3][] faces,uint start,int numRows,int numColumns){
+		foreach(i;0..numRows){
+			foreach(j;0..numColumns){
+				auto a=start+i*(numColumns+1)+j, b=a+numColumns+1;
+				faces[2*(i*numColumns+j)]=[a,b,a+1];
+				faces[2*(i*numColumns+j)+1]=[a+1,b,b+1];
+			}
+		}
+	}
+	// texture coordinate within a frame, half a texel away from its border
+	static float atlasInset(float x,int size){ return (0.5f+x*(size-1))/size; }
+
+	// streamers: 8 frames, 15 per second, the texture extends over the whole streamer
+	B.BoneMesh[] streamers;
+	B.BoneMesh getStreamer(int frame){ return streamers[frame/4%$]; }
+	static B.BoneMesh[] createStreamers(){ return makeLineMeshes!B(ritualStreamerLength-1,1,8,0.0f,1.0f,false,true,false); }
+	// bolts and beams: 16 frames, 30 per second
+	B.BoneMesh[] bolts;
+	B.BoneMesh getBolt(int frame){ return bolts[frame/2%$]; }
+	static B.BoneMesh[] createBolts(){ return makeLineMeshes!B(numRitualBoltSegments,4,4,0.0f,1.0f,false); }
+	// skulls and sparks
+	B.Mesh[] sprites;
+	static B.Mesh[] createSprites(){ return makeSpriteMeshes!B(4,4,1.0f,1.0f); }
 }
 
 struct SacGuardianTether(B){

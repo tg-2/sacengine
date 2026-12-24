@@ -332,6 +332,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Sac
 void serialize(alias sink,B)(ref SacDocCarry!B sacDocCarry){ serializeStruct!sink(sacDocCarry); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==SacDocCarry!B)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink)(ref RitualBolt ritualBolt){ serializeStruct!sink(ritualBolt); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==RitualBolt)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(ref Ritual!B ritual){ serializeStruct!sink(ritual); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Ritual!B)){ deserializeStruct(result,state,data); }
 
