@@ -1249,6 +1249,7 @@ bool convertOrder(B)(TrigOrder trigOrder,int side,out Order order,ref TriggerRun
 		auto id=resolveAtNtt(atNtt,side,state);
 		if(id==0) return false;
 		order=Order(command,nttOrderTarget(id,position,state));
+		order.follow=command==CommandType.move; // original: 0x4785a1, order 3 for objects, order 2 for markers
 	}else{
 		if(command==CommandType.retreat) command=CommandType.guardArea;
 		order=Order(command,OrderTarget(TargetType.terrain,0,position));

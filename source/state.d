@@ -375,6 +375,7 @@ struct Order{
 	float targetFacing=0.0f;
 	auto formationOffset=Vector2f(0.0f,0.0f);
 	char[4] spellTag; // trigger-issued cast orders
+	bool follow=false; // trigger-issued move orders to an object
 }
 
 Vector3f getTargetPosition(B)(ref Order order,ObjectState!B state){
@@ -16703,6 +16704,17 @@ bool usePanicAbility(B)(ref MovingObject!B object,ObjectState!B state){
 	return object.useAbility(ability,OrderTarget(TargetType.creature,object.id,object.position),state);
 }
 
+// trigger order "go to" an object (original: order 3, 0x46dfd6): the creature stops 10 from the bounding sphere of the object and
+// follows it until it gets another order. unlike when guarding (order 5), it does not look for enemies (0x493dc3)
+void updateFollow(B)(ref MovingObject!B object,ObjectState!B state){
+	auto targetId=object.creatureAI.order.target.id;
+	if(targetId==object.id||!state.isValidTarget(targetId)) return object.clearOrder(state);
+	auto positionRadius=state.objectById!((ref obj)=>tuple(obj.position,obj.boundingRadius))(targetId);
+	object.creatureAI.order.target.position=positionRadius[0];
+	if(!object.moveWithinRange(positionRadius[0],positionRadius[1]+retreatDistance,state)&&!object.stop(float.init,state))
+		object.unqueueOrder(state);
+}
+
 void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 	if(!requiresAI(object.creatureState.mode)) return;
 	if(object.creatureStats.effects.oiled) return;
@@ -16777,6 +16789,10 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 			}else object.clearOrder(state);
 			break;
 		case CommandType.move:
+			if(object.creatureAI.order.follow){
+				object.updateFollow(state);
+				break;
+			}
 			auto targetPosition=object.creatureAI.order.getTargetPosition(state);
 			if(!object.moveTo(targetPosition,object.creatureAI.order.targetFacing,state,true,false,true,0,false,true))
 				object.clearOrder(state);
