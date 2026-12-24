@@ -991,8 +991,9 @@ final class SacBuilding(B){
 	bool isPeasantShelter(){
 		return !!(bldg.header.flags&BldgFlags.shelter)||isAltar;
 	}
-	bool hasPortal(){
-		return bldg.header.numComponents==1&&bldg.components[0].spell=="hcra";
+	Vector3f flamePosition(){
+		auto offset=bldg.flamePosition;
+		return Vector3f(offset[0],offset[1],offset[2]);
 	}
 	Vector3f victimPosition(){
 		auto offset=bldg.victimPosition;
@@ -1375,6 +1376,7 @@ enum ParticleType{
 	bloodDrop,
 	gibCloud,
 	corpseFire,
+	darkSmoke,
 	dustCloud,
 	poisonCloud,
 	steamCloud,
@@ -1392,6 +1394,20 @@ enum ParticleKind{
 	relative,
 	relativeTwirl,
 	decaying, // shrink, fade out and animate once over the lifetime (original PARTICLESYSTEM style)
+}
+
+// black, with the alpha that darkens the background (blended in linear color space) as subtracting the glow in the
+// original does (in display color space)
+import dlib.image: SuperImage;
+SuperImage darkeningImage(SuperImage glow){
+	import dlib.image: image;
+	auto result=image(glow.width,glow.height,4);
+	auto n=glow.channels;
+	foreach(i;0..glow.width*glow.height){
+		result.data[4*i..4*i+3]=0;
+		result.data[4*i+3]=cast(ubyte)(255.0f*(1.0f-(1.0f-glow.data[n*i]/255.0f)^^2.2f)+0.5f);
+	}
+	return result;
 }
 
 final class SacParticle(B){
@@ -1446,7 +1462,7 @@ final class SacParticle(B){
 				return false;
 			case blood:
 				return true;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
 				return false; // has its own motion, see updateParticles
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return true;
@@ -1486,7 +1502,7 @@ final class SacParticle(B){
 				return ParticleKind.relative;
 			case hoverBlood,blood,locustBlood,locustDebris:
 				return ParticleKind.standard;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
 				return ParticleKind.decaying;
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return ParticleKind.standard;
@@ -1863,6 +1879,15 @@ final class SacParticle(B){
 				texture=B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Misc.FLDR/txtr.FLDR/pkup.TXTR"));
 				meshes=makeSpriteMeshes!B(4,4,width,height);
 				break;
+			case darkSmoke:
+				// original: material flags 0x1a010401. The renderer DLL is missing, but the colors of these particles fade to
+				// black instead of fading out, so the glow darkens what is behind it (zero, one minus source color).
+				width=height=1.0f; // particle scale is the full width of the sprite
+				this.energy=1.0f;
+				texture=B.makeTexture(darkeningImage(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/fb_g.TXTR")));
+				auto frames=makeSpriteMeshes!B(3,3,width,height,255.0f/256.0f,255.0f/256.0f);
+				foreach(i;0..4) meshes~=frames; // (animates four times over the lifetime)
+				break;
 			// clouds and sparks of spells cast by triggers
 			case dustCloud,poisonCloud,steamCloud:
 				width=height=1.0f; // particle scale is the full width of the sprite
@@ -2035,7 +2060,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.5f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return 1.0f;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
 				return 1.0f; // decaying particles fade with their lifetime, see renderer
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.5f*numFrames))^^2);
@@ -2097,7 +2122,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing: // (each one shrinks linearly to 0.25 to 0.5 of its size)
 				return 0.375f+0.625f*min(1.0f,lifetime/(1.5f*updateFPS));
-			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
+			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke:
 				return 1.0f;
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
@@ -4227,9 +4252,10 @@ struct SacBuildingPortal(B){
 	B.Material material;
 	B.Mesh[] frames;
 	enum numFrames=8*updateFPS; // seamless for the representative phase rates below
-	enum fadeRadius=15.0f; // arch.SPEL overrides PortalRun's generic radius of 6.
-	static Vector3f fadeScale(float fade){
-		return Vector3f(fade,fade,1.0f); // PortalRun scales radii and XY offsets, but not Z.
+	enum fadeRadius=15.0f; // of the meshes (as arch.SPEL)
+	static Vector3f fadeScale(float radius,float fade){
+		auto scale=radius/fadeRadius*fade;
+		return Vector3f(scale,scale,1.0f); // PortalRun scales radii and XY offsets, but not Z.
 	}
 
 	static B.Texture loadTexture(){

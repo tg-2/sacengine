@@ -4,9 +4,9 @@
 module widgetrenderer;
 
 import dlib.math;
-import std.algorithm: max;
+import std.algorithm: min, max;
 import util;
-import state, sacobject, sacmap;
+import state, sacobject, sacmap, meshbatch;
 import particlecache: TerrainMapTable;
 
 struct WidgetRenderer(B){
@@ -121,6 +121,31 @@ struct StaticRenderer(B){
 		if((objects.flagss[j]&StaticObjectFlags.hovering)&&p.z!=q.z) return true;
 		if(objects.rotations[j].vectorof.arrayof!=group.rotations[j].vectorof.arrayof) return true;
 		return objects.scales[j]!=group.scales[j];
+	}
+
+	MorphBatch!B morphBatch;
+	// models with several frames (e.g. the megalith of Marduk), each object in its own pose (componentPose)
+	void drawMorphing(RenderMode mode,T)(ref T objects,ObjectState!B state,int renderSide,B.RenderContext rc){
+		auto sacObject=objects.sacObject;
+		foreach(i,material;rc.shadowMode?sacObject.shadowMaterials:sacObject.materials){
+			if(!material) continue;
+			auto blending=B.blending(material);
+			if((mode==RenderMode.transparent)!=(blending==B.Blending.Additive||blending==B.Blending.Transparent)) continue;
+			if(rc.shadowMode&&blending==B.Blending.Additive) continue;
+			foreach(j;0..objects.length){
+				auto position=objects.positions[j];
+				if(state.fogOfWar3d){
+					auto fogSide=state.buildingById!((ref b)=>b.side,()=>-1)(objects.buildingIds[j]);
+					if(fogSide!=renderSide&&!state.positionExploredBySide(renderSide,position)) continue;
+				}
+				auto id=objects.ids[j];
+				auto pose=componentPose(id,state);
+				auto last=cast(int)sacObject.meshes.length-1;
+				auto mesh1=sacObject.meshes[min(pose.frame1,last)][i],mesh2=sacObject.meshes[min(pose.frame2,last)][i];
+				morphBatch.add(mesh1,mesh2,pose.progress,modelTransformationScaled(position,objects.rotations[j],objects.scales[j]*Vector3f(1.0f,1.0f,1.0f)),float.nan,float.nan,Vector4f(2.0f,id>>16,id&((1<<16)-1),1.0f));
+			}
+			morphBatch.flush(material,rc,false);
+		}
 	}
 
 	// draws the objects (StaticObjects!(B,RenderMode.opaque)) as the per-object loop in renderNTTs would;

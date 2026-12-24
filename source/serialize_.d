@@ -290,6 +290,24 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Bui
 void serialize(alias sink)(ref BuildingPortalEffect buildingPortal){ serializeStruct!sink(buildingPortal); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==BuildingPortalEffect)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink,B)(ref MiniVolcano!B miniVolcano){ serializeStruct!sink(miniVolcano); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==MiniVolcano!B)){ deserializeStruct(result,state,data); }
+
+void serialize(alias sink,B)(ref PyrodraulicDynamo!B dynamo){ serializeStruct!sink(dynamo); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==PyrodraulicDynamo!B)){ deserializeStruct(result,state,data); }
+
+void serialize(alias sink,B)(ref Megalith!B megalith){ serializeStruct!sink(megalith); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Megalith!B)){ deserializeStruct(result,state,data); }
+
+void serialize(alias sink,B)(ref PusWart!B pusWart){ serializeStruct!sink(pusWart); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==PusWart!B)){ deserializeStruct(result,state,data); }
+
+void serialize(alias sink)(ref MegalithStrut strut){ serializeStruct!sink(strut); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==MegalithStrut)){ deserializeStruct(result,state,data); }
+
+void serialize(alias sink)(ref ModelPose pose){ serializeStruct!sink(pose); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==ModelPose)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink)(ref GhostKill ghostKill){ serializeStruct!sink(ghostKill); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==GhostKill)){ deserializeStruct(result,state,data); }
 

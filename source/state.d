@@ -2920,6 +2920,8 @@ alias particleFunctions=AliasSeq!(
 	firewalkFlameParticles,
 	fireformParticles,
 	corpseFadeParticles,
+	miniVolcanoParticles,
+	dynamoSmokeParticles,
 );
 
 // random numbers for the particles of an emission (not part of the game state)
@@ -3709,9 +3711,154 @@ struct ManaDrain(B){
 	int timer;
 }
 struct BuildingDestruction{ int id; }
-struct BuildingPortalEffect{
+// Effects that the original runs as spells of building components (BldgComponent.spell), see startComponentSpells.
+// building.activeValue ("Set structure active level", field 0x4fc) controls all of them.
+struct BuildingPortalEffect{ // PortalRun 0x43ef50
 	int building;
+	float radius=15.0f;
 	float fade=0.0f;
+	bool closing=false; // active level 0 closes the portal for good; it is only hidden at the other levels except 1
+}
+struct MiniVolcano(B){ // MiniVolcanoRun 0x43e3e0
+	int building;
+	SacSpell!B spell;
+	int eruptionFrame=eruptionFrames; // since the start of the eruption
+	int timer=0;
+	int particleEmitter=0; // particle emitter handle (miniVolcanoParticles)
+	enum eruptionFrames=5*updateFPS;
+	enum retryFrames=updateFPS/2;
+}
+enum DynamoStatus{
+	idle,
+	start,
+	stroke,
+	impact,
+	pause,
+}
+struct PyrodraulicDynamo(B){ // PyroDynamoRun 0x43ce20, DynamoSmokeRun 0x43d140
+	int building;
+	int piston; // component
+	SacSpell!B spell;
+	auto status=DynamoStatus.idle;
+	int frame=0; // of the stroke or the pause
+	int[2] particleEmitters=0; // particle emitter handles (dynamoSmokeParticles)
+	enum strokeHeight=30.0f;
+}
+// Keyframe animations between the frames of a building model (original: MORPHANIM, played by MRMINSTANCE::RunMorph,
+// game3d.dll 0x1601e0d0, at half speed for all buildings).
+struct ModelAnimation{
+	static struct Key{ int time,frame; } // frame -1: the current pose
+	int length;
+	bool hold; // stay at the end (otherwise start again)
+	immutable(Key)[] keys;
+}
+struct ModelPose{
+	enum maxFrames=10;
+	float[maxFrames] weights=[1.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f,0.0f]; // the vertices are the weighted sum of those of the frames
+	int animation=0;
+	float time=0.0f;
+	bool finished=false; // the animation reached its end at least once
+	void start(int animation){ // (0x43e750)
+		if(this.animation==animation) return;
+		this.animation=animation;
+		time=0.0f;
+		finished=false;
+	}
+	// one frame of the animation, true when it reaches its end
+	bool advance(ref immutable(ModelAnimation) animation){
+		static assert(updateFPS==60);
+		if(finished&&animation.hold) return true;
+		time+=0.5f;
+		bool result=false;
+		if(time>=animation.length){
+			time=animation.hold?animation.length-1:0.0f;
+			result=finished=true;
+		}
+		size_t k=0;
+		while(k+2<animation.keys.length&&animation.keys[k+1].time<time) k++;
+		auto from=animation.keys[k],to=animation.keys[k+1];
+		if(to.frame==-1) return result;
+		auto progress=(time-from.time)/(to.time-from.time);
+		// "the current pose" is the one of the previous frame, so the start of such an animation is faster than linear
+		if(from.frame!=-1){
+			weights[]=0.0f;
+			weights[from.frame]=1.0f;
+		}
+		weights[]*=1.0f-progress;
+		weights[to.frame]+=progress;
+		return result;
+	}
+	// the two most important frames, with the progress from the first to the second one
+	Tuple!(int,"frame1",int,"frame2",float,"progress") rendered(){
+		int a=0,b=-1;
+		foreach(int k;1..maxFrames) if(weights[k]>weights[a]) a=k;
+		foreach(int k;0..maxFrames) if(k!=a&&(b==-1||weights[k]>weights[b])) b=k;
+		if(weights[b]<=0.0f) return typeof(return)(a,a,0.0f);
+		return typeof(return)(a,b,weights[b]/(weights[a]+weights[b]));
+	}
+}
+enum MegalithStatus{
+	inactive,
+	sinking,
+	rising,
+	raised,
+	firing,
+}
+enum MegalithStrutStatus{
+	folded,
+	unfolding,
+	unfolded,
+	folding,
+}
+struct MegalithStrut{ // MachineStrutRun 0x43e780
+	int component;
+	auto status=MegalithStrutStatus.folded;
+	ModelPose pose;
+}
+struct Megalith(B){ // MachineRun 0x43e9c0
+	int building;
+	int component;
+	SacSpell!B spell;
+	MegalithStrut[4] struts;
+	auto status=MegalithStatus.inactive;
+	ModelPose pose;
+	float height=0.0f; // 0..1
+	float phase=0.0f; // of the floating
+	int scanTimer=0;
+	bool enemyInRange=false;
+	enum scanDelay=updateFPS/2;
+	enum riseFrames=2*updateFPS;
+	enum floatHeight=20.0f;
+	enum Animation{
+		idle=3,
+		fire=4,
+	}
+	// table 0x4cba38, animations 0 to 2 are those of the struts
+	static immutable ModelAnimation[5] animations=[
+		ModelAnimation(10,true,[ModelAnimation.Key(0,-1),ModelAnimation.Key(10,-1)]),
+		ModelAnimation(110,true,[ModelAnimation.Key(0,0),ModelAnimation.Key(60,1),ModelAnimation.Key(90,2),ModelAnimation.Key(110,3)]),
+		ModelAnimation(110,true,[ModelAnimation.Key(0,-1),ModelAnimation.Key(20,2),ModelAnimation.Key(50,1),ModelAnimation.Key(110,0)]),
+		ModelAnimation(90,false,[ModelAnimation.Key(0,-1),ModelAnimation.Key(45,1),ModelAnimation.Key(90,0)]),
+		ModelAnimation(30,false,[ModelAnimation.Key(0,-1),ModelAnimation.Key(15,2),ModelAnimation.Key(30,0)]),
+	];
+	static immutable Vector3f[4] muzzles=[Vector3f(10.0f,10.0f,25.0f),Vector3f(10.0f,-10.0f,25.0f),Vector3f(-10.0f,-10.0f,25.0f),Vector3f(-10.0f,10.0f,25.0f)]; // 0x4cba74
+	enum minGroundDistance=40.0f; // of the points on the ground that are hit
+}
+struct PusWart(B){ // PusWartRun 0x43f400
+	int building;
+	int component;
+	SacSpell!B spell;
+	ModelPose pose;
+	int timer=0;
+	enum Animation{
+		idle=0,
+		spit=1,
+	}
+	enum minDistance=15.0f;
+	static immutable ModelAnimation[2] animations=[ // table 0x4cbb88
+		ModelAnimation(80,false,[ModelAnimation.Key(0,-1),ModelAnimation.Key(20,7),ModelAnimation.Key(40,8),ModelAnimation.Key(60,9),ModelAnimation.Key(80,0)]),
+		ModelAnimation(70,false,[ModelAnimation.Key(0,-1),ModelAnimation.Key(10,1),ModelAnimation.Key(20,2),ModelAnimation.Key(30,3),ModelAnimation.Key(40,4),ModelAnimation.Key(50,5),ModelAnimation.Key(60,6),ModelAnimation.Key(70,0)]),
+	];
 }
 struct GhostKill{ int id; }
 struct CreatureCasting(B){
@@ -3965,6 +4112,10 @@ struct Lightning(B){
 		this.frame=frame;
 	}
 	LightningBolt[2] bolts;
+	float width=1.0f, jaggedness=1.0f; // relative to the spell
+	void changeShape(ObjectState!B state){
+		foreach(ref bolt;bolts) bolt.changeShape(state,jaggedness);
+	}
 	int soundId=0; // looping sound of cloudkill bolts (loopSoundAt)
 }
 struct WrathCasting(B){
@@ -6662,6 +6813,44 @@ struct Effects(B){
 	void removeBuildingPortal(int i){
 		if(i+1<buildingPortals.length) buildingPortals[i]=move(buildingPortals[$-1]);
 		buildingPortals.length=buildingPortals.length-1;
+	}
+	Array!(MiniVolcano!B) miniVolcanos;
+	void addEffect(MiniVolcano!B miniVolcano){
+		miniVolcanos~=miniVolcano;
+	}
+	void removeMiniVolcano(int i){
+		if(i+1<miniVolcanos.length) miniVolcanos[i]=move(miniVolcanos[$-1]);
+		miniVolcanos.length=miniVolcanos.length-1;
+	}
+	Array!(PyrodraulicDynamo!B) pyrodraulicDynamos;
+	void addEffect(PyrodraulicDynamo!B pyrodraulicDynamo){
+		pyrodraulicDynamos~=pyrodraulicDynamo;
+	}
+	void removePyrodraulicDynamo(int i){
+		if(i+1<pyrodraulicDynamos.length) pyrodraulicDynamos[i]=move(pyrodraulicDynamos[$-1]);
+		pyrodraulicDynamos.length=pyrodraulicDynamos.length-1;
+	}
+	Array!(Megalith!B) megaliths;
+	void addEffect(Megalith!B megalith){
+		megaliths~=megalith;
+	}
+	void removeMegalith(int i){
+		if(i+1<megaliths.length) megaliths[i]=move(megaliths[$-1]);
+		megaliths.length=megaliths.length-1;
+	}
+	Array!(PusWart!B) pusWarts;
+	void addEffect(PusWart!B pusWart){
+		pusWarts~=pusWart;
+	}
+	void removePusWart(int i){
+		if(i+1<pusWarts.length) pusWarts[i]=move(pusWarts[$-1]);
+		pusWarts.length=pusWarts.length-1;
+	}
+	void replaceComponent(int component,int replacement){ // (the component of a destroyed building)
+		foreach(ref megalith;megaliths.data){
+			if(megalith.component==component) megalith.component=replacement;
+			foreach(ref strut;megalith.struts) if(strut.component==component) strut.component=replacement;
+		}
 	}
 	Array!GhostKill ghostKills;
 	void addEffect(GhostKill ghostKill){
@@ -10149,8 +10338,9 @@ int makeBuilding(B)(ref MovingObject!B caster,char[4] tag,int flags,int base,Obj
 	state.buildingById!((ref Building!B building){
 		if(flags&Flags.damaged) building.health/=10.0f;
 		if(flags&Flags.destroyed) building.health=0.0f;
-		int bracket=0; // (for magnifryer)
+		SmallArray!(int,10) components; // for startComponentSpells
 		foreach(ref component;sacBuilding.components){
+			components~=0;
 			auto curObj=SacObject!B.getBLDG(flags&Flags.destroyed&&component.destroyed!="\0\0\0\0"?component.destroyed:component.tag);
 			auto offset=Vector3f(component.x,component.y,component.z);
 			offset=rotate(facingQuaternion(building.facing), offset);
@@ -10160,14 +10350,10 @@ int makeBuilding(B)(ref MovingObject!B caster,char[4] tag,int flags,int base,Obj
 			float facing=0.0f; // TODO: ok?
 			auto rotation=facingQuaternion(2*pi!float/360.0f*(facing+component.facing));
 			auto componentId=state.addObject(StaticObject!B(curObj,building.id,cposition,rotation,1.0f,component.z==0.0f?0:StaticObjectFlags.hovering));
-			if(component.spell=="brfm") bracket=componentId; // (for magnifryer)
-			if(component.spell=="yrfm"&&"yrfm"in spels){ // (magnifryer gun)
-				auto magnifryer=Magnifryer!B(building.id,componentId,SacSpell!B.get("yrfm"),0,building.facing+2*pi!float/360.0f*component.facing);
-				magnifryer.bracket=bracket;
-				state.addEffect(magnifryer);
-			}
+			components[$-1]=componentId;
 			building.componentIds~=componentId;
 		}
+		if(!(flags&Flags.destroyed)) startComponentSpells(building,components,state);
 		if(base) state.buildingById!((ref manafount,state){ putOnManafount(building,manafount,state); },(){})(base,state);
 	},(){ assert(0); })(buildingId);
 	state.botBuilt(caster.side,buildingId);
@@ -10187,8 +10373,9 @@ int makeBuilding(B)(int side,char[4] tag,Vector3f position,int flags,ObjectState
 	state.buildingById!((ref Building!B building){
 		if(flags&Flags.damaged) building.health/=10.0f;
 		if(flags&Flags.destroyed) building.health=0.0f;
-		int bracket=0; // (for magnifryer)
+		SmallArray!(int,10) components; // for startComponentSpells
 		foreach(ref component;sacBuilding.components){
+			components~=0;
 			auto curObj=SacObject!B.getBLDG(flags&Flags.destroyed&&component.destroyed!="\0\0\0\0"?component.destroyed:component.tag);
 			auto offset=Vector3f(component.x,component.y,component.z);
 			offset=rotate(facingQuaternion(building.facing), offset);
@@ -10198,14 +10385,10 @@ int makeBuilding(B)(int side,char[4] tag,Vector3f position,int flags,ObjectState
 			float facing=0.0f; // TODO: ok?
 			auto rotation=facingQuaternion(2*pi!float/360.0f*(facing+component.facing));
 			auto componentId=state.addObject(StaticObject!B(curObj,building.id,cposition,rotation,1.0f,component.z==0.0f?0:StaticObjectFlags.hovering));
-			if(component.spell=="brfm") bracket=componentId; // (for magnifryer)
-			if(component.spell=="yrfm"&&"yrfm"in spels){ // (magnifryer gun)
-				auto magnifryer=Magnifryer!B(building.id,componentId,SacSpell!B.get("yrfm"),0,building.facing+2*pi!float/360.0f*component.facing);
-				magnifryer.bracket=bracket;
-				state.addEffect(magnifryer);
-			}
+			components[$-1]=componentId;
 			building.componentIds~=componentId;
 		}
+		if(!(flags&Flags.destroyed)) startComponentSpells(building,components,state);
 	},(){ assert(0); })(buildingId);
 	state.botBuilt(side,buildingId);
 	return buildingId;
@@ -18136,8 +18319,11 @@ bool updateBuildingDestruction(B)(ref BuildingDestruction buildingDestruction,Ob
 			if(destroyed!="\0\0\0\0"){
 				auto destObj=SacObject!B.getBLDG(destroyed);
 				auto positionRotationScaleFlags=state.staticObjectById!((ref StaticObject!B object)=>tuple(object.position,object.rotation,object.scale,object.flags),()=>Tuple!(Vector3f,Quaternionf,float,int).init)(id);
-				if(!isNaN(positionRotationScaleFlags[2]))
-					building.componentIds[newLength++]=state.addObject(StaticObject!B(destObj,building.id,positionRotationScaleFlags.expand));
+				if(!isNaN(positionRotationScaleFlags[2])){
+					auto newId=state.addObject(StaticObject!B(destObj,building.id,positionRotationScaleFlags.expand));
+					state.obj.opaqueObjects.effects.replaceComponent(id,newId);
+					building.componentIds[newLength++]=newId;
+				}
 			}
 			state.staticObjectById!((ref StaticObject!B object,state){
 				auto destruction=building.sacBuilding.components[i].destruction;
@@ -18148,23 +18334,332 @@ bool updateBuildingDestruction(B)(ref BuildingDestruction buildingDestruction,Ob
 		building.componentIds.length=newLength;
 		if(building.base) state.buildingById!(freeManafount,(){})(building.base,state);
 		building.burnFrames=min(building.burnFrames,10*updateFPS);
+		building.activeValue=0; // original: 0x4653cb (triggers check it, e.g. for the Magnifryers of (ja06).scp)
 		return newLength==0;
 	},()=>false)(buildingDestruction.id,state)){
 		state.removeObject(buildingDestruction.id);
 	}
 	return false;
 }
-void updateBuildingPortalFade(B)(ref BuildingPortalEffect portal,ref Building!B building){
-	auto target=building.activeValue==1&&!(building.flags&(AdditionalBuildingFlags.inactive|Flags.destroyed))?1.0f:0.0f;
-	if(portal.fade<target) portal.fade=min(target,portal.fade+1.0f/updateFPS);
-	else if(portal.fade>target) portal.fade=max(target,portal.fade-1.0f/updateFPS);
-}
 bool updateBuildingPortalEffect(B)(ref BuildingPortalEffect portal,ObjectState!B state){
-	static bool update(ref Building!B building,BuildingPortalEffect* portal){
-		updateBuildingPortalFade(*portal,building);
+	static int activeLevel(ref Building!B building){
+		return building.flags&(AdditionalBuildingFlags.inactive|Flags.destroyed)?0:building.activeValue;
+	}
+	auto level=state.buildingById!(activeLevel,()=>0)(portal.building);
+	with(portal){
+		if(level==0) closing=true;
+		auto target=level==1&&!closing?1.0f:0.0f;
+		if(fade<target) fade=min(target,fade+1.0f/updateFPS);
+		else if(fade>target) fade=max(target,fade-1.0f/updateFPS);
+		return !(closing&&fade==0.0f);
+	}
+}
+// where the flames of a building are (BLDG header)
+Vector3f flamePosition(B)(ref Building!B building,ObjectState!B state){
+	return building.position(state)+rotate(facingQuaternion(building.facing),building.sacBuilding.flamePosition);
+}
+Vector3f victimPosition(B)(ref Building!B building,ObjectState!B state){
+	return building.position(state)+rotate(facingQuaternion(building.facing),building.sacBuilding.victimPosition);
+}
+
+// Dark smoke of volcanoes and of the Pyrodraulic Dynamo: particle preset 0x80 (game3d.dll 0x1601f848) with the
+// parameters size, height, duration, starting in a box of 4x4x4 (property 2). One particle per frame at rate 1.
+void addDarkSmokeParticle(B)(Vector3f position,ParticleContext!B state,float size,float height,float duration){
+	auto sacParticle=SacParticle!B.get(ParticleType.darkSmoke);
+	auto seconds=state.uniform(0.75f*duration,duration);
+	auto lifetime=max(1,cast(int)(seconds*updateFPS));
+	auto scale=2.0f*state.uniform(0.7f*size,1.4f*size);
+	auto scaleRate=(state.uniform(0.15f,0.25f)-1.0f)*scale/lifetime;
+	auto offset=state.uniform(cast(Vector3f[2])[Vector3f(-2.0f,-2.0f,-2.0f),Vector3f(2.0f,2.0f,2.0f)]);
+	auto angle=state.uniform(0.0f,2.0f*pi!float);
+	offset.x*=sin(angle);
+	offset.y*=cos(angle);
+	auto velocity=Vector3f(0.0f,0.0f,state.uniform(height/duration,height/(0.75f*duration)));
+	state.addParticle(Particle!(B,ParticleKind.decaying)(sacParticle,scaleRate,lifetime,false,position+offset,velocity,scale,lifetime,0));
+}
+enum darkSmokeDuration=1.5f;
+@particleLifetime(cast(int)(darkSmokeDuration*updateFPS)) @particleType(ParticleType.darkSmoke) void miniVolcanoParticles(B)(int startFrame,Vector3f position,ParticleContext!B state){
+	auto rate=max(0.0f,1.0f-float(state.frame-startFrame)/MiniVolcano!B.eruptionFrames);
+	emitContinuously!addDarkSmokeParticle(rate,position,position,state,2.0f,15.0f,darkSmokeDuration);
+}
+bool updateMiniVolcano(B)(ref MiniVolcano!B volcano,ObjectState!B state){
+	with(volcano){
+		auto position=state.buildingById!(flamePosition,()=>Vector3f.init)(building,state);
+		if(isNaN(position.x)) return false;
+		if(--timer<=0){
+			timer=retryFrames;
+			if(state.uniform(32)==0){
+				timer=cast(int)(spell.cooldown*updateFPS*state.uniform(1.0f,5.0f));
+				eruptionFrame=0;
+			}
+		}
+		if(eruptionFrame<eruptionFrames){
+			if(state.enableParticles) state.continueParticles!miniVolcanoParticles(particleEmitter,state.frame-eruptionFrame,position);
+			++eruptionFrame;
+		}
 		return true;
 	}
-	return state.buildingById!(update,function bool(){ return false; })(portal.building,&portal);
+}
+
+// smoke while the piston falls
+@particleLifetime(cast(int)(darkSmokeDuration*updateFPS)) @particleType(ParticleType.darkSmoke) void dynamoSmokeParticles(B)(int startFrame,int strokeFrames,Vector3f position,ParticleContext!B state){
+	auto progress=float(state.frame-startFrame)/strokeFrames;
+	if(progress<0.5f) return;
+	auto rate=sqrt(max(0.0f,min(2.0f-2.0f*progress,1.0f)));
+	emitContinuously!addDarkSmokeParticle(rate,position,position,state,2.5f,25.0f,darkSmokeDuration);
+}
+bool updatePyrodraulicDynamo(B)(ref PyrodraulicDynamo!B dynamo,ObjectState!B state){
+	return state.buildingById!((ref bldg,PyrodraulicDynamo!B* dynamo,ObjectState!B state){
+		if(bldg.health==0.0f) return false;
+		with(*dynamo){
+			auto active=bldg.activeValue!=0;
+			auto strokeFrames=max(1,cast(int)(spell.duration*updateFPS));
+			auto pistonPosition=state.staticObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(piston);
+			if(isNaN(pistonPosition.x)) return false;
+			float phase=0.0f; // half a period of the sine for each stroke
+			final switch(status) with(DynamoStatus){
+				case idle:
+					if(active) status=start;
+					break;
+				case start:
+					playSpellSoundTypeAt(SoundType.fireball,pistonPosition,state,4.0f);
+					status=stroke;
+					frame=0;
+					goto case stroke;
+				case stroke:
+					++frame;
+					if(frame>=strokeFrames) status=impact;
+					phase=pi!float*frame/strokeFrames;
+					if(state.enableParticles){
+						auto positions=[bldg.victimPosition(state),bldg.flamePosition(state)].staticArray;
+						foreach(i,ref emitter;particleEmitters)
+							state.continueParticles!dynamoSmokeParticles(emitter,state.frame-frame,strokeFrames,positions[i]);
+					}
+					break;
+				case impact:
+					// original: 0x453260 with strength 16
+					screenShake(pistonPosition,updateFPS/3,4.0f,spell.effectRange,state);
+					playSpellSoundTypeAt(SoundType.bombardmentHit,pistonPosition,state,4.0f);
+					status=pause;
+					frame=0;
+					goto case pause;
+				case pause:
+					if(!active) status=idle;
+					else if(++frame>=spell.cooldown*updateFPS) status=start;
+					break;
+			}
+			auto height=bldg.position(state).z+strokeHeight*sin(phase);
+			state.staticObjectById!((ref obj,height){
+				obj.position.z=height;
+				obj.flags|=StaticObjectFlags.hovering;
+			},(){})(piston,height);
+			return true;
+		}
+	},()=>false)(dynamo.building,&dynamo,state);
+}
+
+// a creature or wizard (of any side), or as often as four more of them would be hit, a point on the ground (0x44d430)
+OrderTarget randomBoltTarget(B)(Vector3f center,float minDistance,float range,ObjectState!B state){
+	static void collect(ref CenterProximityEntry entry,SmallArray!(int,24)* candidates){
+		if(entry.isStatic||entry.zeroHealth) return;
+		if(candidates.length==256) return;
+		*candidates~=entry.id;
+	}
+	SmallArray!(int,24) candidates;
+	state.proximity.eachInRange!collect(center,range,&candidates);
+	auto pick=state.uniform(cast(int)candidates.length+4);
+	if(pick<candidates.length&&state.isValidTarget(candidates[pick],TargetType.creature))
+		return centerTarget(candidates[pick],state);
+	auto angle=state.uniform(0.0f,2.0f*pi!float);
+	auto position=center+state.uniform(minDistance,range)*Vector3f(sin(angle),cos(angle),0.0f);
+	position.z=state.getHeight(position);
+	return OrderTarget(TargetType.terrain,0,position);
+}
+void shootMegalithBolt(B)(ref Megalith!B megalith,int side,Vector3f position,Quaternionf rotation,ObjectState!B state){
+	auto spell=megalith.spell;
+	auto end=randomBoltTarget(position,megalith.minGroundDistance,spell.range,state);
+	Vector3f start;
+	float best=float.infinity;
+	foreach(ref muzzle;megalith.muzzles){
+		auto candidate=position+rotate(rotation,muzzle);
+		auto distanceSqr=(candidate-end.position).lengthsqr;
+		if(distanceSqr<best){ best=distanceSqr; start=candidate; }
+	}
+	static bool filter(ref ProximityEntry entry,int building,ObjectState!B state){
+		return state.isValidTarget(entry.id)&&state.staticObjectById!((ref obj,building)=>obj.buildingId!=building,()=>true)(entry.id,building);
+	}
+	auto newEnd=state.collideRay!filter(start,end.position-start,1.0f,megalith.building,state);
+	if(newEnd.type!=TargetType.none){
+		end=newEnd;
+		end.position=end.center(state);
+	}
+	playSpellSoundTypeAt(SoundType.lightning,start,state,4.0f);
+	auto lightning=Lightning!B(0,side,OrderTarget(TargetType.terrain,0,start),end,spell,DamageMod.lightning,0);
+	lightning.width=2.0f; // MM_BoltRun 0x43ee40: width 3 instead of 1.5
+	lightning.jaggedness=3.0f; // 1.5 instead of 0.5
+	lightning.changeShape(state);
+	state.addEffect(lightning);
+}
+bool updateMegalith(B)(ref Megalith!B megalith,ObjectState!B state){
+	return state.buildingById!((ref bldg,Megalith!B* megalith,ObjectState!B state){
+		with(*megalith){
+			bool destroyed=bldg.health==0.0f;
+			auto active=bldg.activeValue!=0&&!destroyed;
+			foreach(ref strut;struts){
+				if(!strut.component) continue;
+				final switch(strut.status) with(MegalithStrutStatus){
+					case folded:
+						if(strut.pose.finished) strut.pose.start(0);
+						if(active){
+							strut.status=unfolding;
+							strut.pose.start(1);
+						}
+						break;
+					case unfolding:
+						if(strut.pose.finished) strut.status=unfolded;
+						break;
+					case unfolded:
+						strut.pose.start(0);
+						if(!active&&height<=0.0f){
+							strut.status=folding;
+							strut.pose.start(2);
+						}
+						break;
+					case folding:
+						if(strut.pose.finished) strut.status=folded;
+						break;
+				}
+				strut.pose.advance(animations[strut.pose.animation]);
+			}
+			auto basePosition=bldg.position(state);
+			auto rotation=facingQuaternion(bldg.facing);
+			auto topPosition=basePosition+Vector3f(0.0f,0.0f,(1.0f+0.25f*sin(phase))*height*floatHeight);
+			auto nextAnimation=Animation.idle;
+			final switch(status) with(MegalithStatus){
+				case inactive: break;
+				case sinking:
+					if(height==0.0f) status=inactive;
+					break;
+				case rising:
+					if(height==1.0f) status=raised;
+					break;
+				case raised:
+					if(enemyInRange) status=firing;
+					break;
+				case firing:
+					nextAnimation=Animation.fire;
+					pose.start(Animation.fire);
+					if(!enemyInRange) status=raised;
+					else if(state.uniform(64)<=3) shootMegalithBolt(*megalith,bldg.side,topPosition,rotation,state);
+					break;
+			}
+			if(--scanTimer<=0){
+				scanTimer=scanDelay;
+				enemyInRange=!destroyed&&state.proximity.closestEnemyInRange(bldg.side,topPosition,spell.range,EnemyType.creature,state)!=0;
+			}
+			if(status.among(MegalithStatus.inactive,MegalithStatus.sinking)){
+				if(active) status=MegalithStatus.rising;
+			}else if(!active) status=MegalithStatus.sinking;
+			auto targetHeight=status.among(MegalithStatus.inactive,MegalithStatus.sinking)?0.0f:1.0f;
+			if(height<targetHeight) height=min(targetHeight,height+1.0f/riseFrames);
+			else if(height>targetHeight) height=max(targetHeight,height-1.0f/riseFrames);
+			phase+=pi!float/updateFPS;
+			if(phase>pi!float) phase-=2.0f*pi!float;
+			// the megalith can only be damaged while it is inactive
+			if(active) bldg.flags|=Flags.cannotDamage;
+			else bldg.flags&=~Flags.cannotDamage;
+			topPosition.z=basePosition.z+(1.0f+0.25f*sin(phase))*height*floatHeight;
+			state.staticObjectById!((ref obj,position){
+				obj.position=position;
+				obj.flags|=StaticObjectFlags.hovering;
+			},(){})(component,topPosition);
+			if(pose.advance(animations[pose.animation])) pose.start(nextAnimation);
+			return !destroyed||height>0.0f||struts[].any!((ref strut)=>strut.component&&strut.status!=MegalithStrutStatus.folded);
+		}
+	},()=>false)(megalith.building,&megalith,state);
+}
+
+// Pulsates, and spits when a creature that is not poisoned is near. In the original this is only an animation, too:
+// PusWartRun does not create anything (the damage values of pusw.SPEL are not used).
+bool updatePusWart(B)(ref PusWart!B pusWart,ObjectState!B state){
+	return state.buildingById!((ref bldg,PusWart!B* pusWart,ObjectState!B state){
+		if(bldg.health==0.0f) return false;
+		with(*pusWart){
+			timer=max(0,timer-2);
+			if(pose.advance(animations[pose.animation])){
+				bool spit=false;
+				if(timer==0&&bldg.activeValue!=0){
+					static bool filter(ref CenterProximityEntry entry,Vector3f center,float minDistance,ObjectState!B state){
+						if(entry.isStatic||entry.zeroHealth) return false;
+						return state.movingObjectById!((ref obj,center,minDistance)=>
+							(obj.position-center).lengthsqr>=minDistance^^2&&!obj.creatureStats.effects.numPoisons,()=>false)(entry.id,center,minDistance);
+					}
+					auto center=bldg.flamePosition(state);
+					spit=state.proximity.centers.closestInRange!filter(state.proximity.version_,center,spell.effectRange,center,minDistance+0.0f,state).id!=0;
+				}
+				pose.animation=Animation.idle;
+				if(spit){
+					timer=cast(int)(spell.cooldown*updateFPS*state.uniform(1.0f,2.0f));
+					pose.start(Animation.spit);
+				}
+			}
+			return true;
+		}
+	},()=>false)(pusWart.building,&pusWart,state);
+}
+
+// the pose of a building component whose model has several frames (for the renderer)
+Tuple!(int,"frame1",int,"frame2",float,"progress") componentPose(B)(int component,ObjectState!B state){
+	auto effects=&state.obj.opaqueObjects.effects;
+	foreach(ref megalith;effects.megaliths.data){
+		if(megalith.component==component) return megalith.pose.rendered;
+		foreach(ref strut;megalith.struts) if(strut.component==component) return strut.pose.rendered;
+	}
+	foreach(ref pusWart;effects.pusWarts.data)
+		if(pusWart.component==component) return pusWart.pose.rendered;
+	return typeof(return)(0,0,0.0f);
+}
+
+// Starts the effects of the components of a new building that is not destroyed.
+// components: the static object of each component of the building, 0 if it was not placed
+void startComponentSpells(B)(ref Building!B building,ref SmallArray!(int,10) components,ObjectState!B state){
+	auto sacBuilding=building.sacBuilding;
+	assert(components.length==sacBuilding.components.length);
+	foreach(i,ref component;sacBuilding.components){
+		if(!components[i]||component.spell !in spels) continue;
+		char[4] tag=component.spell;
+		auto spell=SacSpell!B.get(tag);
+		switch(tag){
+			case SpellTag.magnifryer:
+				auto magnifryer=Magnifryer!B(building.id,components[i],spell,0,building.facing+2*pi!float/360.0f*component.facing);
+				foreach(k,ref other;sacBuilding.components)
+					if(other.spell==SpellTag.magnifryerBracket) magnifryer.bracket=components[k];
+				state.addEffect(magnifryer);
+				break;
+			case SpellTag.portal,SpellTag.gatePortal:
+				state.addEffect(BuildingPortalEffect(building.id,spell.spellArgFloat("frad",6.0f)));
+				break;
+			case SpellTag.miniVolcano:
+				state.addEffect(MiniVolcano!B(building.id,spell));
+				break;
+			case SpellTag.pyrodraulicDynamo:
+				state.addEffect(PyrodraulicDynamo!B(building.id,components[i],spell));
+				break;
+			case SpellTag.megalith:
+				auto megalith=Megalith!B(building.id,components[i],spell);
+				megalith.pose.animation=Megalith!B.Animation.idle;
+				int numStruts=0;
+				foreach(k,ref other;sacBuilding.components)
+					if(other.spell==SpellTag.megalithStrut&&numStruts<megalith.struts.length)
+						megalith.struts[numStruts++].component=components[k];
+				state.addEffect(move(megalith));
+				break;
+			case SpellTag.pusWart:
+				state.addEffect(PusWart!B(building.id,components[i],spell));
+				break;
+			default: break;
+		}
+	}
 }
 bool updateGhostKill(B)(ref GhostKill ghostKill,ObjectState!B state){
 	return state.movingObjectById!((ref wizard,state){
@@ -19594,8 +20089,7 @@ bool updateLightning(B)(ref Lightning!B lightning,ObjectState!B state){
 	if(lightning.frame>=lightning.totalFrames) return false;
 	if(lightning.spell.tag==SpellTag.cloudkill) loopSoundAt(lightning.soundId,"ldlc",lightning.start.position,state); // original: each bolt has its own loop (0x4206d3)
 	if(lightning.frame%lightning.changeShapeDelay==0)
-		foreach(ref bolt;lightning.bolts)
-			bolt.changeShape(state);
+		lightning.changeShape(state);
 	lightning.end.position=lightning.end.center(state);
 	if(lightning.frame==lightning.travelDelay){
 		if(lightning.spell.tag==SpellTag.cloudkill) playSpellSoundTypeAt(SoundType.lightning,lightning.start.position,state); // original: 0x4358fd
@@ -19607,6 +20101,8 @@ bool updateLightning(B)(ref Lightning!B lightning,ObjectState!B state){
 			auto direction=lightning.end.position-lightning.start.position;
 			dealSpellDamage(target,lightning.spell,lightning.wizard,lightning.side,direction,lightning.damageMod,state);
 		}
+		// original: 0x44d810 (damage flags 0x42: also splash damage; those of the lightning spell, 0x41, only hit the target)
+		if(lightning.spell.tag==SpellTag.megalith) dealSplashSpellDamageAt(target,lightning.spell,lightning.spell.damageRange,lightning.wizard,lightning.side,lightning.end.position,lightning.damageMod,state);
 	}
 	return true;
 }
@@ -29617,6 +30113,34 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 		}
 		i++;
 	}
+	for(int i=0;i<effects.miniVolcanos.length;){
+		if(!updateMiniVolcano(effects.miniVolcanos[i],state)){
+			effects.removeMiniVolcano(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.pyrodraulicDynamos.length;){
+		if(!updatePyrodraulicDynamo(effects.pyrodraulicDynamos[i],state)){
+			effects.removePyrodraulicDynamo(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.megaliths.length;){
+		if(!updateMegalith(effects.megaliths[i],state)){
+			effects.removeMegalith(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.pusWarts.length;){
+		if(!updatePusWart(effects.pusWarts[i],state)){
+			effects.removePusWart(i);
+			continue;
+		}
+		i++;
+	}
 	for(int i=0;i<effects.buildingPortals.length;){
 		if(!updateBuildingPortalEffect(effects.buildingPortals[i],state)){
 			effects.removeBuildingPortal(i);
@@ -31424,12 +31948,16 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 	return state.buildingById!((ref building,magnifryer,state){
 		if(building.health==0.0f) return false;
 		if(building.flags&AdditionalBuildingFlags.inactive) return true;
+		auto active=building.activeValue!=0;
 		auto attack=magnifryer.attack;
 		auto range=attack.range;
 		auto muzzle=magnifryerMuzzle(magnifryer.gun,building,state);
 		if(magnifryer.cooldown>0) --magnifryer.cooldown;
 		state.updateVision(building.side,magnifryer.gun,muzzle,1.2f*range,0.0f,magnifryer.aimAzimuth,false);
-		if(magnifryer.beamFrames>0){
+		if(!active&&magnifryer.beamFrames==0){ // original: 0x43d876
+			magnifryer.target=0;
+			magnifryerSlew(*magnifryer,magnifryer.aimAzimuth,magnifryerMinElevation);
+		}else if(magnifryer.beamFrames>0){
 			--magnifryer.beamFrames;
 			if(magnifryerTargetValid(magnifryer.target,muzzle,range,building.side,false,state)==0){
 				magnifryer.target=0;
@@ -33152,10 +33680,8 @@ final class ObjectState(B){ // (update logic)
 	void disableTerrainScars(){ settings.terrainScars=false; }
 	void enableAlwaysOnMinimap(){ settings.alwaysOnMinimap=true; }
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B)){
-		static if(is(T==Building!B)) auto hasPortal=object.sacBuilding.hasPortal;
 		static if(is(T==MovingObject!B)) auto ghost=object.sacObject.hasGhostAbility;
 		auto id=obj.addObject(move(object));
-		static if(is(T==Building!B)) if(hasPortal) this.addEffect(BuildingPortalEffect(id));
 		static if(is(T==MovingObject!B)){
 			this.botSpawned(id);
 			if(trig.cinematics) startCinematicOrderById(id,this);
@@ -35373,8 +35899,9 @@ void placeStructure(B)(ObjectState!B state,ref Structure ntt){
 			building.health=0.0f;
 			building.flags|=Flags.destroyed;
 		}
-		int bracket=0; // magnifryer fork, mfrb.SPEL
+		SmallArray!(int,10) components; // for startComponentSpells
 		foreach(i,ref component;sacBuilding.components){
+			components~=0;
 			auto curObj=SacObject!B.getBLDG(ntt.flags&Flags.destroyed&&component.destroyed!="\0\0\0\0"?component.destroyed:component.tag);
 			auto offset=Vector3f(component.x,component.y,component.z);
 			offset=rotate(facingQuaternion(building.facing), offset);
@@ -35397,12 +35924,7 @@ void placeStructure(B)(ObjectState!B state,ref Structure ntt){
 			cposition.z=state.getHeight(cposition)+max(component.z,0.0f); // TODO: ok?
 			auto rotation=facingQuaternion(2*pi!float/360.0f*(ntt.facing+component.facing));
 			auto componentId=state.addObject(StaticObject!B(curObj,building.id,cposition,rotation,1.0f,component.z<=0.0f?0:StaticObjectFlags.hovering));
-			if(component.spell=="brfm") bracket=componentId;
-			if(component.spell=="yrfm"&&"yrfm"in spels){ // magnifryer gun, mfry.SPEL
-				auto magnifryer=Magnifryer!B(building.id,componentId,SacSpell!B.get("yrfm"),0,building.facing+2*pi!float/360.0f*component.facing);
-				magnifryer.bracket=bracket;
-				state.addEffect(magnifryer);
-			}
+			components[$-1]=componentId;
 			building.componentIds~=componentId;
 		}
 		if(!building.componentIds.length)
@@ -35412,6 +35934,7 @@ void placeStructure(B)(ObjectState!B state,ref Structure ntt){
 			state.buildingById!((ref manafount,state){ putOnManafount(building,manafount,state); },(){})(state.triggers.objectIds[ntt.base],state);
 		}
 		building.loopingSoundSetup(state);
+		if(!(ntt.flags&Flags.destroyed)) startComponentSpells(building,components,state);
 		return true;
 	},()=>false)(buildingId)){
 		state.removeObject(buildingId);

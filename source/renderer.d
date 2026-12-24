@@ -357,7 +357,7 @@ struct Renderer(B){
 		auto facing=facingQuaternion(building.facing);
 		auto position=basePosition+rotate(facing,building.sacBuilding.victimPosition);
 		auto rotation=facing*pitchQuaternion(0.5f*pi!float);
-		self.buildingPortal.material.backend.setTransformationScaled(position,rotation,SacBuildingPortal!B.fadeScale(portal.fade),rc);
+		self.buildingPortal.material.backend.setTransformationScaled(position,rotation,SacBuildingPortal!B.fadeScale(portal.radius,portal.fade),rc);
 		self.buildingPortal.getFrame(state.frame).render(rc);
 	}
 	SacTether!B createTether(){
@@ -1555,6 +1555,10 @@ struct Renderer(B){
 				enum isMoving=is(T==MovingObjects!(B, renderMode), RenderMode renderMode);
 				enum isStatic=is(T==StaticObjects!(B, renderMode), RenderMode renderMode);
 				static if(isStatic&&objects.renderMode==RenderMode.opaque){ // (instanced, unless a mod changes the scenery backend)
+					if(sacObject.meshes.length>1){
+						self.staticRenderer.drawMorphing!mode(objects,state,info.renderSide,rc);
+						return;
+					}
 					bool modScenery=false;
 					static if(__traits(hasMember,B,"modSceneryBackend")) modScenery=!rc.shadowMode&&B.modSceneryBackend !is null;
 					if(!modScenery&&self.staticRenderer.draw!mode(objects,state,info.renderSide,rc,self.widgetRenderer)) return;
@@ -2060,7 +2064,8 @@ struct Renderer(B){
 					auto material=self.lightning.material;
 					auto bones=&self.boneBatch;
 					scope(success) bones.flush(material,rc,false);
-					void renderBolts(int totalFrames,float scale=1.0f,bool negativeEnergy=false)(LightningBolt[] bolts,Vector3f start,Vector3f end,int frame,float α,float β){
+					void renderBolts(int totalFrames,float scale_=1.0f,bool negativeEnergy=false)(LightningBolt[] bolts,Vector3f start,Vector3f end,int frame,float α,float β,float width=1.0f){
+						auto scale=scale_*width;
 						auto diff=end-start;
 						auto len=diff.length;
 						auto rotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),diff/len);
@@ -2088,7 +2093,7 @@ struct Renderer(B){
 							α=(frame-(totalFrames-travelDelay))/float(travelDelay);
 						}
 						auto bolts=objects.lightnings[j].bolts[];
-						renderBolts!totalFrames(bolts,start,end,frame,α,β);
+						renderBolts!totalFrames(bolts,start,end,frame,α,β,objects.lightnings[j].width);
 					}
 					foreach(j;0..objects.chainLightningCastingEffects.length){
 						auto start=objects.chainLightningCastingEffects[j].start;
