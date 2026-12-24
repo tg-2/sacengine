@@ -36466,6 +36466,25 @@ struct GameInit(B){
 	bool terrainScars=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
+
+	// Games for one player (campaign, scenarios, tutorials) start without the settings that are only meant for custom and multiplayer
+	// games, whatever the options say. The original does the same (0x4a1b10: only the other game types start with allied vision, and
+	// only they have the form with the other settings). With allied vision, the computer side in the valley of (PE02), which has no
+	// wizard, learned about the player from the wizard it is allied to and left its ambush. The gib chance is the original's default.
+	void disableMultiplayerSettings(){
+		alliedVision=false;
+		alliedBeamVision=false;
+		collectAlliedSouls=false;
+		greenAllySouls=false;
+		revealBlueSouls=false;
+		alwaysGib=false;
+		gibChance=1.0f;
+		fasterStandupTimes=false;
+		fasterCastingTimes=false;
+		mapCreatures=true;
+		mapSouls=true;
+		foreach(ref wizard;wizards) wizard.xpRate=1.0f;
+	}
 }
 
 struct SlotInfo{
