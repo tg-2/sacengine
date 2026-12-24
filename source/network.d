@@ -2,7 +2,7 @@
 // distributed under the terms of the gplv3 license
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
-import relay: RelayLink,RelayedConnection;
+import relay: RelayLink,RelayedConnection,RelayGame;
 import internet: ServerLogin,sendMessage;
 import lan: LanGame,newLanId,advertisement,maxAdvertisement;
 import std.algorithm, std.range, std.stdio, std.conv, std.exception, core.thread;
@@ -1520,6 +1520,7 @@ struct Player{
 		return pingTimes.back;
 	}
 	MonoTime packetTime;
+	Duration packetRelayTime; // (RelayLink.clock at packetTime)
 	Duration ping=-1.seconds;
 	@property MonoTime oldestPingTime(){
 		if(!pingTimes||pingTimes.empty) return MonoTime.zero;
@@ -1854,7 +1855,7 @@ final class Network(B){
 		players[i].connection=connection;
 		players[i].ping=-1.seconds;
 		players[i].pingTimes=null;
-		players[i].packetTime=B.time();
+		confirmConnectivity(i);
 	}
 	// before the game is initialized, a host with status pendingGameInit starts the game (see Lobby.waitForGameStart):
 	// the new host waits in the lobby like the previous one
@@ -1936,7 +1937,7 @@ final class Network(B){
 		if(!isConnectedStatus(player.status)) return 0;
 		if(!players[me].initialized) return player.status<PlayerStatus.pendingGameInit?0:player.requiredToControlState?2:1;
 		if(!player.initialized||player.status.among(PlayerStatus.lateJoining,PlayerStatus.pendingLoad,PlayerStatus.waitingOnData)) return 0;
-		return (player.isControllingState?2:0)+(isDesynchedStatus(player.status)?1:2);
+		return (player.isControllingState?2:0)+(isDesynchedStatus(player.status)||player.status==PlayerStatus.playingBadSynch?1:2);
 	}
 	private void updateRelayRanks()in{
 		assert(isHost);
@@ -1960,6 +1961,16 @@ final class Network(B){
 		}
 		if(target==-1||players[target].status!=PlayerStatus.playing) return;
 		if(initializedPlayers.any!((ref p)=>p.status!=PlayerStatus.playing)) return; // (nobody is joining at the moment)
+		handOver(target);
+	}
+	// the same in the lobby: the player who created the game always gets the role back, once it has the map
+	void checkHandOverInLobby()in{
+		assert(isHost);
+	}do{
+		if(!hostingOnRelay||!returnHost||me==creator) return;
+		if(players[creator].status==PlayerStatus.pendingGameInit) handOver(creator);
+	}
+	private void handOver(int target){
 		auto connection=cast(RelayedConnection)players[target].connection;
 		if(!connection) return;
 		temporaryHost=returnHost=false;
@@ -2434,7 +2445,8 @@ final class Network(B){
 				return false;
 			case PacketType.checkSynch:
 				if(!checkDesynch) return true;
-				if(desynched||players[sender].status==PlayerStatus.playingBadSynch){
+				if(players[sender].status==PlayerStatus.playingBadSynch) return false; // (sent before it got the state, see checkSynchHash)
+				if(desynched){
 					stderr.writeln("checkSynch packet sent while desynched: ",p);
 					stderr.flush();
 					return false;
@@ -2851,7 +2863,8 @@ final class Network(B){
 		assert(!validSpots.empty);
 		int newId=cast(int)validSpots.front;
 		if(newId<players.length){
-			if(newId==creator) returnHost=isPausedStatus(players[me].status)&&players[newId].requiredToControlState; // (the game waits for this player)
+			if(newId==creator) returnHost=!players[me].initialized|| // (in the lobby)
+				isPausedStatus(players[me].status)&&players[newId].requiredToControlState; // (the game waits for this player)
 			enforce(players[newId].settings.name.among("",player.settings.name));
 			players[newId].settings.name=player.settings.name;
 			player.settings=players[newId].settings;
@@ -3041,13 +3054,47 @@ final class Network(B){
 	}
 	void confirmConnectivity(int i){
 		players[i].packetTime=B.time();
+		if(relayLink) players[i].packetRelayTime=relayLink.clock;
+	}
+	// how long nothing has arrived from this player. on a relay, times when nothing arrived from the relay either do not count:
+	// then the connection of this player here is the problem (e.g. a lag spike of the host, who must not drop all others)
+	private Duration silence(int i){
+		auto result=B.time()-players[i].packetTime;
+		if(cast(RelayedConnection)players[i].connection) result=min(result,relayLink.clock-players[i].packetRelayTime);
+		return result;
+	}
+	// nothing arrives from the relay: this player is out of the game. (a host waits a bit longer: the relay only replaces it once the
+	// others have noticed. if nobody else is there, the relay waits for the host)
+	enum relayLostDelay=6.seconds, hostRelayLostDelay=8.seconds;
+	private void checkRelayConnectivity(Controller!B controller){
+		if(!relayLink||!relayLink.alive||!dropOnTimeout||me==-1) return;
+		bool alone=true;
+		foreach(i,ref player;players.data) if(i!=me&&player.connection) alone=false;
+		auto limit=!isHost?relayLostDelay:alone?RelayGame.timeout:hostRelayLostDelay;
+		if(B.time()-relayLink.received<limit) return;
+		report!true(me,"lost the connection to the relay");
+		if(isHost) relayLink.close();
+		else dropPlayer(host,controller);
+	}
+	// the host has dropped (or kicked) this player and told it: it does not wait for the connection to be closed
+	private void leaveDropped()in{
+		assert(!isHost&&me!=-1);
+	}do{
+		foreach(i,ref player;players.data){
+			if(i==me) continue;
+			player.status=PlayerStatus.dropped;
+			if(!player.connection) continue;
+			player.connection.close();
+			player.connection=null;
+			player.drop();
+		}
 	}
 	void checkConnectivity(int i,Controller!B controller){
 		if(!playing) nop(cast(int)i);
 		// ignore players in unresponsive state unless we need to resynch:
 		bool isUnresponsive=isUnresponsiveStatus(players[i].status)||me!=-1&&isUnresponsiveStatus(players[me].status);
 		bool isDesynched=isDesynchedStatus(players[i].status)||me!=-1&&isDesynchedStatus(players[me].status);
-		auto sinceLastPacket=B.time()-players[i].packetTime;
+		auto sinceLastPacket=silence(i);
 		auto limit=isDesynched?
 			(isUnresponsive?unresponsiveDesynchedDropDelay:desynchedDropDelay) :
 			(isUnresponsive?unresponsiveDropDelay:dropDelay);
@@ -3100,6 +3147,7 @@ final class Network(B){
 	}
 	void update(Controller!B controller){
 		if(relayLost) return;
+		bool responsive=lastUpdate!=MonoTime.init&&B.time()-lastUpdate<dropDelay/2; // (otherwise first read what has arrived)
 		acceptNewConnections();
 		dumpPlayerInfo();
 		for(int i=0;i<players.length;i++){
@@ -3118,11 +3166,13 @@ final class Network(B){
 				dumpPlayerInfo();
 				confirmConnectivity(cast(int)i);
 			}
-			if(lastUpdate!=MonoTime.init){
-				auto sinceLastUpdate=B.time()-lastUpdate;
-				if(sinceLastUpdate<dropDelay/2) checkConnectivity(cast(int)i,controller);
+			if(!isHost&&me!=-1&&!isConnectedStatus(players[me].status)){
+				leaveDropped();
+				break;
 			}
+			if(responsive) checkConnectivity(cast(int)i,controller);
 		}
+		if(responsive) checkRelayConnectivity(controller);
 		updateRelay(controller);
 		lastUpdate=B.time();
 	}
@@ -3460,7 +3510,7 @@ final class Network(B){
 	// hashes that players sent for committed frames that the host has not simulated yet: they are checked once the host
 	// gets there on its own (see checkPendingSynchs), instead of simulating ahead when a hash arrives
 	static struct PendingSynch{
-		int player;
+		int player; // (-1: ignored)
 		int frame;
 		uint hash;
 	}
@@ -3488,6 +3538,7 @@ final class Network(B){
 		size_t j=0;
 		foreach(i;0..pendingSynchs.length){
 			auto pending=pendingSynchs[i];
+			if(pending.player==-1) continue; // (see checkSynchHash)
 			if(pending.frame>=synchQueue.end){ // (not reached yet)
 				pendingSynchs[j++]=pending;
 				continue;
@@ -3513,18 +3564,20 @@ final class Network(B){
 				stderr.writeln("expected hash ",synchQueue.hashes[frame%$],", got ",hash);
 				stderr.flush();
 			}
-			// (ignore `--no-stutter-on-desynch` for now as it is broken without compensation for race conditions on the command list)
-			/+if(!stutterOnDesynch&&players[sender].status==PlayerStatus.playing){
-				updateStatus(sender,PlayerStatus.playingBadSynch);
+			// --no-stutter-on-desynch: only this player gets the state of the host, nobody waits. the state comes with all commands that
+			// the host knows, the player keeps its own commands that are still on their way (see Controller.replaceState)
+			if(!stutterOnDesynch&&players[sender].status==PlayerStatus.playing){
+				updateStatus(sender,PlayerStatus.playingBadSynch); // (its hashes are ignored until it has the state)
+				foreach(ref pending;pendingSynchs.data) if(pending.player==sender) pending.player=-1;
 				with(controller.state){
 					import serialize_;
 					committed.serialized((scope ubyte[] stateData){
 						commands.serialized((scope ubyte[] commandData){
-							sendState(sender,stateData,commandData,PlayerStatus.playing); // TODO: setting to playing is a bit dangerous
+							sendState(sender,stateData,commandData,PlayerStatus.playing);
 						});
 					});
 				}
-				}else+/ if(kickOnDesynch||kickObserversOnDesynch&&!players[sender].allowedToControlState){
+			}else if(kickOnDesynch||kickObserversOnDesynch&&!players[sender].allowedToControlState){
 				kickPlayer(sender,controller);
 			}else updateStatus(sender,PlayerStatus.desynched);
 		}//else confirmSynch(sender,frame,hash);

@@ -249,11 +249,23 @@ final class Controller(B){
 	}do{
 		import serialize_;
 		if(network.logDesynch_) state.committed.serialized(&network.logDesynch);
+		// --no-stutter-on-desynch: the game goes on, so the host may not have received the latest commands of this player yet when it
+		// sent the state. it will still get them, therefore they are kept here too (commands of others that are missing arrive later)
+		bool keepCommands=network.players[network.me].status==PlayerStatus.playingBadSynch;
+		Array!(Array!(Command!B)) oldCommands;
+		if(keepCommands) swap(oldCommands,state.commands);
 		state.replaceState(serialized);
 		//writeln("replacing state: ",state.committedFrame," ",state.currentFrame," ",currentFrame);
 		//scope(exit) writeln("finished replacing state: ",state.committedFrame," ",state.currentFrame," ",currentFrame);
 		//writeln("SLEEPING AFTER STATE REPLACEMENT"); imported!"core.thread".Thread.sleep(10.seconds);
 		state.rollback();
+		foreach(frame;state.committedFrame..to!int(oldCommands.length)){
+			foreach(ref command;oldCommands[frame].data){
+				if(command.side!=controlledSide||command.id==0) continue;
+				if(frame<state.commands.length&&state.commands[frame].data.canFind!((ref a,ref b)=>a.side==b.side&&a.id==b.id)(command)) continue;
+				state.addCommand(frame,command);
+			}
+		}
 		if(recording) recording.replaceState(state.committed,state.commands);
 		if(currentFrame<state.committedFrame)
 			timer.setFrame(state.committedFrame);

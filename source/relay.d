@@ -39,9 +39,16 @@ final class RelayLink{
 	bool changed=false;
 	string[int] nicknames; // (by the number of the guest: the nicknames of their accounts, only sent by a dedicated server)
 	int numReceived=0; // (packets of the relay, see Network.reportHostLost)
+	// the relay pings regularly: if nothing arrives, the connection to the relay is the problem, not the other players.
+	// clock is the time of the relay as of its last ping: everything arrives in order, so it stands still together with the
+	// data of the other players, and shows how long they have really been silent (see Network.silence)
+	MonoTime received;
+	Duration clock;
+	private Duration lastPing=Duration.min;
 	this(ConnectionImpl control){
 		this.control=control;
 		control.detectClose=true;
+		received=MonoTime.currTime;
 	}
 	bool alive(){ return !closed&&control.alive; }
 	static Change changeOf(ref Packet p)in{
@@ -54,9 +61,15 @@ final class RelayLink{
 		while(!changed&&alive&&control.ready){
 			auto p=control.receive();
 			numReceived++;
+			received=MonoTime.currTime;
 			switch(p.type){
 				case PacketType.nop: break;
-				case PacketType.ping: control.send(Packet.ack(p.pingId)); break;
+				case PacketType.ping:
+					auto time=p.pingId.hnsecs;
+					if(lastPing!=Duration.min) clock+=max(Duration.zero,time-lastPing);
+					lastPing=time;
+					control.send(Packet.ack(p.pingId));
+					break;
 				case PacketType.relayHost,PacketType.relayGuest:
 					change=changeOf(p);
 					changed=true;
@@ -366,7 +379,8 @@ struct RelayGame{
 		return true;
 	}
 	enum hostLostDelay=5.seconds; // (as Network.dropDelay)
-	enum pingDelay=5.seconds, timeout=90.seconds; // (players do not answer while they load a map)
+	enum pingDelay=1.seconds; // (see RelayLink.clock)
+	enum timeout=90.seconds; // (players do not answer while they load a map)
 	bool hostTimedOut=false;
 	MonoTime pingTime;
 	void step(){

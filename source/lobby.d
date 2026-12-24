@@ -1296,6 +1296,7 @@ class Lobby(B){
 		bool lateJoining=false;
 		if(isHost){
 			if(!gameStarting){
+				if(network) network.checkHandOverInLobby(); // (to the player who created the game)
 				if(!updateLobby(options)) return false;
 				B.hideLobby();
 				if(network){
