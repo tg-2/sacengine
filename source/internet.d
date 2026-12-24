@@ -14,6 +14,9 @@
 //   create, name, password                 (a new game)
 //   join, game, password
 //   game, map, players, slots, state       (from the host of a game: what the list of games shows. state: lobby, playing)
+//   replay, start, game id                 (from the host of a game: it shall be recorded, all players agree)
+//   replay, number, first, end, data       (from the host of a recorded game: the frames from first to end, see replay.d. data: base64)
+//   part, number, offset                   (the next part of a recording that the player gets)
 //   play, ticket                           (first message of the connection for a game)
 // server:
 //   welcome, nickname, server, message of the day
@@ -29,6 +32,9 @@
 //   whisper, nickname, text
 //   whispered, nickname, text              (what the player has whispered)
 //   play, game, ticket                     (the game can be joined with this ticket)
+//   replay, number, end                    (to the host of a recorded game: the frames until end have arrived. Also to every new host)
+//   download, number, name, size           (the player gets a recording, see part)
+//   part, number, offset, data             (data: base64)
 //   refused, reason, text                  (create or join. reason: version, password, gone, full, other)
 //   bye, text                              (the server closes the connection)
 
@@ -40,6 +46,8 @@ enum serverProtocol=1;
 enum serverPort=9117;
 enum maxServerMessage=1<<18; // (bytes)
 enum maxServerTexts=1<<14;
+enum maxReplayPart=1<<17; // (bytes, before base64)
+enum maxReplaySize=1<<26;
 enum maxChatLength=512, maxNicknameLength=24, maxGameNameLength=48;
 
 void sendMessage(Connection connection,scope const(char[])[] texts...)in{
@@ -141,8 +149,14 @@ final class InternetSession{
 	private SecureConnection connection;
 	private MonoTime deadline;
 	private string[] reported; // (as host of a game)
+	bool replayRequested=false; // (as host of a game that the server records: it has the frames until replayFrame, see ReplaySender)
+	int replayNumber, replayFrame;
+	string replayFolder;
+	private struct Download{ int number=-1; string filename; size_t size; ubyte[] data; bool wanted; MonoTime next; }
+	private Download download;
 	enum timeout=10.seconds;
-	this(ServerLogin login,string commit,string nickname){
+	this(ServerLogin login,string commit,string nickname,string replayFolder="replays"){
+		this.replayFolder=replayFolder;
 		this.login=login;
 		this.commit=commit;
 		this.nickname=nickname;
@@ -165,6 +179,11 @@ final class InternetSession{
 				auto packet=connection.receive();
 				if(isHeaderType(packet.type)) connection.receiveRaw((scope ubyte[] data){ if(packet.type==PacketType.serverMessage) received(readMessage(data)); });
 				else if(packet.type==PacketType.ping) connection.send(Packet.ack(packet.pingId));
+			}
+			if(online&&download.wanted&&MonoTime.currTime>=download.next){ // (not faster than the server allows)
+				download.wanted=false;
+				download.next=MonoTime.currTime+100.msecs;
+				send("part",download.number.to!string,download.data.length.to!string);
 			}
 			if(status!=Status.closed&&connection&&!connection.alive)
 				close(connection.error.length?"Connection failed: "~connection.error:status==Status.online?"The connection to the server was lost.":"The server does not answer.");
@@ -194,6 +213,38 @@ final class InternetSession{
 		send(message);
 	}
 	void leftGame(){ reported=null; }
+	void startReplay(string gameId){ send("replay","start",gameId); }
+	void sendReplay(int number,int first,int end,scope const(ubyte)[] data){
+		import std.base64: Base64;
+		send("replay",number.to!string,first.to!string,end.to!string,Base64.encode(data));
+	}
+	private void startDownload(int number,string name,int size){
+		enforce(number>=0&&0<size&&size<=maxReplaySize,"bad recording");
+		if(download.number!=-1){
+			chat~=ServerLine("Wait until the other recording has arrived.",true);
+			return;
+		}
+		import std.ascii: isAlphaNum;
+		import std.path: buildPath;
+		auto file=text(login.host,"-",number,"-",name).map!(c=>c<128&&isAlphaNum(cast(char)c)||"-. ()".canFind(c)?cast(char)c:'_').array.idup; // (names from the server)
+		download=Download(number,buildPath(replayFolder,file[0..min($,120)]~".rcp"),size,null,true,MonoTime.currTime);
+	}
+	private void downloaded(int number,int offset,string part){
+		if(number!=download.number||offset!=download.data.length) return;
+		import std.base64: Base64;
+		auto data=Base64.decode(part);
+		enforce(data.length&&data.length<=download.size-download.data.length,"bad recording");
+		download.data~=data;
+		download.wanted=download.data.length<download.size;
+		if(download.wanted) return;
+		scope(exit) download=Download.init;
+		import std.file: exists, mkdirRecurse, write;
+		try{
+			if(!exists(replayFolder)) mkdirRecurse(replayFolder);
+			write(download.filename,download.data);
+			chat~=ServerLine(text("The recording was saved to '",download.filename,"'."),true);
+		}catch(Exception e) chat~=ServerLine(text("The recording cannot be saved: ",e.msg),true);
+	}
 	string takeTicket(){
 		auto result=ticket;
 		ticket=null;
@@ -244,6 +295,13 @@ final class InternetSession{
 				refusedReason=argument(1);
 				refusedText=argument(2);
 				break;
+			case "replay":
+				replayNumber=number(argument(1));
+				replayFrame=max(0,number(argument(2)));
+				replayRequested=true;
+				break;
+			case "download": startDownload(number(argument(1)),argument(2),number(argument(3))); break;
+			case "part": downloaded(number(argument(1)),number(argument(2)),argument(3)); break;
 			case "bye": close(argument(1)); break;
 			default: break;
 		}

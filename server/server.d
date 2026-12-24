@@ -17,7 +17,8 @@ static import std.uni, std.path, std.file;
 struct Options{
 	ushort port=serverPort;
 	string name="SacEngine server";
-	string folder="server-data"; // (accounts, rooms, bans, key of the server)
+	string folder="server-data"; // (accounts, rooms, bans, key of the server, recordings)
+	bool replays=true;
 	string[] operators; // (nicknames or keys)
 	bool newAccounts=true; // (false: only players who already have an account, others need /account add)
 	int maxGames=64, maxPlayers=512;
@@ -73,8 +74,52 @@ final class Game{
 	string map="", state="lobby";
 	int players=1, slots=0;
 	MonoTime created;
+	Replay replay; // (null: the game is not recorded)
 	Account host(){ return relay.hasHost?members.get(relay.host.id,null):null; }
 }
+// a recording: the parts that the hosts of the game send are written to a file as they come (see replay.d), the server does not need
+// to understand them. Each recording has a folder: replays/YEAR-MONTH/NUMBER/recording.rcp and info.json
+final class Replay{
+	int number;
+	string folder;
+	string gameId, name, map, commit, owner; // (owner: key of the host who started the game)
+	long started=0;
+	int end=0; // (the frames until this one have arrived)
+	string[] keys, nicknames; // (of everyone who was in the game)
+	bool public_=false;
+	bool running=false;
+	Session host; // (who sends it, see askForReplay)
+	MonoTime closing; // (when the game is over: the last part may still be on its way)
+	string dataFile(){ return std.path.buildPath(folder,"recording.rcp"); }
+	bool openTo(Account account){ return public_||account.isOperator||keys.canFind(account.key); }
+	string description(){
+		auto minutes=end/(60*60);
+		return text(number,": ",dateText(started),", ",name,", ",map,", ",minutes," min, ",nicknames.join(", "),public_?" (public)":"");
+	}
+	void save(){
+		Server.write(std.path.buildPath(folder,"info.json"),["number": JSONValue(number), "gameId": JSONValue(gameId), "name": JSONValue(name), "map": JSONValue(map), "commit": JSONValue(commit),
+		                     "owner": JSONValue(owner), "started": JSONValue(started), "end": JSONValue(end), "keys": JSONValue(keys), "nicknames": JSONValue(nicknames),
+		                     "public": JSONValue(public_)]);
+	}
+	static Replay load(string folder){
+		auto data=Server.read(std.path.buildPath(folder,"info.json"));
+		auto replay=new Replay();
+		replay.folder=folder;
+		replay.number=cast(int)data["number"].integer;
+		replay.gameId=data["gameId"].str;
+		replay.name=data["name"].str;
+		replay.map=data["map"].str;
+		replay.commit=data["commit"].str;
+		replay.owner=data["owner"].str;
+		replay.started=data["started"].integer;
+		replay.end=cast(int)data["end"].integer;
+		replay.keys=data["keys"].array.map!(value=>value.str).array;
+		replay.nicknames=data["nicknames"].array.map!(value=>value.str).array;
+		replay.public_=data["public"].boolean;
+		return replay;
+	}
+}
+
 struct Ticket{
 	Account account;
 	Game game;
@@ -89,7 +134,7 @@ final class Session{ // a player who is connected
 	string commit;
 	MonoTime opened, received;
 	RateLimit messages, chat;
-	string byeReason;
+	Replay download; // (that the player gets)
 	bool closing=false;
 	this(SecureConnection connection,string address){
 		this.connection=connection;
@@ -108,6 +153,11 @@ final class Session{ // a player who is connected
 }
 
 long now(){ return Clock.currTime.toUnixTime; }
+string dateText(long time){
+	import std.datetime: SysTime;
+	auto date=SysTime.fromUnixTime(time);
+	return format("%04d-%02d-%02d %02d:%02d",date.year,cast(int)date.month,date.day,date.hour,date.minute);
+}
 string folded(const(char)[] name){ return std.uni.toLower(name).idup; } // (nicknames only differ if this differs)
 void log(T...)(T args){
 	auto time=Clock.currTime;
@@ -154,6 +204,8 @@ final class Server{
 	Session[] sessions;
 	Game[] games;
 	int nextGame=1;
+	Replay[] replays; // (by number)
+	int nextReplay=1;
 	Ticket[string] tickets;
 	bool changed=false, listsChanged=false; // (server.json has to be saved, the lists have to be sent)
 	MonoTime lastSaved, lastSent, lastPing;
@@ -179,6 +231,7 @@ final class Server{
 			}
 		}
 		save();
+		loadReplays();
 		if(options.zerotierNetwork){
 			import zerotier: ZerotierConnector;
 			ZerotierConnector zerotier;
@@ -438,6 +491,111 @@ final class Server{
 		return true;
 	}
 
+	// recordings: nothing is removed automatically, the owner of the server can move or remove the files
+
+	string replayFolder(){ return std.path.buildPath(options.folder,"replays"); }
+	void loadReplays(){
+		if(!std.file.exists(replayFolder)) return;
+		foreach(month;std.file.dirEntries(replayFolder,std.file.SpanMode.shallow)) if(month.isDir)
+			foreach(folder;std.file.dirEntries(month.name,std.file.SpanMode.shallow)) if(folder.isDir){
+				try replays~=Replay.load(folder.name);
+				catch(Exception e) log(e.msg);
+			}
+		replays.sort!((a,b)=>a.number<b.number);
+		if(replays.length) nextReplay=replays[$-1].number+1;
+	}
+	void startReplay(Session session,string gameId){
+		if(!options.replays) return;
+		foreach(game;games) if(game.host is session.account&&!game.replay&&game.state=="playing"){
+			auto replay=new Replay();
+			replay.number=nextReplay++;
+			replay.started=now();
+			replay.gameId=cleaned(gameId,64);
+			replay.name=game.name;
+			replay.map=game.map;
+			replay.commit=cleaned(game.commit,64);
+			replay.owner=session.account.key;
+			replay.folder=std.path.buildPath(replayFolder,dateText(replay.started)[0..7],format("%06d",replay.number));
+			std.file.mkdirRecurse(replay.folder);
+			std.file.write(replay.dataFile,"");
+			replay.running=true;
+			game.replay=replay;
+			replays~=replay;
+			log("game ",game.id," is recorded: ",replay.dataFile);
+		}
+	}
+	// the host sends the recording, another player continues it when the host has changed
+	void askForReplay(Game game){
+		if(!game.replay||!game.replay.running) return;
+		auto host=game.host;
+		auto session=host?sessionOf(host):null;
+		if(!session||session is game.replay.host) return;
+		game.replay.host=session;
+		session.send("replay",game.replay.number.to!string,game.replay.end.to!string);
+	}
+	void receivedReplay(Session session,string number,string first,string end,string data){
+		foreach(replay;replays) if(replay.running&&replay.host is session&&replay.number.to!string==number){
+			import std.base64: Base64;
+			auto part=Base64.decode(data);
+			int from=first.to!int, to=end.to!int;
+			enforce(0<=from&&from<=replay.end&&from<to&&part.length,"bad part of a recording");
+			if(std.file.getSize(replay.dataFile)+part.length>maxReplaySize){
+				log("the recording ",replay.number," is too large");
+				endReplay(replay);
+				return;
+			}
+			std.file.append(replay.dataFile,part);
+			replay.end=to;
+			replay.save();
+		}
+	}
+	void addReplayPlayers(Game game){
+		if(!game.replay) return;
+		bool added=false;
+		foreach(account;game.members) if(!game.replay.keys.canFind(account.key)){
+			game.replay.keys~=account.key;
+			game.replay.nicknames~=account.nickname;
+			added=true;
+		}
+		if(added) game.replay.save();
+	}
+	void endReplay(Replay replay){
+		replay.running=false;
+		replay.host=null;
+		if(replay.end) return;
+		if(std.file.exists(replay.folder)) std.file.rmdirRecurse(replay.folder); // (nothing has arrived)
+		replays=replays.filter!(other=>other !is replay).array;
+	}
+	void stepReplays(){
+		foreach(game;games) try{
+			askForReplay(game);
+			addReplayPlayers(game);
+		}catch(Exception e) log("recording of game ",game.id,": ",e.msg);
+		foreach(replay;replays.dup) if(replay.running&&!games.any!(game=>game.replay is replay)){
+			if(replay.closing==MonoTime.init) replay.closing=MonoTime.currTime+10.seconds;
+			else if(MonoTime.currTime>=replay.closing) endReplay(replay);
+		}
+	}
+	// (a game that is still running would show what the other players do)
+	Replay findReplay(string number,Account account,scope void delegate(string) output){
+		foreach(replay;replays) if(replay.number.to!string==number&&(!account||replay.openTo(account))&&std.file.exists(replay.dataFile)){
+			if(!replay.running) return replay;
+			output("This game is not over yet.");
+			return null;
+		}
+		output("There is no such recording.");
+		return null;
+	}
+	void sendReplayPart(Session session,string number,string offset){
+		auto replay=session.download;
+		if(!replay||replay.number.to!string!=number) return;
+		auto file=File(replay.dataFile,"rb");
+		file.seek(offset.to!uint);
+		import std.base64: Base64;
+		auto part=file.rawRead(new ubyte[](maxReplayPart));
+		if(part.length) session.send("part",number,offset,Base64.encode(part));
+	}
+
 	// messages of the players
 
 	void login(Session session,string[] message){
@@ -532,6 +690,11 @@ final class Server{
 				break;
 			case "create": createGame(session,argument(1),argument(2)); break;
 			case "join": joinGame(session,argument(1),argument(2)); break;
+			case "replay":
+				if(argument(1)=="start") startReplay(session,argument(2));
+				else receivedReplay(session,argument(1),argument(2),argument(3),argument(4));
+				break;
+			case "part": sendReplayPart(session,argument(1),argument(2)); break;
 			case "game":
 				foreach(game;games) if(game.host is session.account){
 					static int number(string text){
@@ -581,6 +744,7 @@ final class Server{
 		switch(name){
 			case "help":
 				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key");
+				output("Recordings: /replays [PLAYER], /replay NUMBER (get it), /publish NUMBER, /unpublish NUMBER (whether everyone can get it)");
 				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans");
 				if(isOperator){
 					output("Operators: /rename PLAYER NAME, /bannick PATTERN, /unbannick PATTERN, /role add|remove PLAYER ROLE, /roles, /announce TEXT, /motd TEXT");
@@ -589,7 +753,23 @@ final class Server{
 				}
 				output("Names with spaces need quotes: \"like this\".");
 				return;
-			case "nick","me","w","whisper","msg","join","key":
+			case "replays":
+				auto matching=replays.filter!(replay=>(!account||replay.openTo(account))&&std.file.exists(replay.dataFile)&&
+					(!arguments.length||replay.nicknames.any!(nickname=>folded(nickname)==folded(rest(0))))).array;
+				foreach(replay;matching[$-min($,10)..$]) output(replay.description~(replay.running?" (not over yet)":""));
+				if(!matching.length) output("There are no recordings.");
+				else if(matching.length>10) output(text(matching.length-10," older ones are not shown."));
+				return;
+			case "publish","unpublish":
+				if(needs(1,name~" NUMBER")) return;
+				if(auto replay=findReplay(arguments[0],account,output)){
+					if(!isOperator&&replay.owner!=account.key){ output("Only the host of the game can do this."); return; }
+					replay.public_=name=="publish";
+					replay.save();
+					done(replay.public_?"Everyone can get this recording now.":"Only the players of the game can get this recording now.");
+				}
+				return;
+			case "nick","me","w","whisper","msg","join","key","replay":
 				if(!session){
 					output("Only for players.");
 					return;
@@ -611,6 +791,13 @@ final class Server{
 						else output("There is no such room.");
 						break;
 					case "key": output(text("Your key is ",account.key)); break;
+					case "replay":
+						if(needs(1,"replay NUMBER")) return;
+						if(auto replay=findReplay(arguments[0],account,output)){
+							session.download=replay;
+							session.send("download",replay.number.to!string,text(dateText(replay.started)[0..10],"-",replay.map),std.file.getSize(replay.dataFile).to!string);
+						}
+						break;
 					default: assert(0);
 				}
 				return;
@@ -945,6 +1132,7 @@ final class Server{
 		accept();
 		stepSessions();
 		stepGames();
+		stepReplays();
 		auto time=MonoTime.currTime;
 		foreach(code;tickets.keys) if(tickets[code].until<=time) tickets.remove(code);
 		if(time-lastPing>=pingDelay){
@@ -990,7 +1178,8 @@ int main(string[] args){
 		auto help=getopt(args,config.bundling,
 			"port","port to listen on (9117)",&options.port,
 			"name","name of the server",&options.name,
-			"data","folder for the accounts, rooms, bans and the key of the server (server-data)",&options.folder,
+			"data","folder for the accounts, rooms, bans, recordings and the key of the server (server-data)",&options.folder,
+			"replays","whether games can be recorded (true)",&options.replays,
 			"operator","player who becomes operator (nickname or key, can be repeated)",&options.operators,
 			"new-accounts","whether new players can connect (true)",&options.newAccounts,
 			"max-games","(64)",&options.maxGames,

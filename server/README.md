@@ -12,5 +12,6 @@ Players: `--server=address` (or `address:port`) in their settings enables Intern
 - Players remember the key of the server (`server-keys`) and refuse to connect if it has changed.
 - The owner types commands in the console of the server, `help` lists them. `role add NICKNAME operator` allows a player to use them in the chat, the role `moderator` allows to kick, mute and ban. Other roles open private rooms (`room roles ROOM ROLE`).
 - `/w PLAYER TEXT` reaches every player who is connected to the server, also in other rooms, lobbies and games (and can be used there).
+- Recordings: if the host chooses "Save replay" (game settings, or `/savereplay` in the lobby) and no player declines (`--no-server-replays` in the settings, or `/allowreplay off` in the lobby), the server saves the recording of the game. The players of the game get it with `/replays` and `/replay NUMBER` in the chat (once the game is over), the host can allow it to everyone with `/publish NUMBER`. They are never removed automatically: each one is a folder `server-data/replays/YEAR-MONTH/NUMBER` (at most 64 MB, usually much less), which can be moved or removed while the server is not running. `--replays=false` disables them.
 - The nicknames that are shown in a game are sent by the players themselves.
 - The addresses of the players are not saved and not shown to anyone.

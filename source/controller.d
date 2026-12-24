@@ -270,11 +270,13 @@ final class Controller(B){
 	void logDesynch(int side,scope ubyte[] serialized){
 		if(recording) try{ recording.logDesynch(side,serialized,state.current); }catch(Exception e){ stderr.writeln("bad desynch log: ",e.msg); }
 	}
+	int hostSince=0; // (frame)
 	// this player took over from the previous host of a network game: hashes are checked from its committed state on
 	void continueSynchAsHost()in{
 		assert(network&&network.isHost);
 	}do{
 		if(!hasStarted) return; // (see Lobby.start)
+		hostSince=state.committedFrame;
 		network.continueSynchAt(state.committedFrame);
 		network.addSynch(state.committedFrame,state.committed.hash);
 	}

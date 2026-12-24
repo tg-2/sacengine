@@ -1286,12 +1286,7 @@ void serialize(alias sink,B)(Recording!B recording)in{
 
 	serialize!sink(recording.sidechannelChatMessages); // (last, so that older recordings without it can still be read)
 }
-void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
-	enum _=is(T==Recording!B,B);
-	deserialize(recording.mapName,ObjectState!B.init,data);
-	uint crc32;
-	deserialize(crc32,ObjectState!B.init,data);
-	deserialize(recording.gameInit,ObjectState!B.init,data);
+void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
 	version(Windows){}else mapName=mapName.replace("\\","/"); // hack
 	if(mapName.endsWith(".scp")){
@@ -1305,12 +1300,11 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		}
 	}
 	import sacmap;
-	auto map=loadSacMap!B(mapName);
-	auto sides=new Sides!B(map.sids);
-	auto proximity=new Proximity!B();
-	auto pathFinder=new PathFinder!B(map);
-	auto triggers=new Triggers!B(map.trig,map.ntts);
-	recording.map=map;
+	auto map=recording.map=loadSacMap!B(mapName);
+	recording.sides=new Sides!B(map.sids);
+	recording.proximity=new Proximity!B();
+	recording.pathFinder=new PathFinder!B(map);
+	recording.triggers=new Triggers!B(map.trig,map.ntts);
 	if(crc32!=map.crc32){
 		stderr.writeln("warning: recording was saved with map version:");
 		stderr.writefln!"%08x"(crc32);
@@ -1318,10 +1312,19 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		stderr.writefln!"%08x"(map.crc32);
 		stderr.writeln("map read from '",recording.mapName,"'");
 	}
-	recording.sides=sides;
-	recording.proximity=proximity;
-	recording.pathFinder=pathFinder;
-	recording.triggers=triggers;
+}
+void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
+	enum _=is(T==Recording!B,B);
+	deserialize(recording.mapName,ObjectState!B.init,data);
+	uint crc32;
+	deserialize(crc32,ObjectState!B.init,data);
+	deserialize(recording.gameInit,ObjectState!B.init,data);
+	loadRecordingMap(recording,crc32);
+	auto map=recording.map;
+	auto sides=recording.sides;
+	auto proximity=recording.proximity;
+	auto pathFinder=recording.pathFinder;
+	auto triggers=recording.triggers;
 
 	deserialize(recording.finalized,ObjectState!B.init,data);
 	deserialize(recording.commands,ObjectState!B.init,data);
