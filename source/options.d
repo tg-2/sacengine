@@ -172,6 +172,8 @@ struct Options{
 	string joinIP="";
 	string server=""; // dedicated server for Internet in the multiplayer menu: address or address:port (in the ZeroTier network, if there is one)
 	string playerKey="player-key"; // file with the key of the player, which is its account on dedicated servers (created if it does not exist)
+	bool saveReplay=false; // host of a game on a dedicated server: the server saves a recording, if all players agree (serverReplays)
+	string replayFolder="replays"; // for recordings from dedicated servers
 	string serverKeys="server-keys"; // file with the known keys of dedicated servers (a server must have the same key as at the first connection)
 	bool testLag=false;
 	bool testRenderDelay=false;
@@ -229,6 +231,7 @@ struct Settings{
 	string name="";
 	bool observer=false;
 	bool observerChat=true;
+	bool serverReplays=true; // whether a dedicated server may save the recordings of games in which this player plays
 	bool observerMinimap=false;
 	int slot=-1;
 	int team=-1;

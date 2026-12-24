@@ -85,6 +85,7 @@ struct LobbySettings{
 	bool randomGods=false;
 	bool observers=true; // (players may observe the game)
 	bool observerChat=true; // (observers may chat in the game)
+	bool saveReplay=false; // (games on a dedicated server: it saves a recording, unless a player declines, see LobbyData.replayDeclined)
 	bool customSpellbooks=true; // (players may bring their own spellbook, otherwise they get a random god)
 	float botDamageFactor=1.0f; // (computer players)
 	float friendlyDamageFactor=0.5f; // (damage dealt to allies)
@@ -113,6 +114,7 @@ struct LobbySettings{
 		friendlyDamageFactor=options.friendlyDamageFactor;
 		gibChance=options.gibChance;
 		observerChat=options.observerChat;
+		saveReplay=options.saveReplay;
 	}
 	// settings that the host may choose (others stay as they are), with values in range
 	LobbySettings changedTo(ref const LobbySettings settings)const{
@@ -139,6 +141,7 @@ struct LobbySettings{
 		result.shuffleSides=settings.shuffleSides; // (random altar: the sides are shuffled when the game starts)
 		result.observers=settings.observers;
 		result.observerChat=settings.observerChat;
+		result.saveReplay=settings.saveReplay;
 		result.customSpellbooks=settings.customSpellbooks;
 		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
 		if(!isNaN(settings.friendlyDamageFactor)) result.friendlyDamageFactor=clamp(settings.friendlyDamageFactor,0.0f,1.0f); // (as the original)
@@ -167,6 +170,7 @@ struct LobbySettings{
 		options.friendlyDamageFactor=friendlyDamageFactor;
 		options.gibChance=gibChance;
 		options.observerChat=observerChat;
+		options.saveReplay=saveReplay;
 	}
 }
 struct LobbyData{
@@ -179,6 +183,7 @@ struct LobbyData{
 	// chosen by the host for all slots (--gods, --NvN): the players cannot change theirs until the host changes one in the lobby
 	Array!God gods; // (God.none: up to the player)
 	Array!int teams;
+	Array!char replayDeclined; // (names of the players who do not want their games to be saved by a server: --no-server-replays)
 	Array!int sequences; // (by player: the last action of the player that the host performed, see LobbyAction.sequence)
 	enum chatMessageLimit=512;
 
@@ -1587,7 +1592,16 @@ class Lobby(B){
 			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
 			B.lobbyChat("switches (on, off, or nothing to switch): /randomaltar, /randomgods,");
 			B.lobbyChat("/friendlyfire, /alliedsouls, /alliedvision, /bluesouls, /alwaysgib,");
-			B.lobbyChat("/creatures, /mapsouls, /observers, /observerchat, /spellbooks.");
+			B.lobbyChat("/creatures, /mapsouls, /observers, /observerchat, /spellbooks,");
+			B.lobbyChat("/savereplay (on a dedicated server, unless a player uses /allowreplay off).");
+			return false;
+		}
+		if(isCommand("/allowreplay")){ // (of this player only, see Settings.serverReplays)
+			if(!rest.among("on","off")) B.lobbyChat("Usage: /allowreplay on|off");
+			else{
+				options.serverReplays=rest=="on";
+				if(network) network.updateSetting!"serverReplays"(options.serverReplays);
+			}
 			return false;
 		}
 		if(isCommand("/accept")){
@@ -1666,6 +1680,7 @@ class Lobby(B){
 			case "/observers": flag=&settings.observers; break;
 			case "/observerchat": flag=&settings.observerChat; break;
 			case "/spellbooks": flag=&settings.customSpellbooks; break;
+			case "/savereplay": flag=&settings.saveReplay; break;
 			default: break;
 		}
 		if(flag){
@@ -1852,6 +1867,13 @@ class Lobby(B){
 		foreach(i;0..to!int(network.players.length)) network.updateSlot(i,slotOf(i));
 		foreach(i;0..min(data.sequences.length,network.players.length)) // (a player who joins again starts counting anew)
 			if(!isConnectedStatus(network.players[i].status)) data.sequences[i]=0;
+		data.replayDeclined.length=0;
+		foreach(ref slot;data.slots.data){
+			if(slot.type!=LobbySlotType.human||slot.observer||slot.player<0||slot.player>=network.players.length) continue;
+			if(network.players[slot.player].settings.serverReplays) continue;
+			if(data.replayDeclined.length) data.replayDeclined~=cast(char[])", ".dup;
+			foreach(char c;slot.name.data) data.replayDeclined~=c;
+		}
 		foreach(ref slot;data.slots.data){
 			if(slot.type!=LobbySlotType.human) continue;
 			network.updateSetting!"observer"(slot.player,slot.observer);

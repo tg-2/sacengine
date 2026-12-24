@@ -47,6 +47,7 @@ struct MainMenuActions{
 	InternetSession delegate() connectInternet;
 	bool delegate(InternetSession session) joinInternetGame; // the game that the server has given a ticket for, as joinGame
 	void delegate(InternetSession session) reportInternetGame; // (each frame during a game)
+	void delegate(InternetSession session) leaveInternetGame; // (before leaveGame)
 	void delegate() leaveGame; // back to the main menu: the application discards the game or lobby (saving its recording)
 }
 // main menu, form Gjoi: progress of joining a game (the lobby is shown once joined)
@@ -1267,12 +1268,14 @@ final class SacScene: Scene{
 	// settings that the original has use its texts, the others are named after their full command-line option
 	LobbySettings lobbyConfigurationSettings;
 	util.Array!int lobbyConfigurationTeams;
+	util.Array!char lobbyConfigurationReplayDeclined;
 	void updateLobbyConfiguration(){
 		auto data=lobbyView.data;
 		auto configuration=&info.lobbyConfiguration;
-		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams.data) return;
+		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams.data&&lobbyConfigurationReplayDeclined.data==data.replayDeclined.data) return;
 		lobbyConfigurationSettings=data.settings;
 		lobbyConfigurationTeams.assign(data.teams.data);
+		lobbyConfigurationReplayDeclined.assign(data.replayDeclined.data);
 		configuration.length=0;
 		void put(const(char)[] text){ foreach(char c;text) *configuration~=c; }
 		void putNumber(long number){
@@ -1311,6 +1314,13 @@ final class SacScene: Scene{
 				else foreach(i,size;sizes[0..numTeams]){
 					put(i?"v":" ");
 					putNumber(size);
+				}
+			}
+			if(saveReplay&&internet){ // (only a dedicated server saves it, near the top so that everyone sees it)
+				if(!data.replayDeclined.length) line("The server saves a replay");
+				else{
+					line("Replay not saved, declined by ");
+					put(data.replayDeclined.data);
 				}
 			}
 			if(level!=-1&&level!=minLevel) setting(label("#lvl","Level"),level);
@@ -1533,7 +1543,11 @@ final class SacScene: Scene{
 		gameSettings=lobbyView.data.settings;
 		if(!info.gameSettingsMaps.entries.length) listGameSettingsMaps();
 		selectCurrentGameSettingsMap();
-		forms~=sacFormInstance!DagonBackend("magc");
+		if("lpeR" !in formTexts){ // (not in the WADs)
+			(cast(string[char[4]])formTexts)["lpeR"]="Save replay";
+			(cast(string[char[4]])formTexts)["hpeR"]="The server saves a replay, if all players agree";
+		}
+		forms~=internet?sacFormInstance(SacForm!DagonBackend.internetGameSettings()):sacFormInstance!DagonBackend("magc");
 		formsReplaced();
 		forEachGameSettingsElement((int i,int slider){
 			auto element=&forms[$-1].elements[i];
@@ -1579,6 +1593,7 @@ final class SacScene: Scene{
 				case "+sbo": element.checked=observers; break;
 				case "csbo": element.checked=observerChat; break;
 				case "tsuc": element.checked=customSpellbooks; break;
+				case "lpeR": element.checked=saveReplay; break;
 				default: break;
 			}
 		});
@@ -1676,6 +1691,7 @@ final class SacScene: Scene{
 				case "+sbo": observers=element.checked; break;
 				case "csbo": observerChat=element.checked; break;
 				case "tsuc": customSpellbooks=element.checked; break;
+				case "lpeR": saveReplay=element.checked; break;
 				case "spam": // (scrollbar)
 					scrollFormList(element.knobPosition);
 					break;
@@ -2055,6 +2071,7 @@ final class SacScene: Scene{
 				mainMenuReturnTo="ltit";
 			}
 		}
+		if(internet&&mainMenuActions.leaveInternetGame) mainMenuActions.leaveInternetGame(internet);
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		resetGame();
 		if(nextMission){

@@ -261,6 +261,10 @@ int applySettings(string[] args,ref Options options){
 			options.observerChat=true;
 		}else if(opt=="--no-observer-chat"){
 			options.observerChat=false;
+		}else if(opt=="--server-replays"){
+			options.serverReplays=true;
+		}else if(opt=="--no-server-replays"){
+			options.serverReplays=false;
 		}else if(opt.startsWith("--slot=")){
 			options.slot=to!int(opt["--slot=".length..$]);
 		}else if(opt.startsWith("--team=")){
@@ -427,6 +431,8 @@ int applySettings(string[] args,ref Options options){
 			options.server=opt["--server=".length..$];
 		}else if(opt.startsWith("--player-key=")){
 			options.playerKey=opt["--player-key=".length..$];
+		}else if(opt.startsWith("--replay-folder=")){
+			options.replayFolder=opt["--replay-folder=".length..$];
 		}else if(opt.startsWith("--server-keys=")){
 			options.serverKeys=opt["--server-keys=".length..$];
 		}else if(opt=="--host"){
@@ -782,6 +788,8 @@ int run(string[] args){
 		options.joinIP="";
 	}
 	import internet: InternetSession,ServerLogin;
+	import replay: ReplaySender;
+	ReplaySender!B replaySender;
 	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init){ // (server: with a ticket for one of its games)
 		import dagonBackend: MainMenuJoinStatus;
 		if(joiningLobby||lobby) return false;
@@ -928,7 +936,7 @@ int run(string[] args){
 				import secure: KeyPair;
 				auto useZerotier=!!options.zerotierNetwork;
 				auto login=ServerLogin.parse(options.server,useZerotier,KeyPair.fromFile(options.playerKey),options.serverKeys);
-				return new InternetSession(login,options.commit,options.name);
+				return new InternetSession(login,options.commit,options.name,options.replayFolder);
 			}:null,
 			joinInternetGame: (InternetSession session){
 				if(joiningLobby||lobby) return false;
@@ -945,9 +953,18 @@ int run(string[] args){
 				if(!lobby||!lobby.network||!lobby.network.isHost||!lobby.serverLogin.ticket.length) return;
 				import std.path: baseName, stripExtension;
 				import network: isConnectedStatus;
-				int players=0;
+				int players=0, slots=lobby.data.gameSlots;
+				if(!slots&&B.state) slots=to!int(B.state.slots.length); // (this player joined the running game)
 				foreach(ref player;lobby.network.players.data) if(player.wantsToControlState&&isConnectedStatus(player.status)) players++;
-				session.reportGame(activeOptions.map.replace("\\","/").baseName.stripExtension,players,lobby.data.gameSlots,lobby.gameStarting);
+				session.reportGame(activeOptions.map.replace("\\","/").baseName.stripExtension,players,slots,lobby.gameStarting);
+				if(B.controller&&B.controller.hasStarted){
+					auto wanted=lobby.data.settings.saveReplay&&!lobby.data.replayDeclined.length;
+					replaySender.step(session,B.state,B.controller.hostSince,wanted);
+				}
+			},
+			leaveInternetGame: (InternetSession session){
+				if(lobby&&lobby.network&&lobby.network.isHost) replaySender.finish(session,B.state);
+				replaySender=ReplaySender!B.init;
 			},
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
 			leaveGame: (){
