@@ -22,6 +22,9 @@ struct Options{
 	string[] operators; // (nicknames or keys)
 	bool newAccounts=true; // (false: only players who already have an account, others need /account add)
 	int maxGames=64, maxPlayers=512;
+	string privacy, contact; // (shown to the players: address of the privacy note, who runs the server and how to reach them)
+	int reportDays=90; // (closed reports are removed after this time)
+	int logDays=30; // (0: the log is not saved)
 	ulong zerotierNetwork=0;
 	string zerotierIdentity="zerotier-identity-server";
 }
@@ -36,12 +39,35 @@ final class Account{
 	string[] roles;
 	long mutedUntil=0; // (Unix time)
 	long created=0, seen=0;
+	string informed; // (which privacy note the player was told about, see Server.inform)
+	RateLimit reports;
+	this(){ reports=RateLimit(3,1.0f/300); }
 	bool hasRole(string role){ return roles.canFind(role); }
 	bool isOperator(){ return hasRole(operatorRole); }
 	bool isModerator(){ return isOperator||hasRole(moderatorRole); }
 }
+struct Line{ // (of the chat)
+	long time;
+	string key, nickname, text; // (key: of the account, or discordKey)
+	bool whisper=false;
+}
+// the last lines, only in memory: they are saved if somebody reports them
+struct History{
+	enum maxLines=20, maxAge=3600; // (seconds)
+	private Line[] lines;
+	void add(Line line){
+		lines=lines[$-min($,maxLines-1)..$]~line;
+		get();
+	}
+	Line[] get(){
+		while(lines.length&&lines[0].time<now()-maxAge) lines=lines[1..$];
+		return lines;
+	}
+	void remove(string key){ lines=lines.filter!(line=>line.key!=key).array; }
+}
 final class Room{
 	string name, topic;
+	History history;
 	string[] roles; // (who can see and enter the room, empty: everyone)
 	bool openTo(Account account){ return !roles.length||account.isOperator||roles.any!(role=>account.hasRole(role)); }
 }
@@ -89,6 +115,8 @@ final class Replay{
 	long started=0;
 	int end=0; // (the frames until this one have arrived)
 	string[] keys, nicknames; // (of everyone who was in the game)
+	string[] erase; // (nicknames that still have to be removed from the recording, see Server.eraseAccount)
+	bool eraseFailed=false; // (tried again when the server is started again)
 	bool public_=false;
 	bool running=false;
 	Session host; // (who sends it, see askForReplay)
@@ -102,7 +130,7 @@ final class Replay{
 	void save(){
 		Server.write(std.path.buildPath(folder,"info.json"),["number": JSONValue(number), "gameId": JSONValue(gameId), "name": JSONValue(name), "map": JSONValue(map), "commit": JSONValue(commit),
 		                     "owner": JSONValue(owner), "started": JSONValue(started), "end": JSONValue(end), "keys": JSONValue(keys), "nicknames": JSONValue(nicknames),
-		                     "public": JSONValue(public_)]);
+		                     "public": JSONValue(public_), "erase": JSONValue(erase)]);
 	}
 	static Replay load(string folder){
 		auto data=Server.read(std.path.buildPath(folder,"info.json"));
@@ -119,8 +147,38 @@ final class Replay{
 		replay.keys=data["keys"].array.map!(value=>value.str).array;
 		replay.nicknames=data["nicknames"].array.map!(value=>value.str).array;
 		replay.public_=data["public"].boolean;
+		if(auto erase="erase" in data) replay.erase=erase.array.map!(value=>value.str).array;
 		return replay;
 	}
+}
+
+// a player tells the moderators about another one
+final class Report{
+	int number;
+	long created=0, closed=0; // (closed: 0 while it is open)
+	string reporterKey, reporter, reportedKey, reported; // (nicknames at that time)
+	string reason;
+	string room;
+	Line[] lines; // (what was written before, see Server.report)
+	string closedBy, result;
+	bool told=false; // (the player who has reported it knows the result)
+	JSONValue[string] data(){
+		return ["number": JSONValue(number), "created": JSONValue(created), "closed": JSONValue(closed), "reporterKey": JSONValue(reporterKey), "reporter": JSONValue(reporter),
+		        "reportedKey": JSONValue(reportedKey), "reported": JSONValue(reported), "reason": JSONValue(reason), "room": JSONValue(room),
+		        "lines": JSONValue(lines.map!(line=>JSONValue(["time": JSONValue(line.time), "key": JSONValue(line.key), "nickname": JSONValue(line.nickname), "text": JSONValue(line.text), "whisper": JSONValue(line.whisper)])).array),
+		        "closedBy": JSONValue(closedBy), "result": JSONValue(result), "told": JSONValue(told)];
+	}
+	static Report load(string file){
+		auto data=Server.read(file);
+		auto report=new Report();
+		report.number=cast(int)data["number"].integer;
+		static foreach(name;["created","closed"]) mixin("report."~name)=data[name].integer;
+		static foreach(name;["reporterKey","reporter","reportedKey","reported","reason","room","closedBy","result"]) mixin("report."~name)=data[name].str;
+		foreach(line;data["lines"].array) report.lines~=Line(line["time"].integer,line["key"].str,line["nickname"].str,line["text"].str,line["whisper"].boolean);
+		report.told=data["told"].boolean;
+		return report;
+	}
+	string[] linesText(){ return lines.map!(line=>text(dateText(line.time)[$-5..$]," ",line.nickname,line.whisper?" (whisper)":"",": ",line.text)).array; }
 }
 
 struct DiscordUser{ // (someone who writes on Discord)
@@ -143,7 +201,8 @@ final class Session{ // a player who is connected
 	MonoTime opened, received;
 	RateLimit messages, chat;
 	Replay download; // (that the player gets)
-	bool bridge=false, bridgesChat=false; // (Discord bot, see Server.bridged)
+	History whispers; // (that the player has received)
+	bool bridge=false, bridgesChat=false, bridgesReports=false; // (Discord bot, see Server.bridged)
 	bool closing=false;
 	this(SecureConnection connection,string address){
 		this.connection=connection;
@@ -170,9 +229,44 @@ string dateText(long time){
 string folded(const(char)[] name){ return std.uni.toLower(name).idup; } // (nicknames only differ if this differs)
 void log(T...)(T args){
 	auto time=Clock.currTime;
-	writef("%04d-%02d-%02d %02d:%02d:%02d ",time.year,cast(int)time.month,time.day,time.hour,time.minute,time.second);
-	writeln(args);
+	auto line=text(format("%04d-%02d-%02d %02d:%02d:%02d ",time.year,cast(int)time.month,time.day,time.hour,time.minute,time.second),args);
+	writeln(line);
 	stdout.flush();
+	LogFiles.write(line);
+}
+// the log is also saved, one file for each day
+struct LogFiles{
+	private __gshared{
+		string folder; // (null: it is not saved)
+		int days;
+		string day;
+		File file;
+	}
+	enum maxSize=1<<26;
+	static void start(string folder,int days){
+		if(days<=0) return;
+		this.folder=folder;
+		this.days=days;
+	}
+	static void write(string line){
+		if(!folder.length) return;
+		try{
+			if(day!=line[0..10]){
+				std.file.mkdirRecurse(folder);
+				day=line[0..10];
+				file=File(std.path.buildPath(folder,day~".txt"),"a");
+				removeOld();
+			}
+			if(file.size>maxSize) return;
+			file.writeln(line);
+			file.flush();
+		}catch(Exception e) stderr.writeln("cannot save the log: ",e.msg);
+	}
+	static void removeOld(){
+		auto oldest=dateText(now()-days*86400L)[0..10];
+		foreach(entry;std.file.dirEntries(folder,"????-??-??.txt",std.file.SpanMode.shallow).array)
+			if(std.path.baseName(entry.name)[0..10]<oldest) std.file.remove(entry.name);
+	}
 }
 // text of a player, without line breaks and other control characters
 string cleaned(const(char)[] text,size_t maxLength){
@@ -242,6 +336,7 @@ final class Server{
 		save();
 		loadReplays();
 		loadDiscordUsers();
+		loadReports();
 		if(options.zerotierNetwork){
 			import zerotier: ZerotierConnector;
 			ZerotierConnector zerotier;
@@ -257,6 +352,7 @@ final class Server{
 	//   players/KK/KEY/account.json      everything about one player is in a folder (KK: the first two digits of the key)
 	//   players/KK/KEY/ban.json          (stays if the account is removed)
 	//   discord/ID.json                  people on Discord, only while they are muted here
+	//   reports/NUMBER.json              see Report
 
 	string dataFile(){ return std.path.buildPath(options.folder,"server.json"); }
 	string playersFolder(){ return std.path.buildPath(options.folder,"players"); }
@@ -315,6 +411,7 @@ final class Server{
 			account.mutedUntil=value["mutedUntil"].integer;
 			account.created=value["created"].integer;
 			account.seen=value["seen"].integer;
+			if(auto informed="informed" in value) account.informed=informed.str;
 			accounts[key]=account;
 			for(int i=1;folded(account.nickname) in byNickname;i++){ // (the server was stopped while it was saving)
 				account.nickname=text("Player",i);
@@ -334,7 +431,11 @@ final class Server{
 			write(dataFile,["rooms": JSONValue(roomValues), "bannedNicknames": JSONValue(bannedNicknames), "messageOfTheDay": JSONValue(messageOfTheDay)]);
 			changed=false;
 		}
-		static void remove(string file){ if(std.file.exists(file)) std.file.remove(file); }
+		static void remove(string file){
+			if(std.file.exists(file)) std.file.remove(file);
+			auto folder=std.path.dirName(file); // (its name is the key of the player)
+			if(std.file.exists(folder)&&std.file.dirEntries(folder,std.file.SpanMode.shallow).empty) std.file.rmdir(folder);
+		}
 		// (replaced accounts are removed first: no two files with the same nickname)
 		foreach(key;changedAccounts.keys) if(key !in accounts){
 			remove(playerFile(key,"account.json"));
@@ -343,7 +444,7 @@ final class Server{
 		foreach(key;changedAccounts.keys){
 			auto account=accounts[key];
 			write(playerFile(key,"account.json"),["nickname": JSONValue(account.nickname), "roles": JSONValue(account.roles), "mutedUntil": JSONValue(account.mutedUntil),
-			                                      "created": JSONValue(account.created), "seen": JSONValue(account.seen)]);
+			                                      "created": JSONValue(account.created), "seen": JSONValue(account.seen), "informed": JSONValue(account.informed)]);
 			changedAccounts.remove(key);
 		}
 		foreach(key;changedBans.keys){
@@ -551,6 +652,43 @@ final class Server{
 			log("game ",game.id," is recorded: ",replay.dataFile);
 		}
 	}
+	// removes an account, and the player from the recordings. Returns whether it is possible now
+	bool eraseAccount(Account account){
+		if(gameOf(account)||replays.any!(replay=>replay.running&&replay.keys.canFind(account.key))) return false;
+		foreach(replay;replays){
+			auto i=replay.keys.countUntil(account.key);
+			if(i==-1) continue;
+			auto nickname=replay.nicknames[i];
+			replay.erase~=nickname;
+			replay.keys[i]="";
+			replay.nicknames[i]="Deleted player";
+			if(replay.owner==account.key) replay.owner="";
+			if(folded(replay.name).canFind(folded(nickname))) replay.name="Game";
+			replay.save();
+		}
+		foreach(room;rooms) room.history.remove(account.key);
+		foreach(session;sessions) session.whispers.remove(account.key);
+		removeAccount(account,"Your account was deleted.");
+		return true;
+	}
+	void stepErase(){ // (one recording at a time)
+		foreach(replay;replays) if(replay.erase.length&&!replay.eraseFailed&&!replay.running&&!sessions.any!(session=>session.download is replay)){
+			scope(failure) replay.eraseFailed=true;
+			if(std.file.exists(replay.dataFile)){
+				ubyte[] data;
+				auto old=cast(ubyte[])std.file.read(replay.dataFile);
+				try data=withoutNicknames(old,replay.erase);
+				catch(Exception e) log("the recording ",replay.number," is damaged (",e.msg,"), it is removed because it can contain the name of a deleted player");
+				if(data.length){
+					std.file.write(replay.dataFile~".new",data);
+					std.file.rename(replay.dataFile~".new",replay.dataFile);
+				}else std.file.remove(replay.dataFile);
+			}
+			replay.erase=null;
+			replay.save();
+			return;
+		}
+	}
 	// the host sends the recording, another player continues it when the host has changed
 	void askForReplay(Game game){
 		if(!game.replay||!game.replay.running) return;
@@ -581,7 +719,7 @@ final class Server{
 		bool added=false;
 		foreach(account;game.members) if(!game.replay.keys.canFind(account.key)){
 			game.replay.keys~=account.key;
-			game.replay.nicknames~=account.nickname;
+			game.replay.nicknames~=game.nicknames.get(account.key,account.nickname);
 			added=true;
 		}
 		if(added) game.replay.save();
@@ -620,6 +758,7 @@ final class Server{
 		file.seek(offset.to!uint);
 		import std.base64: Base64;
 		auto part=file.rawRead(new ubyte[](maxReplayPart));
+		if(offset.to!uint+part.length>=file.size) session.download=null;
 		if(part.length) session.send("part",number,offset,Base64.encode(part));
 	}
 
@@ -641,8 +780,13 @@ final class Server{
 			bool wasBridged=bridged(session.room);
 			session.bridge=true;
 			session.bridgesChat=argument(2)=="1";
+			session.bridgesReports=argument(3)=="1";
 			session.chat=RateLimit(20,5);
 			session.send("bridge","started");
+			if(session.bridgesReports){
+				foreach(report;reports) sendReport(session,report);
+				sendReportNumbers(session);
+			}
 			if(!wasBridged&&bridged(session.room)) tellRoom(session.room,bridgedText);
 			listsChanged=true;
 		}else if(argument(1)=="say"&&bridging(session)&&session.bridgesChat&&session.room){
@@ -656,6 +800,7 @@ final class Server{
 				if(old!=-1) discordUsers=discordUsers.remove(old);
 			}
 			if(user.mutedUntil>now()||!session.chat.take()) return;
+			session.room.history.add(Line(now(),discordKey(id),user.name~discordSuffix,said));
 			foreach(other;sessions) if(other.room is session.room&&!other.closing&&!other.bridge) other.send("chat",user.name~discordSuffix,said);
 		}
 	}
@@ -669,6 +814,137 @@ final class Server{
 			return;
 		}
 		output(text("Nobody with the name ",who," has written something."));
+	}
+
+	// reports: players tell the moderators about someone
+
+	Report[] reports; // (by number)
+	int nextReport=1;
+	MonoTime reportsChecked;
+	enum maxOpenReports=500, maxOpenReportsOfPlayer=10;
+	static string discordKey(string id){ return "discord:"~id; }
+	string reportFile(Report report){ return std.path.buildPath(options.folder,"reports",format("%06d.json",report.number)); }
+	void loadReports(){
+		auto folder=std.path.buildPath(options.folder,"reports");
+		if(!std.file.exists(folder)) return;
+		foreach(file;std.file.dirEntries(folder,"*.json",std.file.SpanMode.shallow)){
+			try reports~=Report.load(file.name);
+			catch(Exception e) log("cannot read ",file.name,": ",e.msg);
+			try nextReport=max(nextReport,std.path.baseName(file.name,".json").to!int+1); // (also if it cannot be read)
+			catch(ConvException){}
+		}
+		reports.sort!((a,b)=>a.number<b.number);
+	}
+	// moderators do not see reports about themselves and other moderators
+	bool aboutModerator(Report report){
+		auto account=report.reportedKey in accounts;
+		return account&&account.isModerator;
+	}
+	bool openTo(Report report,Account account){ return !account||account.isOperator||account.isModerator&&!aboutModerator(report); }
+	void report(Session session,string line){
+		auto account=session.account;
+		auto parts=splitNickname(line);
+		auto who=parts[0], reason=cleaned(parts[1],maxChatLength);
+		if(!who.length||!reason.length){ session.notice("Usage: /report PLAYER REASON (only the moderators can read it)"); return; }
+		auto report=new Report();
+		if(auto other=findAccount(who)){
+			if(other is account){ session.notice("You cannot report yourself."); return; }
+			report.reportedKey=other.key;
+			report.reported=other.nickname;
+		}else{
+			foreach_reverse(ref user;discordUsers) if(folded(user.name~discordSuffix)==folded(who)){
+				report.reportedKey=discordKey(user.id);
+				report.reported=user.name~discordSuffix;
+				break;
+			}
+			if(!report.reported.length){ session.notice(text("There is no player ",who,".")); return; }
+		}
+		if(reports.count!(other=>!other.closed)>=maxOpenReports||reports.count!(other=>!other.closed&&other.reporterKey==account.key)>=maxOpenReportsOfPlayer||!account.reports.take()){
+			session.notice(text("There are too many reports at the moment, try again later",options.contact.length?" or contact "~options.contact:"","."));
+			return;
+		}
+		report.number=nextReport++;
+		report.created=now();
+		report.reporterKey=account.key;
+		report.reporter=account.nickname;
+		report.reason=reason;
+		// (only if the reported player has written something: otherwise it is not about the chat)
+		if(session.room&&session.room.history.get().any!(line=>line.key==report.reportedKey)){
+			report.room=session.room.name;
+			report.lines=session.room.history.get().dup;
+		}
+		report.lines~=session.whispers.get().filter!(line=>line.key==report.reportedKey).array;
+		report.lines.sort!((a,b)=>a.time<b.time,SwapStrategy.stable);
+		Server.write(reportFile(report),report.data);
+		reports~=report;
+		log("report ",report.number," about ",report.reported);
+		session.notice(text("Thank you, the moderators will look at it (report ",report.number,").",
+			report.lines.length?" The last messages were saved with it.":""));
+		foreach(other;sessions) if(other.account&&!other.closing&&!other.bridge&&other.account.isModerator&&openTo(report,other.account))
+			other.notice(text(description(report)," (/reports ",report.number,")"));
+		tellBridges(report);
+	}
+	static string description(Report report){ return text("Report ",report.number,": ",report.reporter," reports ",report.reported,": ",report.reason); }
+	void show(Report report,scope void delegate(string) output){
+		output(text(description(report)," (",dateText(report.created),")"));
+		if(auto account=report.reportedKey in accounts) if(account.nickname!=report.reported) output(text(report.reported," is ",account.nickname," now."));
+		if(report.lines.length) output(report.room.length?text("Room ",report.room,":"):"Whispers:");
+		foreach(line;report.linesText) output(line);
+		output(report.closed?text("Closed by ",report.closedBy,report.result.length?": "~report.result:"","."):text("Open, /closereport ",report.number," [RESULT] when it is done."));
+	}
+	void close(Report report,string by,string result){
+		report.closed=now();
+		report.closedBy=by;
+		report.result=result;
+		if(auto account=report.reporterKey in accounts) if(auto session=sessionOf(*account)) tellResults(session);
+		Server.write(reportFile(report),report.data);
+		tellBridges(report);
+	}
+	void tellResults(Session session){ // (to who has reported something: now, or at the next login)
+		foreach(report;reports) if(report.closed&&!report.told&&report.reporterKey==session.account.key){
+			report.told=true;
+			Server.write(reportFile(report),report.data);
+			session.notice(text("Your report about ",report.reported," was closed",report.result.length?": "~report.result:"","."));
+		}
+	}
+	void sendReport(Session session,Report report){
+		bool hidden=aboutModerator(report);
+		session.send("report",report.number.to!string,report.closed?"closed":"open",report.created.to!string,report.reporter,report.reported,
+		             hidden?text("This is about a moderator, only operators can read it: /reports ",report.number):report.reason,
+		             hidden?"":report.linesText.join("\n"),report.closedBy,hidden?"":report.result);
+	}
+	void sendReportNumbers(Session session){ session.send(["reports"]~reports.map!(report=>report.number.to!string).array); }
+	void tellBridges(Report report){ // (null: some were removed)
+		foreach(session;sessions) if(bridging(session)&&session.bridgesReports){
+			if(report) sendReport(session,report);
+			sendReportNumbers(session);
+		}
+	}
+	void stepReports(){
+		if(reportsChecked!=MonoTime.init&&MonoTime.currTime-reportsChecked<10.minutes) return;
+		reportsChecked=MonoTime.currTime;
+		bool old(Report report){ return report.closed&&report.closed<now()-options.reportDays*86400L; }
+		if(!reports.any!old) return;
+		foreach(report;reports.filter!old) if(std.file.exists(reportFile(report))) std.file.remove(reportFile(report));
+		reports=reports.filter!(report=>!old(report)).array;
+		tellBridges(null);
+	}
+
+	// what the server saves about the players (see PRIVACY.md)
+
+	void inform(Session session){ // (once, and again if the note has another address)
+		auto note=options.privacy.length?options.privacy:"/privacy";
+		if(session.account.informed==note) return;
+		session.account.informed=note;
+		changedAccounts[session.account.key]=true;
+		session.notice(options.privacy.length?text("What this server saves about you: ",options.privacy," (short version: /privacy)"):"/privacy shows what this server saves about you.");
+	}
+	void privacy(scope void delegate(string) output){
+		output("Saved: your key, nickname and roles, the time of your first and last visit, mutes, bans, reports, and recordings of games if nobody declines.");
+		output(text("Not saved: your address and the chat. If somebody reports a player, the last messages are saved with the report, until ",options.reportDays," days after it was closed."));
+		output("The operators can delete your account.");
+		if(options.contact.length) output("Contact: "~options.contact);
+		if(options.privacy.length) output("More: "~options.privacy);
 	}
 
 	// messages of the players
@@ -698,6 +974,10 @@ final class Server{
 		changedAccounts[key]=true;
 		session.send("welcome",account.nickname,options.name,messageOfTheDay);
 		enterRoom(session,rooms[0]);
+		inform(session);
+		tellResults(session);
+		if(account.isModerator) if(auto number=reports.count!(report=>!report.closed&&openTo(report,account)))
+			session.notice(text(number==1?"There is 1 open report":text("There are ",number," open reports"),", see /reports"));
 	}
 	bool mayChat(Session session){
 		if(session.account.mutedUntil>now()){
@@ -721,22 +1001,29 @@ final class Server{
 		text=cleaned(text,maxChatLength);
 		if(!text.length) return;
 		other.send("whisper",session.account.nickname,text);
+		other.whispers.add(Line(now(),session.account.key,session.account.nickname,text,true));
 		session.send("whispered",account.nickname,text);
 	}
 	// "NICKNAME TEXT", without quotes the longest nickname that fits
-	void whisper(Session session,string line){
+	string[2] splitNickname(string line){
 		line=line.strip;
-		string nickname, message;
 		if(line.startsWith("\"")){
 			auto parts=line[1..$].findSplit("\"");
-			nickname=parts[0];
-			message=parts[2];
-		}else foreach(i,char c;line) if(c==' '&&(!nickname.length||folded(line[0..i]) in byNickname)){
-			nickname=line[0..i];
-			message=line[i+1..$];
+			return [parts[0],parts[2].strip];
 		}
-		if(!nickname.length||!message.strip.length) session.notice("Usage: /w PLAYER TEXT");
-		else whisper(session,nickname,message);
+		string[2] result;
+		foreach(i,char c;line){
+			if(i>maxDiscordNameLength+discordSuffix.length) break;
+			if(c!=' ') continue;
+			auto name=line[0..i];
+			if(!result[0].length||folded(name) in byNickname||isDiscordName(name)) result=[name,line[i+1..$].strip];
+		}
+		return result;
+	}
+	void whisper(Session session,string line){
+		auto parts=splitNickname(line);
+		if(!parts[0].length||!parts[1].length) session.notice("Usage: /w PLAYER TEXT");
+		else whisper(session,parts[0],parts[1]);
 	}
 	void chat(Session session,string text){
 		if(text.startsWith("/")){
@@ -746,6 +1033,7 @@ final class Server{
 		}
 		text=cleaned(text,maxChatLength);
 		if(!text.length||!mayChat(session)) return;
+		session.room.history.add(Line(now(),session.account.key,session.account.nickname,text));
 		tellRoom(session.room,text,"chat",session.account.nickname);
 	}
 	void received(Session session,string[] message){
@@ -819,17 +1107,18 @@ final class Server{
 		}
 		switch(name){
 			case "help":
-				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key");
+				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key, /report PLAYER REASON, /privacy");
 				output("Recordings: /replays [PLAYER], /replay NUMBER (get it), /publish NUMBER, /unpublish NUMBER (whether everyone can get it)");
 				if(isModerator) output("People on Discord: /mute \"NAME (Discord)\" [MINUTES], /unmute \"NAME (Discord)\"");
-				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans");
+				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES] [REASON], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans, /reports [NUMBER], /closereport NUMBER [RESULT] (the player who has reported it sees the result)");
 				if(isOperator){
 					output("Operators: /rename PLAYER NAME, /bannick PATTERN, /unbannick PATTERN, /role add|remove PLAYER ROLE, /roles, /announce TEXT, /motd TEXT");
 					output("/room add NAME [TOPIC], /room remove NAME, /room topic NAME TEXT, /room roles NAME [ROLE...] (nobody else can see the room)");
-					output("/account PLAYER, /account add KEY NAME, /account remove PLAYER, /account recover PLAYER NEWPLAYER (gives the nickname and the roles to another account), /closegame NUMBER, /games");
+					output("/account PLAYER, /account add KEY NAME, /account remove PLAYER, /account erase PLAYER (also from the recordings), /account recover PLAYER NEWPLAYER (gives the nickname and the roles to another account), /closegame NUMBER, /games");
 				}
 				output("Names with spaces need quotes: \"like this\".");
 				return;
+			case "privacy": privacy(output); return;
 			case "replays":
 				auto matching=replays.filter!(replay=>(!account||replay.openTo(account))&&std.file.exists(replay.dataFile)&&
 					(!arguments.length||replay.nicknames.any!(nickname=>folded(nickname)==folded(rest(0))))).array;
@@ -846,7 +1135,7 @@ final class Server{
 					done(replay.public_?"Everyone can get this recording now.":"Only the players of the game can get this recording now.");
 				}
 				return;
-			case "nick","me","w","whisper","msg","join","key","replay":
+			case "nick","me","w","whisper","msg","report","join","key","replay":
 				if(!session){
 					output("Only for players.");
 					return;
@@ -859,9 +1148,13 @@ final class Server{
 						break;
 					case "me":
 						auto text=cleaned(rest(0),maxChatLength);
-						if(text.length&&mayChat(session)) tellRoom(session.room,text,"action",account.nickname);
+						if(text.length&&mayChat(session)){
+							session.room.history.add(Line(now(),account.key,account.nickname,"/me "~text));
+							tellRoom(session.room,text,"action",account.nickname);
+						}
 						break;
 					case "w","whisper","msg": whisper(session,line.strip.findSplit(" ")[2]); break;
+					case "report": report(session,line.strip.findSplit(" ")[2]); break;
 					case "join":
 						auto room=findRoom(rest(0));
 						if(room&&room.openTo(account)) enterRoom(session,room);
@@ -894,7 +1187,7 @@ final class Server{
 				return;
 			case "mute","unmute":
 				if(needs(1,name~" PLAYER")) return;
-				int minutes=10;
+				int minutes=10; // (/mute PLAYER [MINUTES] [REASON])
 				if(arguments.length>1) try minutes=clamp(arguments[1].to!int,1,60*24*365); catch(ConvException){}
 				if(isDiscordName(arguments[0])){
 					muteDiscordUser(arguments[0],name=="mute"?minutes:0,&done,output);
@@ -903,6 +1196,7 @@ final class Server{
 				if(auto other=target(arguments[0])) if(!protected_(other)){
 					other.mutedUntil=name=="mute"?now()+60L*minutes:0;
 					changedAccounts[other.key]=true;
+					if(auto online=sessionOf(other)) online.notice(name=="mute"?text("You are muted for ",minutes," minutes",rest(2).length?text(" (",rest(2),")"):"","."):"You are not muted anymore.");
 					done(name=="mute"?text(other.nickname," is muted for ",minutes," minutes."):text(other.nickname," is not muted anymore."));
 				}
 				return;
@@ -937,6 +1231,24 @@ final class Server{
 				foreach(key;bans.keys) if(banReason(key).length)
 					output(text(bans[key].nickname,bans[key].until?text(" (",(bans[key].until-now()+3599)/3600," hours)"):"",bans[key].reason.length?text(": ",bans[key].reason):""));
 				if(!bans.length) output("Nobody is banned.");
+				return;
+			case "reports","closereport":
+				auto visible=reports.filter!(report=>openTo(report,account)).array;
+				if(arguments.length){
+					auto found=visible.find!(report=>report.number.to!string==arguments[0]);
+					if(found.empty) output("There is no such report.");
+					else if(name=="reports") show(found.front,output);
+					else if(found.front.closed) output("This report is already closed.");
+					else{
+						close(found.front,account?account.nickname:"the owner of the server",cleaned(rest(1),maxChatLength));
+						done("Closed.");
+					}
+					return;
+				}
+				if(name=="closereport"){ needs(1,"closereport NUMBER [RESULT]"); return; }
+				auto open=visible.filter!(report=>!report.closed).array;
+				foreach(report;open[0..min($,20)]) output(description(report));
+				output(!open.length?"There are no open reports.":open.length>20?text(open.length-20," newer ones are not shown."):"/reports NUMBER shows more about one of them.");
 				return;
 			default: break;
 		}
@@ -1029,7 +1341,7 @@ final class Server{
 				done("Changed.");
 				return;
 			case "account":
-				if(needs(1,"account [add|remove|recover] PLAYER ...")) return;
+				if(needs(1,"account [add|remove|erase|recover] PLAYER ...")) return;
 				switch(arguments[0]){
 					case "add":
 						if(needs(3,"account add KEY NAME")) return;
@@ -1044,6 +1356,13 @@ final class Server{
 						if(auto other=target(arguments[1])) if(other !is account){
 							removeAccount(other,"Your account was removed.");
 							done(text("The account ",other.nickname," was removed."));
+						}
+						return;
+					case "erase":
+						if(needs(2,"account erase PLAYER")) return;
+						if(auto other=target(arguments[1])) if(other !is account){
+							if(eraseAccount(other)) done(text("The account ",other.nickname," was deleted, also from the recordings."));
+							else output(text(other.nickname," is in a game or in a recording that is not over yet, try again later."));
 						}
 						return;
 					case "recover":
@@ -1222,6 +1541,10 @@ final class Server{
 		stepSessions();
 		stepGames();
 		stepReplays();
+		try{
+			stepErase();
+			stepReports();
+		}catch(Exception e) log(e.msg);
 		auto time=MonoTime.currTime;
 		foreach(code;tickets.keys) if(tickets[code].until<=time) tickets.remove(code);
 		if(time-lastPing>=pingDelay){
@@ -1238,6 +1561,52 @@ final class Server{
 			catch(Exception e) log("cannot save: ",e.msg);
 		}
 	}
+}
+
+// a recording (see replay.d) without these nicknames. The server does not know what else is in it, but a text is saved as its length
+// (8 bytes) and its bytes in every version of the game
+ubyte[] withoutNicknames(ubyte[] data,string[] nicknames){
+	import std.zlib: UnCompress, compress;
+	import std.bitmanip: nativeToLittleEndian, littleEndianToNative;
+	uint number(size_t at){
+		enforce(at+4<=data.length,"it ends too early");
+		return littleEndianToNative!uint(data[at..at+4][0..4]);
+	}
+	enforce(data.startsWith("RCPS"),"not a recording");
+	enforce(number(4)<=data.length-8,"it ends too early");
+	size_t position=8+number(4), total=0;
+	enum maxTotal=1<<27; // (compressed data can become very large)
+	auto result=appender!(ubyte[]);
+	result~=data[0..position];
+	while(position+8<=data.length&&number(position)<=data.length-position-8){ // (an incomplete part at the end cannot be used)
+		auto part=data[position+8..position+8+number(position)];
+		auto content=appender!(ubyte[]);
+		auto uncompressor=new UnCompress();
+		void put(const(void)[] piece){
+			total+=piece.length;
+			enforce(total<=maxTotal,"too large");
+			content~=cast(const(ubyte)[])piece;
+		}
+		for(size_t i=0;i<part.length;i+=4096) put(uncompressor.uncompress(part[i..min($,i+4096)]));
+		put(uncompressor.flush());
+		bool found=false;
+		foreach(nickname;nicknames) if(nickname.length){
+			auto pattern=nativeToLittleEndian(ulong(nickname.length))[]~cast(const(ubyte)[])nickname;
+			for(auto rest=content.data.find(pattern);rest.length;rest=rest.find(pattern)){
+				rest[8..pattern.length]='*';
+				rest=rest[pattern.length..$];
+				found=true;
+			}
+		}
+		if(found){
+			auto compressed=cast(ubyte[])compress(content.data);
+			result~=nativeToLittleEndian(cast(uint)compressed.length)[];
+			result~=data[position+4..position+8];
+			result~=compressed;
+		}else result~=data[position..position+8+part.length];
+		position+=8+part.length;
+	}
+	return result.data;
 }
 
 // commands that the owner types
@@ -1271,6 +1640,10 @@ int main(string[] args){
 			"replays","whether games can be recorded (true)",&options.replays,
 			"operator","player who becomes operator (nickname or key, can be repeated)",&options.operators,
 			"new-accounts","whether new players can connect (true)",&options.newAccounts,
+			"privacy","address of the privacy note for the players (see server/PRIVACY.md)",&options.privacy,
+			"contact","who runs the server and how to reach them, for the players",&options.contact,
+			"report-days","closed reports are removed after this many days (90)",&options.reportDays,
+			"log-days","the log is saved in the data folder for this many days (30, 0: not saved)",&options.logDays,
 			"max-games","(64)",&options.maxGames,
 			"max-players","(512)",&options.maxPlayers,
 			"zerotier-network","also listen in this ZeroTier network",&zerotierNetwork,
@@ -1284,6 +1657,7 @@ int main(string[] args){
 		stderr.writeln(e.msg);
 		return 1;
 	}
+	LogFiles.start(std.path.buildPath(options.folder,"log"),options.logDays);
 	Server server;
 	try server=new Server(options);
 	catch(Exception e){

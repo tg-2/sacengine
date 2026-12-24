@@ -17,7 +17,8 @@
 //   replay, start, game id                 (from the host of a game: it shall be recorded, all players agree)
 //   replay, number, first, end, data       (from the host of a recorded game: the frames from first to end, see replay.d. data: base64)
 //   part, number, offset                   (the next part of a recording that the player gets)
-//   bridge, start, chat                    (from the Discord bot, who needs the role "bridge". chat: 1 if it connects the room with Discord)
+//   bridge, start, chat, reports           (from the Discord bot, who needs the role "bridge". chat: 1 if it connects the room with Discord,
+//                                          reports: 1 if it wants to get them)
 //   bridge, say, id, name, text            (from the Discord bot: what someone writes on Discord, id: who it is)
 //   play, ticket                           (first message of the connection for a game)
 // server, on the connection for a game:
@@ -41,6 +42,9 @@
 //   part, number, offset, data             (data: base64)
 //   bridge, started                        (to the Discord bot)
 //   online, (nickname, game)...            (to the Discord bot: all players on the server)
+//   report, number, state, time, nickname, reported, reason, messages, closed by, result
+//                                          (to the Discord bot: what a player has reported. state: open, closed. time: Unix time)
+//   reports, (number)...                   (to the Discord bot: all that exist, the others were removed)
 //   refused, reason, text                  (create or join. reason: version, password, gone, full, other)
 //   bye, text                              (the server closes the connection)
 
