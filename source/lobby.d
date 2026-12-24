@@ -152,7 +152,7 @@ struct LobbySettings{
 		options.gameMode=gameMode;
 		options.gameModeParam=gameModeParam;
 		if(options.synchronizeLevel) options.level=level;
-		if(options.synchronizeLevelBounds) options.minLevel=minLevel, maxLevel=options.maxLevel;
+		if(options.synchronizeLevelBounds) options.minLevel=minLevel, options.maxLevel=maxLevel;
 		if(options.synchronizeSouls) options.souls=souls;
 		if(options.synchronizeXpRate) options.xpRate=xpRate;
 		options.friendlyFire=friendlyFire;
