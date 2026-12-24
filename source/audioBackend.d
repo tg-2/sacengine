@@ -67,6 +67,7 @@ final class AudioBackend(B){
 	float baseMusicGain;
 	float baseSoundGain;
 	float fadeGain=1.0f; // original (0x407df5): sounds and speech, not the music, become silent while a trigger fades the screen
+	float startFade=0.0f; // (the same at the start of a game, see SacScene.updateStartFade)
 	float duckGain=1.0f;
 	float musicDuckGain=1.0f; // follows duckGain² (updateMusicDuckGain)
 	float themeGain=1.0f;
@@ -143,7 +144,7 @@ final class AudioBackend(B){
 		if(state&&advisorSpeaking&&!finished(dialogSource)) gain=advisorDuckGain;
 		if(state) foreach(ref sound;triggerSounds.data)
 			if(sound.kind==0&&!finished(sound.source)) gain=min(gain,sound.attached?0.3f:0.5f);
-		auto newFadeGain=state?1.0f-max(0.0f,min(state.trig.fade.amount,1.0f)):1.0f;
+		auto newFadeGain=state?1.0f-max(0.0f,min(max(state.trig.fade.amount,startFade),1.0f)):1.0f;
 		if(gain==duckGain&&newFadeGain==fadeGain) return;
 		duckGain=gain;
 		fadeGain=newFadeGain;

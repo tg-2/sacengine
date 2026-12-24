@@ -36597,8 +36597,10 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 			if(slot.controlledSide==singlePlayerSide(state.map.sids)) initCampaignMission(gameInit,slot.wizard,state);
 	}
 
-	import trig_state: startFade;
-	startFade(state.trig);
+	if(state.settings.gameMode!=GameMode.skirmish){ // (as in updateTriggers)
+		import trig_state: startFade;
+		startFade(state.trig);
+	}
 	state.trig.beginTriggers(state);
 	state.eachMoving!countNTT(state);
 	state.eachBuilding!countNTT(state);
