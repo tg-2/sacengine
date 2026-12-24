@@ -39,6 +39,7 @@ struct Options{
 	bool enableFullscreen=false;
 	bool captureMouse=false;
 	bool focusOnStart=false;
+	bool muteWhenInactive=false; // no sound while the window does not have the focus (always so in the original)
 	float scale=1.0f;
 	bool scaleToFit=true;
 	bool centerViewport=true;
@@ -273,7 +274,7 @@ string optionName(string memberName){
 enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
                     "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter",
                     // (Engine Options)
-                    "captureMouse","focusOnStart","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
+                    "captureMouse","focusOnStart","muteWhenInactive","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
                     "enableHdr","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
