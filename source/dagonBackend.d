@@ -432,7 +432,7 @@ final class SacScene: Scene{
 		info.statusLabel=null;
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
-		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen); // (also while waiting for the game start)
+		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen)||state&&state.current.frame==0; // (also while waiting for the game start)
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
 		info.topFormModal=mainMenuOpen||keyboardDialogOpen; // (also the keyboard's dialogs in the game)
 		info.screenFade=screenFade;
@@ -441,6 +441,14 @@ final class SacScene: Scene{
 		updateLobbyForm();
 		updateSynchronizationRows();
 		info.resynchProgress=controller&&controller.network?controller.network.resynchProgress():float.nan;
+		{ // at most one of the forms that show a progress, e.g. for a player who comes back to a running game
+			import std.math: isNaN;
+			if(info.loadingScreenVisible) info.resynchProgress=float.nan;
+			else if(!isNaN(info.resynchProgress)){
+				if(info.synchronizationRows.data.any!((ref row)=>row.name.length&&row.progress<1.0f)) info.resynchProgress=float.nan; // (someone is still loading)
+				else info.synchronizationRows.length=0;
+			}
+		}
 		info.startCountdownProgress=controller&&controller.network?controller.network.startCountdownProgress():float.nan;
 		typeof(renderer).R2DOpt r2dopt={cursorSize: options.cursorSize,
 			objectivesOverlay: options.objectivesOverlay,

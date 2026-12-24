@@ -184,7 +184,7 @@ struct RenderInfo(B){
 	float resynchProgress=float.nan; // progress of a resynchronization over the network (NaN: hidden)
 	float startCountdownProgress=float.nan; // loading bar before the synchronized game start (NaN: hidden)
 	bool loadingScreenVisible=false;
-	bool gameBlackedOut=false; // the game state is being built, only forms are drawn
+	bool gameBlackedOut=false; // the game state is being built or the game has not started yet, only forms are drawn
 	bool menuTunnelVisible=false; // the moving tunnel of the original's menus is drawn behind the forms (menutunnel.d)
 	bool topFormModal=false; // only the last form reacts to the mouse (dialogs of the main menu over titl)
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
@@ -7311,7 +7311,7 @@ struct Renderer(B){
 	}
 	void renderTriggerFade(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		auto amount=state.trig.fade.amount;
-		if(amount<=0.0f) return;
+		if(amount<=0.0f||info.gameBlackedOut) return; // (before the start: the forms are shown, e.g. while waiting for players)
 		amount=min(amount,1.0f);
 		Color4f color;
 		final switch(cast(TrigColor)state.trig.fade.color) with(TrigColor){
