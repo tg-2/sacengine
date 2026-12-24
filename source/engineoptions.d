@@ -47,6 +47,7 @@ static immutable EngineOption[] engineOptions=[
 	{"~glw",EngineOptionKind.checkbox,"Glow","Glow around bright effects (--glow)."},
 	{"~sao",EngineOptionKind.checkbox,"Ambient occlusion","Screen-space ambient occlusion (--ssao)."},
 	{"~mpb",EngineOptionKind.checkbox,"Map bottom","The underside of the map at its edges (--map-bottom)."},
+	{"~rfl",EngineOptionKind.checkbox,"Reduce flashing","The image only gets brighter slowly, for photosensitive players (--reduce-flashing)."},
 	{"~lbm",EngineOptionKind.checkbox,"Lobby music","Music of the menus in the lobby (--lobby-music)."},
 	{"~lbt",EngineOptionKind.checkbox,"Lobby tunnel","The moving tunnel of the menus behind the lobby (--lobby-tunnel)."},
 	{"~scl",EngineOptionKind.slider,"Scale","Size of the window relative to the resolution; without Scale to fit also the scale of the image (--scale)."},
