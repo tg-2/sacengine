@@ -71,6 +71,7 @@ final class Game{
 	string name, password, commit;
 	RelayGame relay;
 	Account[int] members; // (by the number of the player on the relay)
+	string[string] nicknames; // (by key: a player who returns has the same nickname in the game as before)
 	string map="", state="lobby";
 	int players=1, slots=0;
 	MonoTime created;
@@ -484,7 +485,8 @@ final class Server{
 		tickets.remove(code);
 		session.connection.rawDataLimit=1<<16; // (the relayed data comes in smaller parts)
 		session.connection.remainingDataLimit=1<<28;
-		auto id=game.relay.connected(session.connection);
+		auto nickname=game.nicknames.require(account.key,account.nickname);
+		auto id=game.relay.connected(session.connection,nickname);
 		game.members[id]=account;
 		log(account.nickname," is in game ",game.id);
 		listsChanged=true;

@@ -2470,6 +2470,7 @@ final class Network(B){
 					return false;
 				}
 				if(p.player>=players.length) players.length=p.player+1;
+				if(isHost&&p.type.among(PacketType.clearArraySetting,PacketType.appendArraySetting)&&p.optionName[].startsWith("name\0")&&accountNickname(players[p.player])) return false;
 				if(players[p.player].status>=PlayerStatus.loading){
 					stderr.writeln("attempt to change settings after game started loading: ",p);
 					stderr.flush();
@@ -2811,6 +2812,11 @@ final class Network(B){
 		players[i].settings.slot=slot;
 		players[i].slot=slot;
 	}
+	// host: the nickname that a dedicated server knows for the account of a player, null if there is none
+	private static string accountNickname(ref Player player){
+		auto connection=cast(RelayedConnection)player.connection;
+		return connection&&connection.nickname.length?connection.nickname:null;
+	}
 	private static bool canReplacePlayer(ref Player cand,ref Player old,bool replaceUnnamed){
 		if(old.connection) return false;
 		//if(old.status==PlayerStatus.unconnected) return true;
@@ -2914,6 +2920,7 @@ final class Network(B){
 					try{
 						import serialize_;
 						pendingJoin[i].receiveRaw((scope ubyte[] data){ deserialize(pendingJoin[i].settings,ObjectState!B.init,data); });
+						if(auto nickname=accountNickname(pendingJoin[i])) pendingJoin[i].settings.name=nickname;
 						auto newId=addPlayer(pendingJoin[i]);
 						report(newId,"joined");
 					}catch(Exception e){
