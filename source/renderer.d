@@ -6,7 +6,7 @@ import dlib.math.portable;
 import dlib.math.vector, dlib.math.matrix, dlib.math.quaternion, dlib.math.transformation, dlib.math.utils: Axis, degtorad;
 import dlib.image.color;
 import std.stdio;
-import std.algorithm: min, max, among, map, filter, all, splitter, swap, countUntil, canFind;
+import std.algorithm: min, max, among, map, filter, all, any, splitter, swap, countUntil, canFind;
 import std.range: iota, walkLength, enumerate;
 import std.typecons: tuple, Tuple;
 import std.conv: to;
@@ -18,11 +18,12 @@ import creaturerenderer: CreatureRenderer;
 import meshbatch;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
-import trig_state: genericTriggerText, triggerResourceFilename;
-import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor;
+import trig_state: genericTriggerText, triggerResourceFilename, triggerSpeechEmotion, godPictureTicks;
+import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor, TrigEmotion, Trigger, TrigActorGod, TrigSpeechWithTextAction, TrigSpeechGodSaysTextWithSampleAction;
 import util;
 import menutunnel: MenuTunnel;
 import ritualvisuals;
+import smk;
 import core.time: MonoTime;
 
 struct Camera{
@@ -7028,11 +7029,157 @@ struct Renderer(B){
 	}
 	enum triggerContinueIconSize=32.0f;
 	enum triggerContinueExtraHeight=34.0f;
+	// pictures of the gods that speak: films in data/anims (original: 0x473980), 128x128 at 640x480, the center is where the panel of
+	// other speeches starts (0x473d80), with a burning ring on top of them; the panel is below (0x474340)
+	enum godPictureSize=128;
+	struct GodFilm{
+		int god,emotion;
+		SmkFilm film;
+	}
+	Array!(GodFilm*) godFilms; // those that the triggers of the map use
+	SmkFilm godFrameFilm;
+	SmkPlayer godPlayer,godFramePlayer;
+	B.Texture godPictureTexture,godFrameTexture;
+	Trigger[] godFilmTriggers; // (for which the films are loaded)
+	void unloadGodFilms(){
+		foreach(film;godFilms.data){
+			import core.stdc.stdlib: free;
+			destroy(*film);
+			free(film);
+		}
+		godFilms=Array!(GodFilm*).init;
+		destroy(godFrameFilm);
+		godPlayer.reset();
+		godFramePlayer.reset();
+		godFilmTriggers=null;
+	}
+	// loads the compressed films of the gods that may speak in the game, null: none
+	void loadGodFilms(Triggers!B triggers){
+		if(triggers&&triggers.trig.triggers is godFilmTriggers) return;
+		unloadGodFilms();
+		if(!triggers) return;
+		godFilmTriggers=triggers.trig.triggers;
+		foreach(trigger;godFilmTriggers) foreach(action;trigger.actions){
+			int god=0,emotion=0;
+			if(auto speech=cast(TrigSpeechGodSaysTextWithSampleAction)action) god=cast(int)speech.god;
+			else if(auto speech=cast(TrigSpeechWithTextAction)action){
+				if(auto actor=cast(TrigActorGod)speech.actor) god=cast(int)actor.god;
+				emotion=triggerSpeechEmotion(speech.speaks);
+			}
+			if(!god||godFilms.data.any!(film=>film.god==god&&film.emotion==emotion)) continue;
+			auto name=godFilmName(cast(TrigGod)god,emotion);
+			if(!name.length) continue;
+			import core.stdc.stdlib: malloc;
+			import core.lifetime: emplace;
+			auto film=cast(GodFilm*)enforce(malloc(GodFilm.sizeof),"out of memory");
+			emplace(film);
+			film.god=god, film.emotion=emotion;
+			godFilms~=film; // (also if there is no picture, so that there is only one warning)
+			loadGodFilm(film.film,name);
+		}
+		if(!godFilms.data.any!(film=>film.film.loaded)) return;
+		loadGodFilm(godFrameFilm,"frame128");
+		foreach(film;godFilms.data) if(film.film.loaded) godPlayer.prepare(film.film);
+		if(godFrameFilm.loaded) godFramePlayer.prepare(godFrameFilm);
+		if(!godPictureTexture){
+			static B.Texture makeTexture(){
+				import dlib.image.unmanaged: UnmanagedImageRGBA8;
+				import dlib.core.memory: New;
+				auto image=New!UnmanagedImageRGBA8(godPictureSize,godPictureSize);
+				image.data[]=0;
+				return B.makeInterfaceTexture(image);
+			}
+			godPictureTexture=makeTexture();
+			godFrameTexture=makeTexture();
+		}
+	}
+	static string godFilmName(TrigGod god,int emotion){ // original: 0x47b370 (gods), 0x47b710 (emotions), 0x4d0178 (table of files)
+		string name;
+		switch(god) with(TrigGod){
+			case persephone: name="pers"; break;
+			case james: name="james"; break;
+			case charnel: name="charnel"; break;
+			case stratos: name="stratos"; break;
+			case pyro: name="pyro"; break;
+			default: return null;
+		}
+		switch(emotion) with(TrigEmotion){
+			case anger: return name~"_angry";
+			case happiness: return name~"_happy";
+			default: return name~"_normal"; // (also sadness)
+		}
+	}
+	private static void loadGodFilm(ref SmkFilm film,string name){
+		auto filename=findFileIgnoringCase(["data","anims",name~".smk"]);
+		string error;
+		if(filename) try{
+			import std.stdio: File;
+			auto file=File(filename,"rb");
+			Array!ubyte data;
+			data.length=to!size_t(file.size);
+			if(data.length) enforce(file.rawRead(data.data).length==data.length,"cannot read the file");
+			error=film.load(data);
+			if(!error&&(film.width!=godPictureSize||film.height!=godPictureSize)) error="bad picture size";
+		}catch(Exception e) error=e.msg;
+		else error="file not found";
+		if(!error) return;
+		destroy(film);
+		stderr.writeln("warning: no picture of speaking gods from data/anims/",name,".smk (",error,")");
+	}
+	SmkFilm* godFilm(ref TriggerSpeech speech){ // null: there is no picture
+		if(speech.kind!=TriggerSpeechKind.god) return null;
+		foreach(film;godFilms.data)
+			if(film.god==speech.actor&&film.emotion==speech.emotion) return film.film.loaded?&film.film:null;
+		return null;
+	}
+	int godPictureHeight(ref TriggerSpeech speech){ return godFilm(speech)?godPictureSize/2:0; } // (above the panel)
+	void renderGodPicture(ref TriggerSpeech speech,ObjectState!B state,ref RenderInfo!B info,int yOffset,B.RenderContext rc){
+		auto film=godFilm(speech);
+		if(!film) return;
+		int playing,visible;
+		godPictureTicks(speech,state.trig,playing,visible);
+		static bool update(ref SmkPlayer player,ref SmkFilm film,int ticks,B.Texture texture,bool transparentBackground){
+			auto position=cast(int)(min(100000L*ticks/(updateFPS*film.frameTime),int.max));
+			final switch(player.show(film,position)) with(SmkPlayer.Result){
+				case unchanged: return true;
+				case changed:
+					player.copyTo(texture.image.data,transparentBackground);
+					B.updateTexture(texture,true);
+					return true;
+				case damaged:
+					stderr.writeln("warning: a film in data/anims is damaged");
+					destroy(film);
+					return false;
+			}
+		}
+		auto showPicture=update(godPlayer,*film,playing,godPictureTexture,true);
+		auto showFrame=godFrameFilm.loaded&&update(godFramePlayer,godFrameFilm,visible,godFrameTexture,false);
+		if(!showPicture) return;
+		auto alpha=1.0f;
+		auto sinceStart=state.trig.tick-speech.startTick, sinceClose=state.trig.tick-speech.closeTick;
+		if(speech.closeTick>=0) alpha=1.0f-float(sinceClose)/godFadeTicks;
+		else if(sinceStart<speech.intro) alpha=float(sinceStart)/speech.intro;
+		alpha=max(0.0f,min(alpha,1.0f));
+		auto scale=info.hudScaling, size=godPictureSize*scale;
+		auto position=Vector3f(floor(0.5f*(info.width-size)),floor(yOffset*scale-0.5f*size),0.0f);
+		B.hudMaterialBackend.bind(null,rc);
+		B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),Vector3f(size,size,0.0f),rc);
+		B.hudMaterialBackend.setAlpha(alpha);
+		B.enableTransparency(); // original: 0x10000 (opaque except for the background), 0x11008 while it appears or disappears
+		B.hudMaterialBackend.bindDiffuse(godPictureTexture);
+		quad.render(rc);
+		if(showFrame){
+			B.enableAdditive(); // original: 0x12008
+			B.hudMaterialBackend.bindDiffuse(godFrameTexture);
+			quad.render(rc);
+			B.enableTransparency();
+		}
+		B.hudMaterialBackend.setAlpha(1.0f);
+		B.hudMaterialBackend.unbind(null,rc);
+	}
 	void triggerSpeechLayout(ref TriggerSpeech speech,ObjectState!B state,ref RenderInfo!B info,int yOffset,out Vector2f position,out Vector2f size,out string body,out int textWidth,out int textHeight){
 		auto scale=info.hudScaling;
 		auto font=SacFont!B.get(FontType.fn10);
-		// (gods: while their picture appears and disappears there is no text)
-		if(speech.closeTick>=0||state.trig.tick<speech.startTick+speech.intro) return;
 		body=resolveTriggerText(speech.text,state.map.mapFolder);
 		if(speech.quoted&&body.length){ // (original: 0x4735a0)
 			static string unquoted,quoted;
@@ -7060,6 +7207,7 @@ struct Renderer(B){
 			Vector2f panelPosition,panelSize;
 			string body;
 			int textWidth,textHeight;
+			yOffset+=godPictureHeight(speech);
 			triggerSpeechLayout(speech,state,info,yOffset,panelPosition,panelSize,body,textWidth,textHeight);
 			if(!body.length) continue;
 			if(speech.id==speechId){
@@ -7081,6 +7229,8 @@ struct Renderer(B){
 			Vector2f position,size;
 			string body;
 			int textWidth,textHeight;
+			renderGodPicture(speech,state,info,yOffset,rc);
+			yOffset+=godPictureHeight(speech);
 			triggerSpeechLayout(speech,state,info,yOffset,position,size,body,textWidth,textHeight);
 			if(!body.length) continue;
 			triggerPanel(position,size,Color4f(0.0f,0.0f,0.0f,174.0f/255.0f),rc);

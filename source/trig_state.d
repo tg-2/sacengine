@@ -53,6 +53,15 @@ void eraseTriggerSpeech(B)(ref TriggerState!B triggerState,size_t index){
 	removeTriggerSpeech(triggerState,index);
 }
 
+// "Continue" was clicked: the picture of a god still disappears slowly (original: 0x4746e1; skipping removes it at once, 0x473320)
+void answerTriggerSpeech(B)(ref TriggerState!B triggerState,size_t index){
+	auto speech=&triggerState.speeches[index];
+	if(speech.kind!=TriggerSpeechKind.god) return eraseTriggerSpeech(triggerState,index);
+	releaseTriggerSpeechRun(triggerState,*speech);
+	speech.runId=0;
+	speech.closeTick=triggerState.tick;
+}
+
 void removeTriggerSpeech(B)(ref TriggerState!B triggerState,size_t index){
 	if(triggerState.skipSpeechId==triggerState.speeches[index].id){
 		triggerState.skipSpeechId=0;
@@ -123,6 +132,30 @@ void removeTriggerAudioEvent(B)(ref TriggerState!B triggerState,int id){
 			triggerState.audioEvents[j-1]=triggerState.audioEvents[j];
 		triggerState.audioEvents.length=triggerState.audioEvents.length-1;
 		return;
+	}
+}
+
+// How long the film of a speaking god has been playing (it stands still while it appears and disappears), and how long it has been
+// visible, in ticks. The next speech of the same god with the same emotion continues the film if it was still visible (original:
+// 0x474092, 0x473a20): then it has no intro, and the speeches before it are in the history.
+void godPictureTicks(B)(ref TriggerSpeech speech,ref TriggerState!B triggerState,out int playing,out int visible){
+	visible=triggerState.tick-speech.startTick;
+	playing=max(0,(speech.closeTick>=0?speech.closeTick:triggerState.tick)-speech.startTick-speech.intro);
+	if(speech.intro) return;
+	auto current=&speech;
+	bool found=false;
+	foreach_reverse(ref entry;triggerState.speechHistory){
+		if(!entry.spoken) continue;
+		if(!found){
+			found=entry.speech.id==speech.id;
+			continue;
+		}
+		if(current.intro||entry.speech.kind!=TriggerSpeechKind.god||entry.speech.actor!=speech.actor||entry.speech.emotion!=speech.emotion) break;
+		auto ticks=current.startTick-entry.speech.startTick;
+		visible+=ticks;
+		ticks=max(0,ticks-entry.speech.intro);
+		playing+=entry.speech.duration>=0?min(ticks,entry.speech.duration):ticks;
+		current=&entry.speech;
 	}
 }
 
@@ -216,8 +249,8 @@ bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref Tr
 		if(triggerChoice!=0||triggerId==int.min) return false;
 		auto speechId=-triggerId;
 		foreach(i,ref speech;triggerState.speeches){
-			if(speech.id!=speechId||speech.startTick<0||speech.runId!=0||!speech.pauseForInput||!mayAnswerFor(side,speech.side,humanSides)) continue;
-			eraseTriggerSpeech(triggerState,i);
+			if(speech.id!=speechId||speech.startTick<0||speech.closeTick>=0||speech.runId!=0||!speech.pauseForInput||!mayAnswerFor(side,speech.side,humanSides)) continue;
+			answerTriggerSpeech(triggerState,i);
 			return true;
 		}
 		return false;
@@ -228,7 +261,7 @@ bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref Tr
 		if(triggerChoice!=0) return false;
 		foreach(i,ref speech;triggerState.speeches){
 			if(speech.id!=run.waitId||speech.startTick<0||speech.runId!=run.id||!speech.pauseForInput) continue;
-			eraseTriggerSpeech(triggerState,i);
+			answerTriggerSpeech(triggerState,i);
 			return true;
 		}
 		return false;
