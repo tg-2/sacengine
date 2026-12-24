@@ -229,7 +229,7 @@ struct RenderInfo(B){
 	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
 	string optionsAudioDevice; // (Options, sound: textbox prov)
 	bool optionsAudioDeviceShown;
-	KeyboardList[6] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; Internet: glst, plst; see Renderer.keyboardListIds)
+	KeyboardList[7] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; Internet: glst, plst; LAN: egam; see Renderer.keyboardListIds)
 	bool keyboardListsShown; // (Options in the main menu: the keyboard subform is shown)
 	int lobbyNumSlots=0;
 	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
@@ -6651,8 +6651,9 @@ struct Renderer(B){
 	// Options, Keyboard (kopt in the main menu, ikop in the game) and Add New Binding (nbnd): the lists of the textboxes keym (Control
 	// Keys), keyo (Command Bindings), clst (categories) and slst (commands), a line per row, names and keys in two columns
 	// (Sacrifice.exe 0x40ded0, 0x40dfc0, 0x40e0b0, 0x40e110)
-	static immutable char[4][6] keyboardListIds=["myek","oyek","tslc","tsls","tslg","tslp"];
+	static immutable char[4][7] keyboardListIds=["myek","oyek","tslc","tsls","tslg","tslp","mage"];
 	enum keyboardKeysColumn=152.0f; // (x of the keys in the text area, as the original's tab stops)
+	enum lanPlayersColumn=196.0f; // (LAN)
 	static int keyboardListIndex(char[4] id){
 		foreach(i,x;keyboardListIds) if(x==id) return cast(int)i;
 		return -1;
@@ -6670,6 +6671,7 @@ struct Renderer(B){
 		if(sacForm.tag=="stpo"&&info.keyboardListsShown||sacForm.tag=="poki"){ first=0; last=2; return true; }
 		if(sacForm.tag=="dnbn"){ first=2; last=4; return true; }
 		if(sacForm.tag=="YPSG"){ first=4; last=6; return true; } // (Internet: games, players)
+		if(sacForm.tag=="magj"){ first=6; last=7; return true; } // (LAN: games)
 		return false;
 	}
 	void renderKeyboardLists(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
@@ -6710,7 +6712,7 @@ struct Renderer(B){
 			auto y=round(offset.y+scaling*r*font.lineHeight);
 			auto tab=line.indexOf('\t');
 			drawText(font,tab==-1?line:line[0..tab],round(offset.x),y,settings,info,rc);
-			if(tab!=-1) drawText(font,line[tab+1..$],round(offset.x+scaling*keyboardKeysColumn),y,settings,info,rc);
+			if(tab!=-1) drawText(font,line[tab+1..$],round(offset.x+scaling*(index==6?lanPlayersColumn:keyboardKeysColumn)),y,settings,info,rc);
 		}
 		unbindFont(font,rc);
 	}

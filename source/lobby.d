@@ -1912,7 +1912,11 @@ class Lobby(B){
 			network.lobbyActions.length=0;
 		}
 		nameComputers();
-		if(network) network.acceptingNewConnections=data.hasOpenSlot; // (the host may have closed all slots)
+		if(network){
+			network.advertisedMap=options.map;
+			network.advertisedSlots=data.gameSlots;
+			network.acceptingNewConnections=data.hasOpenSlot; // (the host may have closed all slots)
+		}
 		publish();
 		// (the lobby can be opened without a map, e.g. from the main menu: the game only starts once a map is chosen)
 		bool canStart=options.map.length&&(!network||allPlayersWaiting())&&playersReady();
