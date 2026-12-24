@@ -2161,7 +2161,7 @@ final class SacScene: Scene{
 		campaignContinues=false;
 		screenFade=info.screenFade=0.0f;
 		setListenerGain(1.0f);
-		hostQuitFormOpen=false;
+		hostQuitFormOpen=droppedFormOpen=false;
 		lobbyFormOpen=false;
 		lobbyFormSlots=-1;
 		lobbyBootSlot=lobbyBootPlayer=-1;
@@ -2292,6 +2292,19 @@ final class SacScene: Scene{
 	// (see Controller.updateMenuPause)
 	// original: 0x47add1, 0x47dea0, a question of a trigger pauses the game, but not during cinematics
 	bool triggerQuestionPauses(){ return triggerAskFormOpen&&currentTriggerAsk()!is null&&!state.current.trig.cinematics; }
+	// this player is out of a network game (dropped or kicked by the host, or the connection was lost): window of the original (form
+	// drop), its button leaves the game. a victory or defeat form stays
+	bool droppedFormOpen=false;
+	void updateDropped(){
+		if(droppedFormOpen||endFormOpen||!controller||!controller.network||!controller.network.hostDropped) return;
+		closeTriggerAskForm();
+		triggerAskFormOpen=false;
+		forms.length=0;
+		formsReplaced();
+		forms~=sacFormInstance!DagonBackend("pord");
+		droppedFormOpen=true;
+		enableMenu();
+	}
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
 		if(triggerQuestionPauses()) return true;
@@ -4115,7 +4128,7 @@ final class SacScene: Scene{
 			case "stpo","tlfd","fvrp","evrp": // Options in the main menu, defaults?, choose the OpenAL device, it could not be used
 				if(elementIndex<forms[formIndex].elements.length) optionsScreenChanged(forms[formIndex].sacForm.tag,formIndex,elementIndex);
 				break;
-			case "tuqh","toob": // host has quit, booted by the host
+			case "tuqh","toob","pord": // host has quit, booted by the host, dropped from the game
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="tuqh")
 					leaveGame(); // (back to the main menu, or quit)
 				break;
@@ -6163,6 +6176,7 @@ final class SacScene: Scene{
 					}
 				}
 				updateEndForm(dt);
+				updateDropped();
 				if(audio){
 					if(renderSide==-1){
 						audio.switchTheme(Theme.normal);
