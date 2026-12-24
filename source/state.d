@@ -4002,12 +4002,15 @@ struct Ritual(B){
 	int creature;
 	RedVortex vortex;
 	int targetWizard;
-	enum setupTime=5*updateFPS;
+	enum setupTime=166*updateAnimFactor; // the sac doctors have danced (sacd.FSMC, state "cnad", 166 animation frames)
 	enum liftTime=208; // the victim has been lifted, the visuals start (see ritualLiftAngle)
 	static assert(updateFPS==60&&liftTime<setupTime);
 	int frame=0;
-	int roundFrame=0; // frame within the current round, stays at the last walking frame until all sac doctors arrived
-	int numRounds=0;
+	bool walking=true; // the sac doctors walk to their next positions
+	int roundFrame=0; // frame within the current part of the round (walking or torture)
+	enum maxDrainFrames=4*updateFPS, minDrainFrames=updateFPS;
+	int drainFrames=maxDrainFrames; // length of the drain in the current round
+	int drainLeft=0; // convert: frames of drain in the following rounds
 	bool stopped=false;
 	Vector3f shrinePosition;
 	bool drainHeld=false; // desecration: the drain is waiting for the dead target wizard to be gone
@@ -10544,7 +10547,7 @@ void push(B)(ref MovingObject!B object, Vector3f velocity, ObjectState!B state){
 	object.position=newPosition;
 }
 
-void pushAll(alias filter=None,bool sacDoctorSuperPush=false,B,T...)(Vector3f position,float innerRadius,float radius,float innerStrength,ObjectState!B state,T args){
+void pushAll(alias filter=None,B,T...)(Vector3f position,float innerRadius,float radius,float innerStrength,ObjectState!B state,T args){
 	Vector3f[2] hitbox=[position-radius,position+radius];
 	void doPush(ref ProximityEntry entry,ObjectState!B state,T args){
 		if(!state.isValidTarget(entry.id,TargetType.creature)) return;
@@ -10553,16 +10556,38 @@ void pushAll(alias filter=None,bool sacDoctorSuperPush=false,B,T...)(Vector3f po
 			auto distance=direction.length;
 			if(distance==0.0f||distance>=radius) return;
 			auto strength=(1.0f-(distance-innerRadius)/(radius-innerRadius))*innerStrength;
-			static if(sacDoctorSuperPush){
-				if(obj.isSacDoctor){
-					if(obj.isDying) return;
-					if(distance<radius-0.1f) strength=1.1f*obj.speedOnGround(state);
-				}
-			}
 			obj.push(strength*direction/distance,state);
 		},(){})(entry.id);
 	}
 	collisionTargets!(doPush,filter,false,true)(hitbox,state,args);
+}
+
+// original: 0x44d9a0, called at 0x448766: horizontal, full strength up to 20 from the altar, fading out until 30
+void pushFromRitual(alias filter,B,T...)(Vector3f position,ObjectState!B state,T args){
+	enum innerRadius=20.0f,radius=30.0f;
+	enum pushSpeed=0.126135f, friction=0.02f; // per frame at 60 FPS
+	Vector3f[2] hitbox=[position-Vector3f(radius,radius,1e4f),position+Vector3f(radius,radius,1e4f)];
+	static void doPush(ref ProximityEntry entry,ObjectState!B state,T args,Vector3f position){
+		if(!state.isValidTarget(entry.id,TargetType.creature)) return;
+		state.movingObjectById!((ref obj,position,state){
+			auto direction=obj.center.xy-position.xy;
+			auto distanceSqr=direction.lengthsqr;
+			if(distanceSqr==0.0f||distanceSqr>=radius^^2) return;
+			if(obj.isSacDoctor&&obj.isDying) return;
+			auto distance=sqrt(distanceSqr);
+			auto weight=min(1.0f,(radius^^2-distanceSqr)/(radius^^2-innerRadius^^2))^^4;
+			// in the original the push replaces this share of the velocity each frame, then the velocity is damped (0x469760);
+			// this is the constant velocity that results
+			auto damping=1.0f-0.99f*(1.0f-weight);
+			auto speed=pushSpeed*weight/damping;
+			if(obj.creatureState.movement==CreatureMovement.onGround) speed=max(pushSpeed*weight,speed-friction*(1.0f-weight)/damping);
+			speed*=updateFPS;
+			if(obj.isSacDoctor&&distance<innerRadius-0.1f) speed=1.1f*obj.speedOnGround(state); // other sac doctors wait outside
+			obj.push(Vector3f(direction.x,direction.y,0.0f)*(speed/distance),state);
+		},(){})(entry.id,position,state);
+	}
+	static bool filterImpl(ref ProximityEntry entry,ObjectState!B state,T args,Vector3f position){ return filter(entry,state,args); }
+	collisionTargets!(doPush,filterImpl,false,true)(hitbox,state,args,position);
 }
 
 void immediateRevive(B)(ref MovingObject!B object,ObjectState!B state){
@@ -14575,6 +14600,8 @@ bool turnToFaceTowardsEvading(B)(ref MovingObject!B object,Vector3f targetPositi
 	auto frontHitbox=moveBox(hitbox,rotate(rotation,distance*Vector3f(0.0f,1.0f,0.0f)));
 	auto frontObstacleFrontObstacleHitbox=collisionTargetWithHitbox(object.id,hitbox,frontHitbox,state);
 	auto frontObstacle=frontObstacleFrontObstacleHitbox[0];
+	auto ignoreBuildings=object.walksThroughBuildings(state);
+	if(ignoreBuildings&&state.isValidTarget(frontObstacle,TargetType.building)) frontObstacle=0;
 	--object.creatureAI.evasionTimer;
 	bool doNotEvade(int obstacle){
 		if(obstacle==targetId) return true;
@@ -14634,6 +14661,7 @@ bool turnToFaceTowardsEvading(B)(ref MovingObject!B object,Vector3f targetPositi
 		auto sideOffsetX=rotationDirection==RotationDirection.right?1.0f:-1.0f;
 		auto sideHitbox=moveBox(scaleBox(hitbox,sideHitboxFactor),rotate(rotation,distance*Vector3f(sideOffsetX,0.0f,0.0f)));
 		auto sideObstacle=collisionTarget(object.id,hitbox,sideHitbox,state);
+		if(ignoreBuildings&&state.isValidTarget(sideObstacle,TargetType.building)) sideObstacle=0;
 		if(sideObstacle&&!doNotEvade(sideObstacle)){
 			object.stopTurning(state);
 			object.startMovingForward(state);
@@ -16810,8 +16838,11 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 				break;
 			}
 			auto targetPosition=object.creatureAI.order.getTargetPosition(state);
-			if(!object.moveTo(targetPosition,object.creatureAI.order.targetFacing,state,true,false,true,0,false,true))
+			auto direct=object.walksThroughBuildings(state);
+			if(!object.moveTo(targetPosition,object.creatureAI.order.targetFacing,state,true,false,true,0,direct,!direct))
 				object.clearOrder(state);
+			else if(direct&&object.creatureState.movementDirection==MovementDirection.forward)
+				object.creatureState.speedLimit=ritualWalkThrottle(object,targetPosition,state)*object.speed(state);
 			break;
 		case CommandType.guard:
 			auto targetId=object.creatureAI.order.target.id;
@@ -17687,10 +17718,12 @@ Vector3f positionAfterCollision(B)(ref MovingObject!B object, Vector3f newPositi
 	Vector3f[2] hitbox=[relativeHitbox[0]+newPosition,relativeHitbox[1]+newPosition];
 	bool posChanged=false, needsFixup=false, isColliding=false;
 	auto fixupDirection=Vector3f(0.0f,0.0f,0.0f);
+	auto ignoreBuildings=object.walksThroughBuildings(state);
 	void handleCollision(bool fixup)(ProximityEntry entry,ObjectState!B state,Vector3f[2] hitbox){
 		if(!entry.isObstacle) return;
 		if(entry.id==object.id) return;
 		if(!state.isValidTarget(entry.id)) return;
+		if(ignoreBuildings&&state.isValidTarget(entry.id,TargetType.building)) return;
 		isColliding=true;
 		enum CollisionDirection{ // which face of obstacle's hitbox was hit
 			left,
@@ -19664,6 +19697,10 @@ bool isRitualSacDoctor(B)(ref MovingObject!B obj,ObjectState!B state){
 	return false;
 }
 
+// original (0x44a54d): sac doctors at an altar do not collide with objects of type 0x10 (buildings), and they walk
+// straight ahead without the pathfinder (flag 0x100 of the states of the sac doctor state machine, 0x45bb0c)
+bool walksThroughBuildings(B)(ref MovingObject!B obj,ObjectState!B state){ return obj.isRitualSacDoctor(state); }
+
 // original (0x44877a, 0x448831, 0x44886d): the angular velocity grows by 0.0001 per frame up to 0.01
 float ritualTurnAngle(int frame){
 	enum accelerationFrames=100;
@@ -19672,33 +19709,64 @@ float ritualTurnAngle(int frame){
 }
 float ritualLiftAngle(int frame){ return min(0.5f*pi!float,ritualTurnAngle(frame)); }
 
-enum ritualArrivalDistance=2.0f;
-enum ritualBlockedDistance=17.0f; // the base of some altars keeps the sac doctors this far from the victim
-bool ritualSacDoctorsArrived(B)(ref int[4] sacDoctors,ref Tuple!(Vector3f,float)[4] positions,Vector3f shrinePosition,ObjectState!B state){
-	foreach(k,id;sacDoctors){
-		auto position=state.movingObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(id);
-		if(isNaN(position.x)) continue;
-		// original (0x45b620): a sac doctor that is blocked by an obstacle counts as arrived
-		auto offset=positions[k][0].xy-shrinePosition.xy;
-		auto distance=offset.length;
-		if(distance>0.0f) offset=offset/distance;
-		auto goal=shrinePosition.xy+max(distance,min(dot(position.xy-shrinePosition.xy,offset),ritualBlockedDistance))*offset;
-		if((position.xy-goal).lengthsqr>ritualArrivalDistance^^2) return false;
+enum ritualArrivalDistance=1.0f; // original: 0x44a55e
+// Vines hold a sac doctor and slime slows it down, so they delay the ritual (original: 0x45b642). Buildings do not block
+// it (see walksThroughBuildings) and other creatures are pushed away.
+// A creature that cannot be pushed may stand on the goal: 0x45be60 then reports the goal as reached, but in the ritual it
+// compares the obstacle with an uninitialized position, so the original waits. Here, the sac doctor counts as arrived.
+bool ritualSacDoctorArrived(B)(int id,Vector3f goal,int creature,ObjectState!B state){
+	auto positionHeld=state.movingObjectById!((ref obj)=>tuple(obj.position,obj.creatureStats.effects.vined),()=>tuple(Vector3f.init,false))(id);
+	auto position=positionHeld[0];
+	if(isNaN(position.x)) return true;
+	if(positionHeld[1]) return false;
+	if((position.xy-goal.xy).lengthsqr<=ritualArrivalDistance^^2) return true;
+	enum maxBlockedDistance=7.0f;
+	if((position.xy-goal.xy).lengthsqr>maxBlockedDistance^^2) return false;
+	goal.z=position.z;
+	static void check(ProximityEntry entry,int id,int creature,bool* covered,ObjectState!B state){
+		if(*covered||!entry.isObstacle||entry.id==id||entry.id==creature) return;
+		*covered=state.movingObjectById!((ref obj)=>!obj.isSacDoctor&&(!obj.canPush||obj.creatureStats.effects.fixed),()=>false)(entry.id);
 	}
-	return true;
+	bool covered=false;
+	Vector3f[2] goalBox=[goal,goal+Vector3f(0.0f,0.0f,1.0f)];
+	state.proximity.collide!check(goalBox,id,creature,&covered,state);
+	return covered;
 }
 
-Tuple!(Vector3f,float)[4] ritualPositions(B)(Vector3f shrinePosition,ObjectState!B state,float progress=0.0f){
+// where the sac doctors appear, around the altar and facing it
+Tuple!(Vector3f,float)[4] ritualPositions(B)(Vector3f shrinePosition,ObjectState!B state){
 	typeof(return) result;
 	foreach(k;0..4){
-		auto turned=min(1.1f*progress,0.7f+0.3f*progress);
-		// original (0x44a4b7): within 15 degrees of their goal, they approach the victim from a distance of 20 to 15
-		auto radius=15.0f+5.0f*min(1.0f,6.0f*(1.0f-turned));
-		auto facing=(0.125f+0.25f*(k+turned))%1.0f*2*pi!float;
-		auto position=shrinePosition+Vector3f(cos(facing-0.5f*pi!float),sin(facing-0.5f*pi!float),0.0f)*radius;
-		result[k]=tuple(position,facing);
+		auto facing=(0.125f+0.25f*k)*2*pi!float;
+		result[k]=tuple(shrinePosition+20.0f*Vector3f(cos(facing-0.5f*pi!float),sin(facing-0.5f*pi!float),0.0f),facing);
 	}
 	return result;
+}
+
+// Where sac doctor k has to go now: a point 15 degrees ahead on a circle with radius 20. Within 15 degrees of its goal, the
+// place of the next sac doctor, it approaches the victim up to a distance of 15 (0x44a4b7, the result is whether this is so).
+bool ritualWalkTarget(int k,Vector3f position,Vector3f shrinePosition,out Vector3f target){
+	enum lead=pi!float/12.0f;
+	auto offset=position-shrinePosition;
+	auto angle=0.25f*(k+0.5f)*2*pi!float, current=atan2(offset.y,offset.x);
+	auto remaining=angle-current;
+	while(remaining>pi!float) remaining-=2*pi!float;
+	while(remaining<=-pi!float) remaining+=2*pi!float;
+	auto isGoal=abs(remaining)<lead;
+	if(!isGoal) angle=current+(remaining>0.0f?lead:-lead);
+	auto radius=isGoal?15.0f+5.0f*abs(remaining)/lead:20.0f;
+	target=shrinePosition+radius*Vector3f(cos(angle),sin(angle),0.0f);
+	return isGoal;
+}
+
+// original (0x45bc5e): slower while the target is not straight ahead, in particular if it is also close
+float ritualWalkThrottle(B)(ref MovingObject!B object,Vector3f target,ObjectState!B state){
+	auto offset=target.xy-object.position.xy;
+	auto turn=abs(object.facingTowards(target,state)-object.creatureState.facing)%(2*pi!float);
+	if(turn>pi!float) turn=2*pi!float-turn;
+	auto throttle=(1.0f-max(0.0f,min(1.0f,(turn-0.174533f)*0.458367f)))^^2;
+	auto brakeSqr=(20.0f*1.51362f*turn^^2)^^2;
+	return offset.lengthsqr<brakeSqr?throttle*offset.lengthsqr/brakeSqr:throttle;
 }
 
 // the vortex next to a desecrated wizard starts here and stays near this point (0x44b49c)
@@ -19730,7 +19798,11 @@ bool startRitual(B)(RitualType type,int side,SacSpell!B spell,int caster,int shr
 			}
 		}
 	}
-	state.addEffect(Ritual!B(type,start,side,spell,caster,shrine,sacDoctors,creature,vortex,targetWizard));
+	auto ritual=Ritual!B(type,start,side,spell,caster,shrine,sacDoctors,creature,vortex,targetWizard);
+	// original (0x465600): 0.48 ticks (1/60 s) of drain per point of maximum health
+	static assert(updateFPS==60);
+	if(type==RitualType.convert) ritual.drainLeft=48*cast(int)state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature)/100;
+	state.addEffect(ritual);
 	setOccupied(shrine,true,state);
 	if(targetWizard) state.movingObjectById!((ref obj){ obj.creatureStats.effects.numDesecrations+=1; },(){})(targetWizard);
 	if(type==RitualType.desecrate&&creature) state.movingObjectById!((ref obj){ obj.creatureStats.effects.desecrationVictim=true; },(){})(creature);
@@ -19795,40 +19867,53 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 		}
 		if(frame>=ritual.setupTime){
 			static assert(updateFPS==60);
-			enum walkTime=4*updateFPS+updateFPS/2;
 			// original (sacd.FSMC, states "dorp", "2orp", "3orp"): the sac doctors raise their arms, then hold their beams; the
 			// drain begins when a beam has reached the victim (0x44a3d0), afterwards the torture animation plays once more
+			// before they can walk again (0x447e20)
 			enum raiseTime=28*updateAnimFactor, beamTime=updateFPS/3;
-			enum drainStart=walkTime+raiseTime+beamTime, drainFrames=250, drainEnd=drainStart+drainFrames;
+			enum drainStart=raiseTime+beamTime;
+			auto drainEnd=drainStart+drainFrames;
 			enum waitTime=135*updateAnimFactor;
-			enum roundTime=drainEnd+waitTime;
-			auto nRounds=ritual.numRounds;
+			auto tortureTime=drainEnd+waitTime;
 			auto progress=ritual.roundFrame;
-			// original: the ritual waits until all sac doctors have reached their positions (Sacrifice.exe altar
-			// process, stages 64/65), so vines and slime on a sac doctor delay it
 			bool advance=true;
-			if(progress<walkTime){
-				auto positions=ritualPositions(shrinePosition,state,float(progress)/walkTime);
+			if(walking){
+				// original: the drain starts once all sac doctors have reached their positions (Sacrifice.exe altar process,
+				// stages 0x40/0x41), however long it takes (usually 4 seconds), so vines and slime on a sac doctor delay it
+				bool arrived=true;
 				foreach(k,id;sacDoctors){
-					state.movingObjectById!((ref sacDoc,position,state){
+					Vector3f target;
+					auto isGoal=ritualWalkTarget(cast(int)k,state.movingObjectById!((ref obj)=>obj.position,()=>shrinePosition)(id),shrinePosition,target);
+					if(!isGoal&&state.isValidTarget(id,TargetType.creature)||!ritualSacDoctorArrived(id,target,creature,state)) arrived=false;
+					state.movingObjectById!((ref sacDoc,position,shrinePosition,state){
 						if(progress==0){
 							sacDoc.creatureState.mode=CreatureMode.moving;
 							sacDoc.setCreatureState(state);
 						}
 						if(!sacDoc.hasOrders(state)){
 							auto ord=Order(CommandType.move,OrderTarget(TargetType.terrain,0,position));
+							ord.targetFacing=sacDoc.facingTowards(shrinePosition,state);
 							sacDoc.order(ord,state);
 						}else{
 							sacDoc.creatureAI.order.target.position=position;
+							sacDoc.creatureAI.order.targetFacing=sacDoc.facingTowards(shrinePosition,state);
 						}
-					},(){})(id,positions[k][0],state);
+					},(){})(id,target,shrinePosition,state);
 				}
-				if(progress==walkTime-1) advance=ritualSacDoctorsArrived(sacDoctors,positions,shrinePosition,state);
-			}else{
-				if(progress==walkTime){
+				if(arrived){
+					// (sacDoctors[k] is the sac doctor at position k)
 					foreach_reverse(k;1..sacDoctors.length)
 						swap(sacDoctors[k],sacDoctors[k-1]);
+					walking=false;
+					roundFrame=-1;
+					if(type==RitualType.convert){
+						// original (0x4480bb): at most 240 ticks per round, a rest of less than 60 ticks is dropped
+						drainFrames=max(1,min(drainLeft,maxDrainFrames));
+						drainLeft-=drainFrames;
+						if(drainLeft<minDrainFrames) drainLeft=0;
+					}
 				}
+			}else{
 				if(ritual.creature) foreach(k,id;sacDoctors){
 					state.movingObjectById!((ref sacDoc,k,shrinePosition,ritual,state){
 						sacDoc.clearOrderQueue(state);
@@ -19876,9 +19961,9 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 					if(type==RitualType.desecrate&&!targetDead){
 						auto numSouls=creature?state.movingObjectById!((ref obj)=>obj.sacObject.numSouls,()=>0)(creature):0;
 						static void drain(ref MovingObject!B wizard,int caster,int side,int numSouls,ObjectState!B state){
-							dealDesecrationDamage(wizard,(200.0f*(1+numSouls))/drainFrames,caster,side,state);
-							drainMana(wizard,(40.0f*(1+numSouls))/drainFrames,state);
-							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/drainFrames,state); // TODO: correct?
+							dealDesecrationDamage(wizard,(200.0f*(1+numSouls))/Ritual!B.maxDrainFrames,caster,side,state);
+							drainMana(wizard,(40.0f*(1+numSouls))/Ritual!B.maxDrainFrames,state);
+							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/Ritual!B.maxDrainFrames,state); // TODO: correct?
 						}
 						if(targetAlive) state.movingObjectById!(drain,(){})(targetWizard,caster,side,numSouls,state);
 					}
@@ -19888,16 +19973,14 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 					bool finish=false;
 					final switch(type){
 						case RitualType.convert:
-							if(!creature||state.movingObjectById!((ref obj,nRounds,caster,side,state){
-								auto targetRounds=cast(int)obj.creatureStats.maxHealth/550;
-								if(nRounds==targetRounds){
+							if(!creature||!state.isValidTarget(creature,TargetType.creature)) return ritual.stopRitual(state);
+							if(!drainLeft){
+								state.movingObjectById!((ref obj,caster,side,state){
 									state.botSacrificed(side,obj.side);
 									obj.gib(state,caster);
-									return true;
-								}
-								return false;
-							},()=>true)(creature,nRounds,caster,side,state))
+								},(){})(creature,caster,side,state);
 								return ritual.stopRitual(state);
+							}
 							break;
 						case RitualType.desecrate:
 							// original: the round only finishes the ritual once the wizard is gone; while it is dying or
@@ -19911,15 +19994,15 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 					}
 				}
 			}
-			if(advance&&++ritual.roundFrame==roundTime){
+			if(advance&&++ritual.roundFrame==tortureTime&&!walking){
+				walking=true;
 				ritual.roundFrame=0;
-				++ritual.numRounds;
 			}
 		}
 		static bool filter(ref ProximityEntry entry,ObjectState!B state,int[4] sacDoctors,int creature){
 			return !sacDoctors[].canFind(entry.id) && entry.id!=creature;
 		}
-		pushAll!(filter,true)(shrinePosition,5.0f,20.0f,20.0f,state,sacDoctors,creature);
+		pushFromRitual!filter(shrinePosition,state,sacDoctors,creature);
 		return true;
 	}
 }
