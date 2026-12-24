@@ -26,8 +26,7 @@ struct Envi{
 	uint maxAlphaInt;
 	float minAlphaFloat;
 	float maxAlphaFloat;
-	char[4] sky_;
-	uint[15] unused1=0;
+	char[64] sky_; // tag of a texture, or path of a film (Pyro: "data/anims/pyro_a.smk")
 	char[4] skyt;
 	uint[15] unused2=0;
 	char[4] skyb;

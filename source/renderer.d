@@ -1543,7 +1543,7 @@ struct Renderer(B){
 		backend2.bind(null,rc);
 		backend2.setAlpha(min(map.envi.maxAlphaFloat,1.0f));
 		backend2.setEnergy(sacSky.energy*skyBrightness);
-		backend2.bindDiffuse(map.textures[skyIndex]);
+		backend2.bindDiffuse(map.skyTexture(state.frame));
 		backend2.setTransformation(skyPosition,Quaternionf.identity(),rc); // TODO: don't create rotation matrix
 		sacSky.sky.render(rc);
 	}
@@ -7066,9 +7066,10 @@ struct Renderer(B){
 	}
 	enum triggerContinueIconSize=32.0f;
 	enum triggerContinueExtraHeight=34.0f;
-	// pictures of the gods that speak: films in data/anims (original: 0x473980), 128x128 at 640x480, the center is where the panel of
-	// other speeches starts (0x473d80), with a burning ring on top of them; the panel is below (0x474340)
+	// pictures of the gods that speak: films in data/anims (original: 0x473980), 128x128 at 640x480, with a burning ring
+	// on top of them; the panel is below (0x474340)
 	enum godPictureSize=128;
+	enum godPictureOffset=96-ChatMessage!B.topOffset; // the center is at 96/480 of the height (0x473d80)
 	struct GodFilm{
 		int god,emotion;
 		SmkFilm film;
@@ -7169,7 +7170,7 @@ struct Renderer(B){
 			if(film.god==speech.actor&&film.emotion==speech.emotion) return film.film.loaded?&film.film:null;
 		return null;
 	}
-	int godPictureHeight(ref TriggerSpeech speech){ return godFilm(speech)?godPictureSize/2:0; } // (above the panel)
+	int godPictureHeight(ref TriggerSpeech speech){ return godFilm(speech)?godPictureOffset+godPictureSize/2:0; } // (above the panel)
 	void renderGodPicture(ref TriggerSpeech speech,ObjectState!B state,ref RenderInfo!B info,int yOffset,B.RenderContext rc){
 		auto film=godFilm(speech);
 		if(!film) return;
@@ -7198,7 +7199,7 @@ struct Renderer(B){
 		else if(sinceStart<speech.intro) alpha=float(sinceStart)/speech.intro;
 		alpha=max(0.0f,min(alpha,1.0f));
 		auto scale=info.hudScaling, size=godPictureSize*scale;
-		auto position=Vector3f(floor(0.5f*(info.width-size)),floor(yOffset*scale-0.5f*size),0.0f);
+		auto position=Vector3f(floor(0.5f*(info.width-size)),floor((yOffset+godPictureOffset)*scale-0.5f*size),0.0f);
 		B.hudMaterialBackend.bind(null,rc);
 		B.hudMaterialBackend.setTransformationScaled(position,Quaternionf.identity(),Vector3f(size,size,0.0f),rc);
 		B.hudMaterialBackend.setAlpha(alpha);

@@ -13768,7 +13768,7 @@ bool death(B)(Death!B death,ObjectState!B state){
 
 bool castVolcano(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	auto volcano=Volcano!B(manaDrain.wizard,side,position,spell);
-	volcano.volcanoFrame=castingTime;
+	volcano.volcanoFrame=max(castingTime,1); // (0: cast by a trigger, it erupts at once)
 	volcano.computeDisplacement(state);
 	state.addEffect(VolcanoCasting!B(manaDrain,move(volcano)));
 	return true;

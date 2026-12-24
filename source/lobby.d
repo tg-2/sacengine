@@ -395,7 +395,7 @@ void findAltars(B)(ref Array!bool altars,int numSlots,ref Options options){
 	if(options.gameMode==GameMode.scenario||!options.map.length) return;
 	try{
 		ubyte[] sidsData, nttsData;
-		if(options.map.endsWith(".scp")){
+		if(isScpFilename(options.map)){
 			import wadmanager: WadManager;
 			static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* nttsData){
 				if(name.endsWith(".SIDS")&&!*sidsData) *sidsData=data;
@@ -836,7 +836,7 @@ class Lobby(B){
 			options.continueFrame=frame;
 		}
 		playback=recording;
-		enforce(playback.mapName.endsWith(".scp")||playback.mapName.endsWith(".HMAP"));
+		enforce(isScpFilename(playback.mapName)||playback.mapName.endsWith(".HMAP"));
 		options.map=playback.mapName;
 		slot=-1;
 		map=playback.map;

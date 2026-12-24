@@ -71,7 +71,7 @@ bool updateLobby(B)(Lobby!B lobby,ref Options options){
 }
 
 void loadGame(B)(ref Options options)in{
-	assert(options.map.endsWith(".scp")||options.map.endsWith(".HMAP"));
+	assert(isScpFilename(options.map)||options.map.endsWith(".HMAP"));
 }do{
 	auto lobby=makeLobby!B(options);
 	while(!updateLobby(lobby,options))
@@ -398,7 +398,7 @@ int applySettings(string[] args,ref Options options){
 			auto mapList=opt["--map-list=".length..$];
 			auto candidates=File(mapList).byLineCopy.map!(l=>stripComment(l.strip)).filter!(l=>!l.empty).array;
 			foreach(candidate;candidates){ // (the maps that the host can choose in the lobby)
-				auto end=candidate.indexOf(".scp");
+				auto end=candidate.indexOf(".scp",CaseSensitive.no);
 				if(end!=-1) options.mapList~=candidate[0..end+".scp".length].strip;
 			}
 			pickMap(candidates,options);
@@ -483,8 +483,8 @@ int pickMap(string[] candidates,ref Options options){
 	auto candidate=stripComment(candidates.length?candidates[uniform!"[)"(0,$)]:"");
 	if(candidate!="") stdout.writefln!"selected map '%s'"(candidate);
 	string[] settings;
-	if(candidate.canFind(".scp")){
-		auto index=candidate.indexOf(".scp")+".scp".length;
+	if(auto index=candidate.indexOf(".scp",CaseSensitive.no)+1){
+		index+=".scp".length-1;
 		settings=candidate[0..index]~candidate[index..$].split(' ');
 	}else settings=candidate.split(' ');
 	return applySettings(settings,options); // TODO: support quotes
