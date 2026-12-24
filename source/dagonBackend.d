@@ -21,6 +21,7 @@ import bots.shiny: SideType;
 import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
+import ritualcloud : RitualCloudBackend;
 import engineoptions;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
@@ -5665,7 +5666,7 @@ final class SacScene: Scene{
 						bool victory=false;
 						bool sacrificeTheme=false;
 						foreach(ref ritual;state.current.obj.opaqueObjects.effects.rituals.data){
-							if(ritual.frame<ritual.setupTime) continue;
+							if(ritual.stopped||!ritual.visualsStarted) continue;
 							auto ritualPosition=state.current.staticObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(ritual.shrine);
 							sacrificeTheme|=(ritualPosition-camera.position).lengthsqr<70.0f^^2;
 							if(ritual.type!=RitualType.desecrate) continue;
@@ -6462,6 +6463,15 @@ static:
 	@property VolcanoBackend volcanoMaterialBackend(){ return scene.volcanoMaterialBackend; }
 	void setVolcano(Vector3f center,ref const(Vector2f)[4] knots,float start,bool onTerrain,int numSegments,int numRings,Vector4f textureFrame){
 		scene.volcanoMaterialBackend.setVolcano(center,knots,start,onTerrain,numSegments,numRings,textureFrame);
+	}
+	// cloud above convert and desecration rituals (the material is bound)
+	private RitualCloudBackend ritualCloudBackend;
+	@property RitualCloudBackend ritualCloudMaterialBackend(){
+		if(!ritualCloudBackend) ritualCloudBackend=New!RitualCloudBackend(scene.assetManager);
+		return ritualCloudBackend;
+	}
+	void setRitualCloud(Vector3f radii,Vector3f phase,Vector3f eye,Vector4f textureFrame){
+		ritualCloudMaterialBackend.setCloud(radii,phase,eye,textureFrame);
 	}
 	private GenericMaterialBackend staticBackend(Material material,RenderContext rc){
 		if(rc.shadowMode) return scene.staticShadowBackend;

@@ -13,6 +13,7 @@ import sacmap, sacobject, animations, sacspell;
 import stats;
 import bots.shiny, bots.warlord;
 import trig_state;
+import ritualvisuals;
 enum int updateFPS=60;
 static assert(updateFPS%animFPS==0);
 enum updateAnimFactor=updateFPS/animFPS;
@@ -1510,6 +1511,10 @@ Vector3f randomHand(B)(Vector3f[2] hands,ObjectState!B state){
 	return hands[state.uniform(2)];
 }
 
+Vector3f needlePosition(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index){
+	auto needle=objects.sacObject.needle(objects.scales[index],objects.animationStates[index],objects.frames[index]/updateAnimFactor);
+	return objects.positions[index]+rotate(objects.rotations[index],needle[0]);
+}
 Vector3f[2] needle(B)(ref MovingObject!B object){
 	auto needle=object.sacObject.needle(object.scale,object.animationState,object.frame/updateAnimFactor);
 	needle[0]=object.position+rotate(object.rotation,needle[0]);
@@ -2827,6 +2832,7 @@ alias particleFunctions=AliasSeq!(
 	speedUpParticles,
 	redVortexParticles,
 	needleParticles,
+	ritualBeamParticles,
 	castingParticles,
 	healCastingParticles,
 	healParticles,
@@ -3885,15 +3891,24 @@ struct RedVortex{
 	Vector3f position;
 	float scale=0.0f;
 	int frame=0;
-	enum radius=2.5f;
+	enum radius=2.5f, height=3.0f; // (half the height)
 	static assert(updateFPS==60);
-	enum numFramesToEmerge=120;
-	enum numFrames=120;
+	enum numFramesToEmerge=60; // (while casting, at most the progress of the cast)
+	enum numFrames=120; // once the sac doctor has been expelled
 	enum numFramesToDisappear=60;
+	enum numRitualFadeFrames=30; // of the vortex next to a desecrated wizard (0x44b350 and 0x44a5b0 both change its size)
 	enum convertHeight=15.0f;
 	enum convertDistance=25.0f;
 	enum desecrateHeight=15.0f;
-	enum desecrateDistance=12.5f;
+	enum desecrateDistance=15.0f; // the vortex stays within this distance of the point above the wizard
+	// original (0x44a5b0): relative sizes (width, height) of the three rings of the vortex
+	static Vector2f[3] ringSizes(int frame){
+		auto a=0.01f*frame, b=0.05f*frame;
+		return [Vector2f(1.0f,1.0f),
+		        Vector2f(0.8f+0.1f*sin(a)*cos(b),0.8f+0.1f*cos(a)*sin(b)),
+		        Vector2f(0.6f+0.1f*sin(a+b)*cos(a-b),0.6f+0.1f*cos(a+b)*sin(a-b))];
+	}
+	Vector2f size(){ return Vector2f(radius*scale^^2,height*scale); }
 	int particleEmitter=0; // particle emitter handle (redVortexParticles)
 }
 
@@ -3914,6 +3929,8 @@ struct SacDocCasting(B){
 	RedVortex vortex;
 	bool underway=true;
 	bool interrupted=false;
+	int castingTime=0;
+	int timer=RedVortex.numFrames; // until the vortex disappears
 }
 
 struct SacDocTether{
@@ -3953,6 +3970,15 @@ struct SacDocCarry(B){
 	enum numFramesToDisappear=45;
 }
 
+struct RitualBolt{ // lightning of a ritual (0x4355e0, 0x435840): extends from its source to its target, retracts towards the target
+	int start=-1, stop=-1; // frames of the ritual, -1: not yet
+	Vector2f visiblePart(int frame,float extendFrames,float retractFrames){ // from x to y (0: source, 1: target), nothing if x>=y
+		if(start<0||frame<start) return Vector2f(1.0f,0.0f);
+		auto stopped=stop>=0&&frame>stop;
+		return Vector2f(stopped?(frame-stop)/retractFrames:0.0f,min(1.0f,((stopped?stop:frame)-start+1)/extendFrames));
+	}
+}
+
 struct Ritual(B){
 	RitualType type;
 	Vector3f start;
@@ -3964,16 +3990,32 @@ struct Ritual(B){
 	int creature;
 	RedVortex vortex;
 	int targetWizard;
-	SacDocTether[4] tethers;
-	LightningBolt[2] altarBolts;
-	LightningBolt[3] desecrateBolts;
 	enum setupTime=5*updateFPS;
+	enum liftTime=208; // the victim has been lifted, the visuals start (see ritualLiftAngle)
+	static assert(updateFPS==60&&liftTime<setupTime);
 	int frame=0;
 	int roundFrame=0; // frame within the current round, stays at the last walking frame until all sac doctors arrived
 	int numRounds=0;
 	bool stopped=false;
 	Vector3f shrinePosition;
 	bool drainHeld=false; // desecration: the drain is waiting for the dead target wizard to be gone
+	// visuals (see ritualvisuals.d), they start at liftTime and fade out once the ritual has stopped
+	int stopFrame=-1;
+	Vector3f victimPosition, victimCenter, victimExtent; // (remembered when the victim is gone)
+	RitualBolt[4] beams; // sac doctors -> victim
+	RitualBolt victimBolt; // victim -> above it
+	RitualBolt globeBolt; // desecration: vortex -> target wizard
+	int[2] cloudBolts=-1; // frames when the last bolts from the cloud to the victim started
+	int cloudBoltTimer=300;
+	int[4] sounds=0; // ids of the sound events
+	int[4] beamEmitters=0; // particle emitter handles (ritualBeamParticles)
+	enum fadeOutTime=3*updateFPS;
+	@property bool visualsStarted(){ return frame>=liftTime&&(stopFrame<0||stopFrame>=liftTime); }
+	// frames since the visuals started
+	@property int visualFrame(){ return frame-liftTime; }
+	@property int visualStopFrame(){ return stopFrame<0?-1:stopFrame-liftTime; }
+	@property uint visualSeed(){ return creature; }
+	@property Vector3f cloudPosition(){ return victimPosition+Vector3f(0.0f,0.0f,ritualCloudHeight); }
 }
 
 struct TeleportCasting(B){
@@ -9768,7 +9810,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 		case CreatureMode.torturing:
 			assert(object.isSacDoctor);
 			object.frame=0;
-			object.animationState=cast(AnimationState)SacDoctorAnimationState.torture;
+			object.animationState=cast(AnimationState)SacDoctorAnimationState.stance2Torture;
 			break;
 		case CreatureMode.convertReviving:
 			break;
@@ -10639,6 +10681,10 @@ DamageDirection getDamageDirection(B)(ref MovingObject!B object,Vector3f attackD
 	return bestDirection;
 }
 
+void yell(B)(ref MovingObject!B object,ObjectState!B state){
+	if(object.creatureStats.effects.yellCooldown==0)
+		object.creatureStats.effects.yellCooldown=playSoundTypeAt!true(object.sacObject,object.id,SoundType.damaged,state)+updateFPS/2;
+}
 void damageAnimation(B)(ref MovingObject!B object,Vector3f attackDirection,ObjectState!B state,bool checkIdle=true){
 	if(checkIdle&&!object.canDamage(state)) return;
 	if(object.creatureStats.effects.immobilized) return;
@@ -10646,8 +10692,7 @@ void damageAnimation(B)(ref MovingObject!B object,Vector3f attackDirection,Objec
 		return;
 	if(object.animationState==AnimationState.flyDamage)
 		return;
-	if(object.creatureStats.effects.yellCooldown==0)
-		object.creatureStats.effects.yellCooldown=playSoundTypeAt!true(object.sacObject,object.id,SoundType.damaged,state)+updateFPS/2;
+	object.yell(state);
 	if(checkIdle&&!object.creatureState.mode.among(CreatureMode.idle,CreatureMode.cower)||!checkIdle&&object.creatureState.mode!=CreatureMode.stunned) return;
 	final switch(object.creatureState.movement){
 		case CreatureMovement.onGround:
@@ -17088,7 +17133,7 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 				}
 			}
 			object.frame+=1;
-			if(object.isSacDoctor&&object.frame==70) object.disappear(50,state);
+			if(object.isSacDoctor&&object.frame==1) object.disappear(updateFPS,state); // original: SACDOC_Exit 0x44a240
 			if(object.frame>=sacObject.numFrames(object.animationState)*updateAnimFactor){
 				object.frame=0;
 				final switch(object.creatureState.movement){
@@ -19080,24 +19125,24 @@ void updateStatOffsets(B)(ref MovingObject!B object,ObjectState!B state){
 	}
 }
 
-bool updateRedVortex(B)(ref RedVortex vortex,ObjectState!B state,float height=RedVortex.convertHeight){
+bool updateRedVortex(B)(ref RedVortex vortex,ObjectState!B state,float height=RedVortex.convertHeight){ // height: nan to keep it
 	vortex.frame+=1;
-	vortex.position.z=state.getHeight(vortex.position)+height;
-	if(vortex.scale>0.3f) state.continueParticles!redVortexParticles(vortex.particleEmitter,vortex.position,vortex.scale,vortex.radius);
+	if(!isNaN(height)) vortex.position.z=state.getHeight(vortex.position)+height;
+	// original (0x44a73d): it begins to drip when it is half open
+	if(vortex.scale>0.5f||vortex.particleEmitter) state.continueParticles!redVortexParticles(vortex.particleEmitter,vortex.position);
 	return true;
 }
-int redVortexParticlesMaxLifetime(B)(Vector3f vortexPosition,float vortexScale,float radius){ return SacParticle!B.get(ParticleType.redVortexDroplet).numFrames; }
-Vector3f[2] redVortexParticlesReach(B)(Vector3f vortexPosition,float vortexScale,float radius){ return grownBox(vortexPosition,0.35f*radius*vortexScale+0.1f*(SacParticle!B.get(ParticleType.redVortexDroplet).numFrames)/updateFPS); }
-@particleType(ParticleType.redVortexDroplet) void redVortexParticles(B)(Vector3f vortexPosition,float vortexScale,float radius,ParticleContext!B state){
-	foreach(i;0..2){
-		auto sacParticle=SacParticle!B.get(ParticleType.redVortexDroplet);
-		auto velocity=0.1f*state.uniformDirection();
-		velocity.z-=5.0f;
-		auto position=vortexPosition+vortexScale*(Vector3f(0.0f,0.0f,-0.8f*radius)+0.35f*radius*Vector3f(state.uniform(-1.0f,1.0f),state.uniform(-1.0f,1.0f),0.0f));
-		auto scale=1.0f;
-		auto frame=0;
-		state.addParticle(Particle!B(sacParticle,position,velocity,scale,sacParticle.numFrames,frame));
-	}
+// SACDOCRunOrificeDrip 0x44aa90 (particle preset 131)
+Vector3f[2] redVortexParticlesReach(B)(Vector3f vortexPosition){ return grownBox(vortexPosition,3.0f); }
+@particleLifetime(90) @particleType(ParticleType.redVortexDroplet) void redVortexParticles(B)(Vector3f vortexPosition,ParticleContext!B state){
+	auto sacParticle=SacParticle!B.get(ParticleType.redVortexDroplet);
+	auto offset=Vector3f(1.5f*state.uniform(-1.0f,1.0f),1.5f*state.uniform(-1.0f,1.0f),state.uniform(-1.0f,1.0f));
+	auto φ=state.uniform(0.0f,2.0f*pi!float), θ=state.uniform(0.0f,2.0f*pi!float);
+	auto position=vortexPosition+Vector3f(sin(φ)*sin(θ)*offset.x,cos(φ)*sin(θ)*offset.y,cos(θ)*offset.z-1.5f);
+	auto scale=state.uniform(0.75f,1.5f);
+	auto lifetime=state.uniform(45,90);
+	auto frame=0;
+	state.addParticle(Particle!B(sacParticle,position,Vector3f(0.0f,0.0f,0.0f),scale,lifetime,frame));
 }
 
 Vector3f getFallingVelocity(B)(Vector3f direction,float upwardsVelocity,ObjectState!B state){
@@ -19149,7 +19194,9 @@ bool updateSacDocCasting(B)(ref SacDocCasting!B sacDocCast,ObjectState!B state){
 			freeSoulImpl();
 		}
 		if(underway){
-			vortex.scale=min(1.0,vortex.scale+1.0f/vortex.numFramesToEmerge);
+			if(!castingTime) castingTime=max(1,manaDrain.timer);
+			auto progress=min(1.0f,1.0f-float(manaDrain.timer)/castingTime);
+			vortex.scale=min(max(vortex.scale,progress),vortex.scale+1.0f/vortex.numFramesToEmerge);
 			final switch(manaDrain.update(state)){
 				case CastingStatus.underway:
 					state.movingObjectById!(animateCastingForGod,(){})(manaDrain.wizard,god,state);
@@ -19175,10 +19222,10 @@ bool updateSacDocCasting(B)(ref SacDocCasting!B sacDocCast,ObjectState!B state){
 					break;
 			}
 		}else{
-			if(interrupted||vortex.frame>vortex.numFramesToEmerge+vortex.numFrames){
-				vortex.scale=max(0.0,vortex.scale-1.0f/vortex.numFramesToDisappear);
+			if(interrupted||--timer<0){
+				vortex.scale=max(0.0f,vortex.scale-1.0f/vortex.numFramesToDisappear);
 				if(vortex.scale==0.0f) return false;
-			}
+			}else vortex.scale=min(1.0f,vortex.scale+1.0f/vortex.numFramesToEmerge);
 		}
 		return true;
 	}
@@ -19245,6 +19292,23 @@ Vector3f[2] needleParticlesReach(B)(Vector3f position,Vector3f needleDirection){
 		auto frame=0;
 		state.addParticle(Particle!B(sacParticle,position,velocity,scale,lifetime,frame));
 	}
+}
+// sparks where the beam of a sac doctor starts during a ritual (0x449770, particle preset 131)
+Vector3f[2] ritualBeamParticlesReach(B)(Vector3f position,Vector3f direction){ return grownBox(position,2.0f*5.0f*(90)/updateFPS); }
+@particleLifetime(90) @particleType(ParticleType.needle) void ritualBeamParticles(B)(Vector3f position,Vector3f direction,ParticleContext!B state){
+	if(state.uniform(2)) return; // (one particle every two frames)
+	auto sacParticle=SacParticle!B.get(ParticleType.needle);
+	auto side=cross(direction,Vector3f(0.0f,0.0f,1.0f));
+	auto sideLength=side.length;
+	side=sideLength>0.0f?side/sideLength:Vector3f(1.0f,0.0f,0.0f);
+	auto up=cross(side,direction);
+	auto velocity=state.uniform(-4.0f,4.0f)*side;
+	velocity+=state.uniform(1.0f,3.0f)*direction;
+	velocity+=state.uniform(-4.0f,4.0f)*up;
+	auto scale=state.uniform(0.5f,1.0f);
+	auto lifetime=state.uniform(45,90);
+	auto frame=0;
+	state.addParticle(Particle!B(sacParticle,position,velocity,scale,lifetime,frame));
 }
 
 bool updateSacDocCarry(B)(ref SacDocCarry!B sacDocCarry,ObjectState!B state){
@@ -19461,21 +19525,50 @@ void setOccupied(B)(int shrine,bool occupied,ObjectState!B state){
 	},(){})(shrine,occupied,state);
 }
 
+void stopRitualBolts(B)(ref Ritual!B ritual){
+	with(ritual){
+		void stop(ref RitualBolt bolt){ if(bolt.start>=0&&bolt.stop<0) bolt.stop=frame; }
+		foreach(ref beam;beams) stop(beam);
+		stop(victimBolt);
+		stop(globeBolt);
+	}
+}
+
+// cloud, bolts and sounds of a ritual whose victim has been lifted (SACRunCloud 0x448dd0, 0x447e50)
+void updateRitualVisuals(B)(ref Ritual!B ritual,ObjectState!B state){
+	with(ritual){
+		if(--cloudBoltTimer<=0){
+			cloudBolts=[cloudBolts[1],frame];
+			cloudBoltTimer=100+state.uniform(128);
+			screenShake(cloudPosition,updateFPS/2,0.5f,200.0f,state);
+		}
+		// the original keeps up to four sounds playing: it starts all of them if none is left, otherwise the missing ones
+		// at a random time
+		int numPlaying=0;
+		foreach(id;sounds) if(id&&soundEventIndex(id,state)!=-1) numPlaying++;
+		if(numPlaying<sounds.length&&(!numPlaying||state.uniform(256)<=(cast(int)sounds.length-numPlaying)^^3)){
+			foreach(ref id;sounds){
+				if(id&&soundEventIndex(id,state)!=-1) continue;
+				id=addSpellSoundEvent(SoundType.sacrifice,victimPosition,state,2.0f);
+			}
+		}
+	}
+}
+
 bool stopRitual(B)(ref Ritual!B ritual,ObjectState!B state,bool targetDead=false){
 	with(ritual){
 		stopped=true;
 		if(creature) state.movingObjectById!(freeCreature,()=>false)(creature,start,state);
 		if(type==RitualType.desecrate&&creature) state.movingObjectById!((ref obj){ obj.creatureStats.effects.desecrationVictim=false; },(){})(creature);
 		foreach(id;sacDoctors) state.movingObjectById!(kill,()=>false)(id,state);
-		tethers=typeof(tethers).init;
-		altarBolts=typeof(altarBolts).init;
-		if(!targetDead) desecrateBolts=typeof(desecrateBolts).init;
+		stopFrame=frame;
+		stopRitualBolts(ritual);
 		setOccupied(shrine,false,state);
 		if(targetWizard){
 			state.movingObjectById!((ref obj){ obj.creatureStats.effects.numDesecrations-=1; },(){})(targetWizard);
-			if(frame>=ritual.setupTime) removeHighlight(side,targetWizard,state);
+			if(frame>=ritual.liftTime) removeHighlight(side,targetWizard,state);
 		}
-		return vortex.scale>0.0f;
+		return vortex.scale>0.0f||visualsStarted;
 	}
 }
 
@@ -19495,7 +19588,7 @@ int spawnRitualSacDoctor(B)(int side,Vector3f position,float facing,ObjectState!
 	obj.updateCreaturePosition(state);
 	obj.animationState=cast(AnimationState)SacDoctorAnimationState.dance;
 	auto id=state.addObject(obj);
-	appear(id,50,state);
+	appear(id,updateFPS,state); // original: 0x447ca4
 	return id;
 }
 
@@ -19510,12 +19603,26 @@ bool isRitualSacDoctor(B)(ref MovingObject!B obj,ObjectState!B state){
 	return false;
 }
 
+// original (0x44877a, 0x448831, 0x44886d): the angular velocity grows by 0.0001 per frame up to 0.01
+float ritualTurnAngle(int frame){
+	enum accelerationFrames=100;
+	auto n=max(0,min(frame,accelerationFrames));
+	return 0.5e-4f*n*(n-1)+0.01f*max(0,frame-accelerationFrames);
+}
+float ritualLiftAngle(int frame){ return min(0.5f*pi!float,ritualTurnAngle(frame)); }
+
 enum ritualArrivalDistance=2.0f;
-bool ritualSacDoctorsArrived(B)(ref int[4] sacDoctors,ref Tuple!(Vector3f,float)[4] positions,ObjectState!B state){
+enum ritualBlockedDistance=17.0f; // the base of some altars keeps the sac doctors this far from the victim
+bool ritualSacDoctorsArrived(B)(ref int[4] sacDoctors,ref Tuple!(Vector3f,float)[4] positions,Vector3f shrinePosition,ObjectState!B state){
 	foreach(k,id;sacDoctors){
 		auto position=state.movingObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(id);
 		if(isNaN(position.x)) continue;
-		if((position.xy-positions[k][0].xy).lengthsqr>ritualArrivalDistance^^2) return false;
+		// original (0x45b620): a sac doctor that is blocked by an obstacle counts as arrived
+		auto offset=positions[k][0].xy-shrinePosition.xy;
+		auto distance=offset.length;
+		if(distance>0.0f) offset=offset/distance;
+		auto goal=shrinePosition.xy+max(distance,min(dot(position.xy-shrinePosition.xy,offset),ritualBlockedDistance))*offset;
+		if((position.xy-goal).lengthsqr>ritualArrivalDistance^^2) return false;
 	}
 	return true;
 }
@@ -19523,12 +19630,21 @@ bool ritualSacDoctorsArrived(B)(ref int[4] sacDoctors,ref Tuple!(Vector3f,float)
 Tuple!(Vector3f,float)[4] ritualPositions(B)(Vector3f shrinePosition,ObjectState!B state,float progress=0.0f){
 	typeof(return) result;
 	foreach(k;0..4){
-		auto radius=20.0f-3.0f*max(0.0f,5.0f*progress-4.0f);
-		auto facing=(0.125f+0.25f*(k+min(1.1f*progress,0.7f+0.3f*progress)))%1.0f*2*pi!float;
+		auto turned=min(1.1f*progress,0.7f+0.3f*progress);
+		// original (0x44a4b7): within 15 degrees of their goal, they approach the victim from a distance of 20 to 15
+		auto radius=15.0f+5.0f*min(1.0f,6.0f*(1.0f-turned));
+		auto facing=(0.125f+0.25f*(k+turned))%1.0f*2*pi!float;
 		auto position=shrinePosition+Vector3f(cos(facing-0.5f*pi!float),sin(facing-0.5f*pi!float),0.0f)*radius;
 		result[k]=tuple(position,facing);
 	}
 	return result;
+}
+
+// the vortex next to a desecrated wizard starts here and stays near this point (0x44b49c)
+Vector3f ritualVortexAnchor(B)(Vector3f wizardPosition,ObjectState!B state){
+	auto position=wizardPosition;
+	position.z=max(position.z,state.getHeight(position))+RedVortex.desecrateHeight;
+	return position;
 }
 
 bool startRitual(B)(RitualType type,int side,SacSpell!B spell,int caster,int shrine,int creature,ObjectState!B state){
@@ -19543,15 +19659,12 @@ bool startRitual(B)(RitualType type,int side,SacSpell!B spell,int caster,int shr
 	foreach(k,ref id;sacDoctors) id=spawnRitualSacDoctor(side,positions[k].expand,state);
 	RedVortex vortex;
 	int targetWizard=0;
-	auto vortexHeight=type==RitualType.desecrate?RedVortex.desecrateHeight:RedVortex.convertHeight;
 	if(type==RitualType.desecrate){
 		auto wizard=state.getWizardForSide(shrineSide);
 		if(wizard){
 			auto wizardPosition=state.movingObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(wizard.id);
 			if(!isNaN(wizardPosition.x)){
-				vortex.position=wizardPosition+vortex.desecrateDistance*(shrinePosition-wizardPosition).normalized;
-				if(isNaN(vortex.position.x)) vortex.position=wizardPosition;
-				vortex.position.z=state.getHeight(vortex.position)+vortexHeight;
+				vortex.position=ritualVortexAnchor(wizardPosition,state);
 				targetWizard=wizard.id;
 			}
 		}
@@ -19570,20 +19683,14 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 		bool targetDead=!targetWizard||state.movingObjectById!(isDead,()=>true)(targetWizard);
 		// original: the wizard is drained only while it is alive (0x448190)
 		bool targetAlive=targetWizard&&state.movingObjectById!(isAlive,()=>false)(targetWizard);
-		if(type==RitualType.desecrate&&targetWizard&&targetDead){
-			// the altar is desecrated when the dead wizard has faded out (updateDisappearance), not here
-			if(isNaN(desecrateBolts[0].displacement[0].x)||frame%6==0){
-				if(!isNaN(vortex.position.x))
-					foreach(ref bolt;desecrateBolts) bolt.changeShape(state);
-			}
-		}
 		if(type==RitualType.desecrate&&targetWizard&&frame<updateFPS/2)
 			state.movingObjectById!((ref obj,state)=>obj.notificationState.desecrate(obj,state),(){})(targetWizard,state);
 		if(ritual.stopped){
-			if(!targetWizard||!targetDead) vortex.scale=max(0.0f,vortex.scale-1.0f/vortex.numFramesToDisappear);
-			return vortex.scale>0.0f;
+			vortex.scale=max(0.0f,vortex.scale-1.0f/vortex.numRitualFadeFrames);
+			if(vortex.scale>0.0f) vortex.updateRedVortex(state,float.nan);
+			return vortex.scale>0.0f||visualsStarted&&frame<stopFrame+fadeOutTime;
 		}
-		if(type==RitualType.desecrate&&targetWizard&&frame==ritual.setupTime){
+		if(type==RitualType.desecrate&&targetWizard&&frame==ritual.liftTime){
 			addHighlight(side,targetWizard,state);
 		}
 		auto shrinePositionIsAltar=state.staticObjectById!((ref obj)=>tuple(obj.position,obj.sacObject.isAltar),()=>tuple(Vector3f.init,false))(shrine);
@@ -19594,31 +19701,46 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 			if(state.movingObjectById!((ref obj)=>obj.creatureState.mode==CreatureMode.dying,()=>false)(id))
 				return ritual.stopRitual(state);
 		}
-		if(creature) state.movingObjectById!((ref obj,targetPosition,remainingTime,state){
-			obj.position=((remainingTime-1)*obj.position+targetPosition)/float(remainingTime);
-		},(){})(creature,shrinePosition+Vector3f(0.0f,0.0f,15.0f),max(1,ritual.setupTime-frame),state);
+		if(creature) state.movingObjectById!((ref obj,targetPosition,ritual){
+			// original (0x448774): along a quarter of an ellipse, then the victim turns
+			auto angle=ritualLiftAngle(ritual.frame);
+			auto α=cos(angle), β=sin(angle);
+			obj.position=Vector3f(targetPosition.x+α*(ritual.start.x-targetPosition.x),targetPosition.y+α*(ritual.start.y-targetPosition.y),
+			                      ritual.start.z+β*(targetPosition.z-ritual.start.z));
+			if(ritual.frame>ritual.liftTime){
+				auto turn=ritualTurnAngle(ritual.frame-ritual.liftTime)-ritualTurnAngle(ritual.frame-ritual.liftTime-1);
+				obj.creatureState.facing+=turn;
+				obj.rotation=facingQuaternion(turn)*obj.rotation;
+			}
+			auto hitbox=obj.hitbox;
+			ritual.victimPosition=obj.position;
+			ritual.victimCenter=boxCenter(hitbox);
+			ritual.victimExtent=0.5f*boxSize(hitbox);
+		},(){})(creature,shrinePosition+Vector3f(0.0f,0.0f,15.0f),&ritual);
+		if(visualsStarted) updateRitualVisuals(ritual,state);
 		if(!isNaN(vortex.position.x)){
 			if(targetWizard){
-				vortex.scale=min(1.0f,vortex.scale+1.0f/vortex.numFramesToEmerge);
+				vortex.scale=min(1.0f,vortex.scale+1.0f/vortex.numRitualFadeFrames);
 				auto targetPosition=state.movingObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(targetWizard);
 				if(!isNaN(targetPosition.x)){
-					if((vortex.position-targetPosition).lengthsqr>vortex.desecrateDistance^^2){
-						auto newPos=targetPosition.xy+vortex.desecrateDistance*(vortex.position.xy-targetPosition.xy).normalized;
-						vortex.position.x=newPos.x;
-						vortex.position.y=newPos.y;
-					}
+					auto anchor=ritualVortexAnchor(targetPosition,state);
+					auto offset=vortex.position-anchor;
+					if(offset.lengthsqr>vortex.desecrateDistance^^2) vortex.position=anchor+vortex.desecrateDistance/offset.length*offset;
 				}else targetWizard=0;
 			}else{
-				vortex.scale=max(0.0,vortex.scale-1.0f/vortex.numFramesToDisappear);
+				vortex.scale=max(0.0f,vortex.scale-1.0f/vortex.numRitualFadeFrames);
 			}
-			vortex.updateRedVortex(state,vortex.desecrateHeight);
+			vortex.updateRedVortex(state,float.nan);
 		}
 		if(frame>=ritual.setupTime){
 			static assert(updateFPS==60);
 			enum walkTime=4*updateFPS+updateFPS/2;
-			enum shootTime=4*updateFPS+updateFPS/2;
-			enum waitTime=4*updateFPS+updateFPS/2;
-			enum roundTime=walkTime+shootTime+waitTime;
+			// original (sacd.FSMC, states "dorp", "2orp", "3orp"): the sac doctors raise their arms, then hold their beams; the
+			// drain begins when a beam has reached the victim (0x44a3d0), afterwards the torture animation plays once more
+			enum raiseTime=28*updateAnimFactor, beamTime=updateFPS/3;
+			enum drainStart=walkTime+raiseTime+beamTime, drainFrames=250, drainEnd=drainStart+drainFrames;
+			enum waitTime=135*updateAnimFactor;
+			enum roundTime=drainEnd+waitTime;
 			auto nRounds=ritual.numRounds;
 			auto progress=ritual.roundFrame;
 			// original: the ritual waits until all sac doctors have reached their positions (Sacrifice.exe altar
@@ -19640,74 +19762,68 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 						}
 					},(){})(id,positions[k][0],state);
 				}
-				if(progress==walkTime-1) advance=ritualSacDoctorsArrived(sacDoctors,positions,state);
+				if(progress==walkTime-1) advance=ritualSacDoctorsArrived(sacDoctors,positions,shrinePosition,state);
 			}else{
 				if(progress==walkTime){
 					foreach_reverse(k;1..sacDoctors.length)
 						swap(sacDoctors[k],sacDoctors[k-1]);
 				}
-				enum tortureStart=updateAnimFactor*5, tortureEnd=updateAnimFactor*130;
 				if(ritual.creature) foreach(k,id;sacDoctors){
 					state.movingObjectById!((ref sacDoc,k,shrinePosition,ritual,state){
 						sacDoc.clearOrderQueue(state);
 						if(sacDoc.creatureState.mode!=CreatureMode.torturing){
-							if(!sacDoc.turnToFaceTowards(shrinePosition,state)&&progress<walkTime+shootTime)
+							if(!sacDoc.turnToFaceTowards(shrinePosition,state)&&progress<drainEnd)
 								sacDoc.startTorturing(state);
 						}else{
-							if(progress<walkTime+shootTime){
-								if(sacDoc.frame==tortureStart){
-									ritual.tethers[k]=sacDoc.makeSacDocTether(ritual.creature,state,float.nan);
-									foreach(ref x;ritual.tethers[k].locations[1..$-1]) x+=3.0f*state.uniformDirection();
-								}
+							auto beam=&ritual.beams[k];
+							if(progress<drainEnd){
+								if((beam.start<0||beam.stop>=0)&&sacDoc.animationState==cast(AnimationState)SacDoctorAnimationState.torture)
+									*beam=RitualBolt(ritual.frame);
+							}else if(progress==drainEnd) sacDoc.frame=0;
+							if(beam.start>=0&&beam.stop<0){
+								auto needle=sacDoc.needle;
+								auto direction=(ritual.victimCenter-needle[0]).normalized;
+								if(!isNaN(direction.x)) state.continueParticles!ritualBeamParticles(ritual.beamEmitters[k],needle[0],direction);
 							}
-							if(!isNaN(ritual.tethers[k].locations[0].x)&&sacDoc.frame>tortureStart && sacDoc.frame<tortureEnd)
-								ritual.tethers[k].updateSacDocTether(sacDoc,ritual.creature,state,float.nan);
 						}
-						if(sacDoc.frame==tortureEnd) ritual.tethers[k]=SacDocTether.init;
 					},(){})(id,k,shrinePosition,&ritual,state);
 				}
-				enum boltDelay=updateAnimFactor*5;
-				enum changeShapeDelay=9;
-				if(progress>=walkTime+boltDelay+tortureStart&&progress<walkTime+boltDelay+tortureEnd){
-					enum tortureFrames=tortureEnd-tortureStart;
+				if(progress>=drainStart&&progress<drainEnd){
 					// original (0x448190): while the target wizard is not alive, the drain counter is reset to 60 ticks on every
 					// tick, so the ritual stays in the drain until the wizard is gone; the drain then ends 60 ticks later and,
 					// as the wizard is gone, the ritual finishes (stage 97 -> 240: the victim is gibbed)
-					if(type==RitualType.desecrate&&progress>walkTime+boltDelay+tortureStart){
+					if(type==RitualType.desecrate&&progress>drainStart){
 						if(targetWizard){
 							drainHeld=!targetAlive;
 							if(drainHeld) advance=false;
 						}else if(drainHeld){
 							drainHeld=false;
-							ritual.roundFrame=max(ritual.roundFrame,walkTime+boltDelay+tortureEnd-updateFPS);
+							ritual.roundFrame=max(ritual.roundFrame,drainEnd-updateFPS);
 						}
 					}
 					auto maxHealth=creature?state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature):0.0f;
-					if(advance) giveXPToSide(side,maxHealth/tortureFrames,state);
-					// the victim bleeds while it is tortured (original: 0x448190)
-					if(creature) state.movingObjectById!((ref obj,state){ obj.bleed(1,2.0f,Vector3f(0.0f,0.0f,0.0f),state); },(){})(creature,state);
-					if(progress==walkTime+boltDelay+tortureStart||frame%changeShapeDelay==0){
-						foreach(ref bolt;altarBolts) bolt.changeShape(state);
+					if(advance) giveXPToSide(side,maxHealth/drainFrames,state);
+					// the victim cries and bleeds while it is tortured (original: 0x448190)
+					if(creature) state.movingObjectById!((ref obj,state){
+						obj.yell(state);
+						obj.bleed(1,2.0f,Vector3f(0.0f,0.0f,0.0f),state);
+					},(){})(creature,state);
+					if(progress==drainStart&&(victimBolt.start<0||victimBolt.stop>=0)){
+						victimBolt=RitualBolt(frame);
+						if(targetWizard&&!isNaN(vortex.position.x)) globeBolt=RitualBolt(frame);
 					}
 					if(type==RitualType.desecrate&&!targetDead){
-						if(progress==walkTime+boltDelay+tortureStart||frame%6==0)
-							if(!isNaN(vortex.position.x))
-								foreach(ref bolt;desecrateBolts) bolt.changeShape(state);
 						auto numSouls=creature?state.movingObjectById!((ref obj)=>obj.sacObject.numSouls,()=>0)(creature):0;
 						static void drain(ref MovingObject!B wizard,int caster,int side,int numSouls,ObjectState!B state){
-							dealDesecrationDamage(wizard,(200.0f*(1+numSouls))/tortureFrames,caster,side,state);
-							drainMana(wizard,(40.0f*(1+numSouls))/tortureFrames,state);
-							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/tortureFrames,state); // TODO: correct?
+							dealDesecrationDamage(wizard,(200.0f*(1+numSouls))/drainFrames,caster,side,state);
+							drainMana(wizard,(40.0f*(1+numSouls))/drainFrames,state);
+							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/drainFrames,state); // TODO: correct?
 						}
 						if(targetAlive) state.movingObjectById!(drain,(){})(targetWizard,caster,side,numSouls,state);
 					}
-				}else if(progress==walkTime+boltDelay+tortureEnd){
-					altarBolts=(LightningBolt[2]).init;
-					if(!targetDead) desecrateBolts=(LightningBolt[3]).init;
 				}
-				if(progress==walkTime+135*updateAnimFactor){
-					tethers=(SacDocTether[4]).init;
-					altarBolts=(LightningBolt[2]).init;
+				if(progress==drainEnd){
+					stopRitualBolts(ritual);
 					bool finish=false;
 					final switch(type){
 						case RitualType.convert:
@@ -35626,6 +35742,15 @@ auto playSpellSoundTypeAt(bool getDuration=false,B,T,L...)(SoundType soundType,T
 		else return soundId;
 	}
 	return 0;
+}
+
+// returns the id of the sound event, 0 if there is none
+int addSpellSoundEvent(B)(SoundType soundType,Vector3f position,ObjectState!B state,float gain=1.0f){
+	auto sset=SacSpell!B.sset;
+	if(!sset) return 0;
+	auto sounds=sset.getSounds(soundType);
+	if(!sounds.length) return 0;
+	return addSoundEvent(sounds[state.uniform(cast(int)$)],-1,0,position,gain,SoundEventFlags.none,state);
 }
 
 auto playSoundAt(bool getDuration=false,B)(char[4] sound,int id,ObjectState!B state,float gain=1.0f){
