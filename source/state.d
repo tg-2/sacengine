@@ -9924,7 +9924,7 @@ bool kill(B,bool pretending=false)(ref MovingObject!B object, ObjectState!B stat
 		if(!object.sacObject.canDie()) return false;
 		if(object.creatureState.mode!=CreatureMode.convertReviving){
 			object.creatureState.mode=CreatureMode.dying;
-			playSoundTypeAt(object.sacObject,object.id,SoundType.death,state);
+			playVoiceAt(object.sacObject,object.id,SoundType.death,true,state);
 			if(!object.isSacDoctor) object.bleedFromDeath(state);
 			foreach(ability;only(object.passiveAbility,object.passiveAbility2)){
 				if(ability) switch(ability.tag){
@@ -10649,7 +10649,7 @@ void startMeleeAttacking(B)(ref MovingObject!B object,bool downward,ObjectState!
 			return;
 	object.creatureState.mode=CreatureMode.meleeMoving;
 	auto sacObject=object.sacObject;
-	playSoundTypeAt(sacObject,object.id,SoundType.melee,state);
+	playVoiceAt(sacObject,object.id,SoundType.melee,true,state);
 	object.frame=0;
 	final switch(object.creatureState.movement) with(CreatureMovement) with(AnimationState){
 		case onGround:
@@ -10696,9 +10696,10 @@ DamageDirection getDamageDirection(B)(ref MovingObject!B object,Vector3f attackD
 	return bestDirection;
 }
 
-void yell(B)(ref MovingObject!B object,ObjectState!B state){
-	if(object.creatureStats.effects.yellCooldown==0)
-		object.creatureStats.effects.yellCooldown=playSoundTypeAt!true(object.sacObject,object.id,SoundType.damaged,state)+updateFPS/2;
+void yell(B)(ref MovingObject!B object,ObjectState!B state,bool force=false){
+	if(object.creatureStats.effects.yellCooldown!=0) return;
+	if(!force&&voiceFramesLeft(object.id,state)) return;
+	object.creatureStats.effects.yellCooldown=playVoiceAt(object.sacObject,object.id,SoundType.damaged,force,state)+updateFPS/2;
 }
 void damageAnimation(B)(ref MovingObject!B object,Vector3f attackDirection,ObjectState!B state,bool checkIdle=true){
 	if(checkIdle&&!object.canDamage(state)) return;
@@ -10707,7 +10708,9 @@ void damageAnimation(B)(ref MovingObject!B object,Vector3f attackDirection,Objec
 		return;
 	if(object.animationState==AnimationState.flyDamage)
 		return;
-	object.yell(state);
+	// original: the yell comes with the damage animation (0x4599e8), which casting and attacking creatures do not have after a light
+	// hit (Fsm.wad: no transitions for event 6), so it does not interrupt their voices
+	object.yell(state,object.creatureState.mode.among(CreatureMode.idle,CreatureMode.moving,CreatureMode.cower,CreatureMode.stunned)!=0);
 	if(checkIdle&&!object.creatureState.mode.among(CreatureMode.idle,CreatureMode.cower)||!checkIdle&&object.creatureState.mode!=CreatureMode.stunned) return;
 	final switch(object.creatureState.movement){
 		case CreatureMovement.onGround:
@@ -11541,7 +11544,7 @@ bool startCasting(B)(ref MovingObject!B object,int numFrames,bool stationary,Obj
 	if(stationary) object.creatureState.mode=CreatureMode.stationaryCasting;
 	else object.creatureState.mode=object.creatureState.mode==CreatureMode.idle?CreatureMode.casting:CreatureMode.castingMoving;
 	object.creatureState.timer=numFrames;
-	object.creatureState.timer2=playSoundTypeAt!true(object.sacObject,object.id,SoundType.incantation,state)+updateFPS/10;
+	object.creatureState.timer2=playVoiceAt(object.sacObject,object.id,SoundType.incantation,false,state)+updateFPS/10;
 	object.setCreatureState(state);
 	return true;
 }
@@ -17427,8 +17430,8 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			object.creatureState.timer2-=1;
 			if(object.creatureState.timer2<=0){
 				if(object.animationState.among(AnimationState.spellcastEnd,AnimationState.runSpellcastEnd))
-					object.creatureState.timer2=playSoundTypeAt!true(sacObject,object.id,SoundType.incantation,state,sacObject.castingTime(AnimationState.spellcastEnd)*updateAnimFactor-object.frame+updateFPS/2)+updateFPS/10;
-				else object.creatureState.timer2=playSoundTypeAt!true(sacObject,object.id,SoundType.incantation,state)+updateFPS/10;
+					object.creatureState.timer2=playVoiceAt(sacObject,object.id,SoundType.incantation,false,state,sacObject.castingTime(AnimationState.spellcastEnd)*updateAnimFactor-object.frame+updateFPS/2)+updateFPS/10;
+				else object.creatureState.timer2=playVoiceAt(sacObject,object.id,SoundType.incantation,false,state)+updateFPS/10;
 			}
 			if(object.frame>=sacObject.numFrames(object.animationState)*updateAnimFactor){
 				object.frame=0;
@@ -18069,7 +18072,7 @@ bool rescuedBy(B)(ref MovingObject!B object,int side,ObjectState!B state){
 	object.side=side;
 	object.creatureStats.flags&=~Flags.rescuable;
 	state.botSideChanged(object);
-	playSoundTypeAt(object.sacObject,object.id,SoundType.rescued,state);
+	playVoiceAt(object.sacObject,object.id,SoundType.rescued,true,state);
 	return true;
 }
 bool updateRescue(B)(ref MovingObject!B object,ObjectState!B state){
@@ -18742,8 +18745,7 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				state.movingObjectById!(animateCreatureCasting,(){})(manaDrain.wizard,spell,state);
 				// TODO: add rotating particles around creature position
 				return true;
-			case CastingStatus.interrupted:
-				stopSoundsAt(creature,state);
+			case CastingStatus.interrupted: // (the summoning sound plays out)
 				state.movingObjectById!((ref obj,state){
 					obj.unselect(state);
 					obj.removeFromGroups(state);
@@ -18751,7 +18753,6 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				state.removeObject(creature);
 				return false;
 			case CastingStatus.finished:
-				stopSoundsAt(creature,state);
 				state.setRenderMode!(MovingObject!B,RenderMode.opaque)(creature);
 				auto wizard=state.getWizard(manaDrain.wizard);
 				if(!wizard||wizard.souls<spell.soulCost) goto case CastingStatus.interrupted;
@@ -28352,7 +28353,7 @@ bool updatePoisonDart(B)(ref PoisonDart!B poisonDart,ObjectState!B state){
 			loopSoundAt(loopId,"hsid",position,state); // original: 0x41634c, the loop starts when the dart is removed, so it just fades out
 			return false;
 		}
-		if(remainingDistance<=0.0f) return terminate();
+		if(remainingDistance<=0.0f) return false; // (original: no sound if it hits nothing, 0x4162e4)
 		switch(target.type){
 			case TargetType.terrain: return terminate();
 			case TargetType.creature:
@@ -35652,6 +35653,7 @@ enum SoundEventFlags:ubyte{
 	fadeIn=4, // starts silent, full volume after soundFadeFrames
 	fadeOut=8, // a loop that is no longer refreshed: silent at the end of the event
 	range=16, // sounds along the segment from position to end (walls): heard from the point closest to the listener
+	voice=32, // voice of a creature (see playVoiceAt)
 }
 enum soundFadeFrames=updateFPS; // original: 1 s for all spell sounds (0x44cbf0)
 struct SoundEvent{
@@ -35661,7 +35663,7 @@ struct SoundEvent{
 	int duration; // frames (getSoundDuration: fixed reference durations for localized samples), int.max for loops
 	int side=-1; // flat sounds: the side that hears it (-1: all sides)
 	int object=0; // the sound follows this object (0: none)
-	Vector3f position=Vector3f(0.0f,0.0f,0.0f); // if it follows no object
+	Vector3f position=Vector3f(0.0f,0.0f,0.0f); // if it follows an object: the last known position (once the object is gone, the sound stays there)
 	float gain=1.0f;
 	SoundEventFlags flags;
 	int refreshFrame; // loops: last frame in which the owner (e.g. a spell) refreshed the sound
@@ -35676,10 +35678,17 @@ struct SoundEvent{
 	// voice, --voice-folder) if its event ended this way, but stops it if its event is removed earlier (stopSound, rollback)
 	bool endsNaturallyBy(int frame)const{ return duration!=int.max&&frame>=startFrame+duration; }
 }
+// updates position to the center of an object that sounds follow, returns false if the object is gone
+bool soundObjectPosition(B)(int object,ref Vector3f position,ObjectState!B state){
+	if(!state.targetTypeFromId(object).among(TargetType.creature,TargetType.building)) return false;
+	position=state.objectById!((obj)=>obj.center)(object);
+	return true;
+}
 int addSoundEvent(B)(char[4] sample,int side,int object,Vector3f position,float gain,SoundEventFlags flags,ObjectState!B state,Vector3f end=Vector3f(0.0f,0.0f,0.0f)){
 	if(sample!in samps) return 0;
 	auto duration=flags&SoundEventFlags.loop?int.max:getSoundDuration(sample,state);
 	if(duration<=0) return 0;
+	if(object) soundObjectPosition(object,position,state);
 	auto id=++state.obj.lastSoundEventId;
 	state.obj.soundEvents~=SoundEvent(id,sample,state.frame,duration,side,object,position,gain,flags,state.frame,end);
 	return id;
@@ -35710,6 +35719,8 @@ void updateSoundEvents(B)(ObjectState!B state){
 			duration=state.frame-startFrame+soundFadeFrames;
 		}
 		if((*events)[i].endsNaturallyBy(state.frame)) continue;
+		// original: the sounds of an object that is removed stay where they are (0x452052, Sound.dll 0x12002460)
+		with((*events)[i]) if(object&&!soundObjectPosition(object,position,state)) object=0;
 		if(i!=j) (*events)[j]=(*events)[i];
 		j++;
 	}
@@ -35723,7 +35734,7 @@ private bool refreshLoopingSound(B)(int soundId,int object,Vector3f position,Vec
 	if(i==-1) return false;
 	auto event=&state.obj.soundEvents.data[i];
 	event.object=object;
-	event.position=position;
+	if(!object||!soundObjectPosition(object,event.position,state)) event.position=object?event.position:position;
 	event.end=end;
 	event.refreshFrame=state.frame;
 	if(event.flags&SoundEventFlags.fadeOut){
@@ -35828,6 +35839,39 @@ auto playSoundTypeAt(bool getDuration=false,B,T...)(SacObject!B sacObject,int id
 	if(auto sset=sacObject.sset) playSset(sset);
 	if(auto sset=sacObject.meleeSset) playSset(sset);
 	static if(getDuration) return duration;
+}
+// Voices of creatures. Original (0x45c620, 0x45c6b0): a creature has one voice at a time. A voice with force stops the voice it
+// replaces, without force it does not start while the creature has a voice.
+// returns the duration of the voice (of the rest of the previous one if the new one does not start)
+int playVoiceAt(B,T...)(SacObject!B sacObject,int id,SoundType soundType,bool force,ObjectState!B state,T limit)if(T.length<=1){
+	// (the sounds of the creature's own set, not those of its weapon, e.g. bsaw)
+	auto voices=sacObject.sset?sacObject.sset.getSounds(soundType):null;
+	if(voices.length) if(auto remaining=voiceFramesLeft(id,state)){
+		if(!force) return remaining;
+		stopVoice(id,state);
+	}
+	auto numEvents=state.obj.soundEvents.length;
+	auto duration=playSoundTypeAt!true(sacObject,id,soundType,state,limit);
+	if(numEvents<state.obj.soundEvents.length){
+		auto event=&state.obj.soundEvents.data[numEvents];
+		if(voices.canFind(event.sample)) event.flags=cast(SoundEventFlags)(event.flags|SoundEventFlags.voice);
+	}
+	return duration;
+}
+int voiceFramesLeft(B)(int id,ObjectState!B state){
+	foreach(ref event;state.obj.soundEvents.data)
+		if(event.object==id&&event.flags&SoundEventFlags.voice) return max(0,event.startFrame+event.duration-state.frame);
+	return 0;
+}
+void stopVoice(B)(int id,ObjectState!B state){
+	auto events=&state.obj.soundEvents;
+	size_t j=0;
+	foreach(i;0..events.length){
+		if((*events)[i].object==id&&(*events)[i].flags&SoundEventFlags.voice) continue;
+		if(i!=j) (*events)[j]=(*events)[i];
+		j++;
+	}
+	events.length=j;
 }
 // stops the sounds that follow the object with this id
 auto stopSoundsAt(B)(int id,ObjectState!B state){
