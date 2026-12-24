@@ -1951,7 +1951,7 @@ final class SacScene: Scene{
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "pmcs","ctsc": element.enabled=anyCampaign(element.id=="pmcs"?"Sacrifice":null); break; // campaign, custom campaign
-				case "!NAL": element.enabled=false; break; // LAN game (IPX): not supported
+				case "!NAL": element.enabled=mainMenuActions.joinGame!is null; break; // LAN game (the original used IPX)
 				case "teni": element.enabled=mainMenuActions.connectInternet!is null; break; // Internet: a dedicated server
 				default: break;
 			}
@@ -1961,9 +1961,11 @@ final class SacScene: Scene{
 			foreach(ref element;form.elements.data) // (the address that was tried last)
 				if(element.id=="__pi") setElementText(element,mainMenuJoinAddress);
 		}
+		if(tag=="magj") openLan();
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
+		if(tag=="magj") updateLan();
 	}
 	static bool anyCampaign(string name){ // (null: any)
 		import campaign: campaignNames;
@@ -2010,10 +2012,15 @@ final class SacScene: Scene{
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
 			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
+			case "!NAL": openMainMenuDialog("magj"); break; // LAN
 			case "lcol": mainMenuReturnTo="ylpm"; startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
-			case "8erc": mainMenuReturnTo="ipct"; startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP: create game
+			case "8erc": mainMenuReturnTo=form; startLobbyFromMainMenu(mainMenuActions.hostGame); break; // TCP/IP, LAN: create game
 			case "nioj": // TCP/IP: join (address in the entry box ip__), progress in the form Gjoi
 				if(!mainMenuActions.joinGame) break;
+				if(form=="magj"){
+					joinLanGame();
+					break;
+				}
 				string address=null;
 				foreach(ref element;forms[$-1].elements.data)
 					if(element.id=="__pi") address=element.textInput.data.idup;
@@ -2040,7 +2047,7 @@ final class SacScene: Scene{
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions,true); // (ids are reversed: "10ut" is tu01)
 				break;
 			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog, scenario screen: back to the single player dialog)
-				if(form=="ipct") openMainMenuDialog("ylpm",true);
+				if(form.among("ipct","magj")) openMainMenuDialog("ylpm",true);
 				else if(form=="p1_g") closeScenarioForm();
 				else closeMainMenuDialog();
 				break;
@@ -2873,6 +2880,7 @@ final class SacScene: Scene{
 				info.keyboardLists[3].scroll=0;
 				updateKeyboardLists();
 				break;
+			case 6: lanListClicked(line); break;
 			case 4,5: internetListClicked(Renderer!DagonBackend.keyboardListIndex(id),line); break; // Internet: games, players
 			case 3: // a command: its key
 				auto command=keyboardCategoryRows[line];
@@ -3478,6 +3486,10 @@ final class SacScene: Scene{
 			}
 			return;
 		}
+		if(form=="vdab"&&!internetFormOpen){ // (LAN: different version)
+			if(id=="tuqh") openMainMenuDialog("magj",true);
+			return;
+		}
 		if(!internet) return;
 		switch(form){
 			case "YPSG":
@@ -3523,6 +3535,73 @@ final class SacScene: Scene{
 			case "vdab","tcjr": if(id=="tuqh") closeMainMenuDialog(); break; // different version, full
 			default: break;
 		}
+	}
+
+	// LAN screen of the original (form jgam): the games that are advertised on the local network (or ZeroTier network), see lan.d
+	import lan: LanGames, LanGame;
+	LanGames lanGames;
+	string lanGame=null, lanGameLine=null; // (chosen: id or address, and the one that was clicked last)
+	string[] lanGameLines; // (what the list contains)
+	MonoTime lanClickTime;
+	bool lanFormOpen(){ return mainMenuOpen&&forms.length==2&&forms[1].sacForm.tag=="magj"; }
+	void openLan(){
+		lanGame=lanGameLine=null;
+		lanGameLines=null;
+		info.keyboardLists[6]=KeyboardList.init;
+		lanGames.start(options.zerotierNetwork);
+	}
+	static string lanGameKey(ref LanGame game){ return game.id.length?game.id:game.address; }
+	LanGame* chosenLanGame(){
+		foreach(ref game;lanGames.games) if(lanGameKey(game)==lanGame) return &game;
+		return null;
+	}
+	void updateLan(){ // (each frame)
+		if(!lanFormOpen){
+			lanGames.close();
+			return;
+		}
+		lanGames.step();
+		auto list=&info.keyboardLists[6];
+		list.lines.length=0;
+		list.numLines=0;
+		list.selection=-1;
+		lanGameLines=null;
+		void add(string line){
+			if(list.numLines++) list.lines~='\n';
+			foreach(char c;line) list.lines~=c;
+		}
+		foreach(sameVersion;only(true,false)) foreach(ref game;lanGames.games){
+			if((game.commit==options.commit)!=sameVersion) continue; // (games that can be joined first)
+			if(lanGameKey(game)==lanGame) list.selection=list.numLines;
+			lanGameLines~=lanGameKey(game);
+			auto name=game.host.length?game.host:game.address;
+			if(game.map.length) name~=": "~game.map;
+			auto players=game.slots?text(game.players,"/",game.slots):game.players?text(game.players):"";
+			add(text(shortenedFormText(name,Renderer!DagonBackend.lanPlayersColumn-8.0f),"\t",players,game.playing?" *":""));
+		}
+		if(!list.numLines) add(lanGames.error.length?"Cannot search for games: "~lanGames.error:"Searching for games...");
+		foreach(ref element;forms[1].elements.data) if(element.id=="nioj") element.enabled=chosenLanGame()!is null;
+	}
+	void lanListClicked(int line){
+		if(line>=lanGameLines.length) return;
+		auto time=MonoTime.currTime;
+		bool doubleClick=lanGameLine==lanGameLines[line]&&time-lanClickTime<500.msecs;
+		lanGame=lanGameLine=lanGameLines[line];
+		lanClickTime=time;
+		if(doubleClick) joinLanGame();
+	}
+	void joinLanGame(){
+		auto game=chosenLanGame();
+		if(!game) return;
+		if(game.commit!=options.commit){
+			openMainMenuDialog("vdab"); // (different version)
+			return;
+		}
+		auto address=game.address;
+		mainMenuReturnTo="magj";
+		openMainMenuDialog("iojG");
+		lanGames.close(); // (the connection to the game does not need it)
+		if(!mainMenuActions.joinGame(address)) openMainMenuDialog("magj",true);
 	}
 
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
@@ -4023,7 +4102,7 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","cled","pmcc": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","cled","pmcc": // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="fnic"){ // (saved wizard: scrollbar)
 					import std.math: round;
 					info.savedWizardInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.savedWizardInfoScrollMax);
@@ -6037,6 +6116,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
 		frameprof.beginLogicFrame();
 		updateInternet();
+		updateLan();
 		if(leaveGamePending){
 			leaveGamePending=false;
 			leaveGameNow();

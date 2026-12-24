@@ -13,6 +13,7 @@
 
 import network, options, util;
 import internet: sendMessage,readMessage;
+import lan: LanGame,newLanId,advertisement;
 import std.stdio, std.conv, std.exception, std.algorithm, std.range;
 import core.time, core.thread;
 
@@ -227,6 +228,7 @@ struct RelayGame{
 	Array!Peer peers; // (the guests)
 	int nextPeerId=1;
 	void delegate(int id) onLeft=null; // (host or guest)
+	void delegate(string[] message) onReport=null; // (what the host tells about the game: game, map, players, slots, state, name of the host)
 
 	private void report(T...)(T args){
 		writeln(name,args);
@@ -336,6 +338,9 @@ struct RelayGame{
 				peers[index].player=p.relayPlayer;
 				peers[index].rank=p.relayValue;
 				break;
+			case PacketType.serverMessage:
+				if(onReport) onReport(readMessage(data));
+				break;
 			case PacketType.relayHandOver:
 				auto index=peerIndex(p.relayPeer);
 				if(index==-1||peers[index].player==-1) break;
@@ -417,7 +422,22 @@ struct RelayServer{
 	Broadcaster broadcaster;
 	RelayGame game;
 
+	LanGame advertised;
+
 	void make(ref Options options){
+		advertised.id=newLanId();
+		game.onReport=(string[] message){
+			if(message[0]!="game"||message.length<6) return;
+			static int number(string text){
+				try return clamp(text.to!int,0,playerLimit);
+				catch(ConvException) return 0;
+			}
+			advertised.map=message[1];
+			advertised.players=number(message[2]);
+			advertised.slots=number(message[3]);
+			advertised.playing=message[4]=="playing";
+			advertised.host=message[5];
+		};
 		commit=options.commit;
 		advertise=options.advertiseGame;
 		bool useZerotier=!!options.zerotierNetwork;
@@ -425,7 +445,7 @@ struct RelayServer{
 		if(advertise) broadcaster.make(options.zerotierNetwork,useZerotier);
 	}
 	MonoTime advertiseTime;
-	enum advertiseDelay=200.msecs, advertisePacketSize=64; // (as Network.acceptNewConnections, so that Join finds the relay)
+	enum advertiseDelay=200.msecs; // (as Network.acceptNewConnections, so that Join finds the relay)
 	void step(){
 		for(;;){
 			auto connection=listener.accept();
@@ -435,14 +455,14 @@ struct RelayServer{
 		bool hadHost=game.hasHost;
 		game.step();
 		if(hadHost&&!game.hasHost){
+			advertised=LanGame(null,newLanId()); // (a new game)
 			writeln("waiting for a new host");
 			stdout.flush();
 		}
 		auto time=MonoTime.currTime;
 		if(advertise&&advertiseDelay<=time-advertiseTime){
-			ubyte[advertisePacketSize] advertisement;
-			copy(chain("SacEngine ",commit," hosted game"),advertisement[]);
-			broadcaster.send(advertisement[]);
+			auto data=advertisement(commit,advertised);
+			broadcaster.send(data.data);
 			advertiseTime=time;
 		}
 	}

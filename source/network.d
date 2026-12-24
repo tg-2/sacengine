@@ -4,6 +4,7 @@
 
 import relay: RelayLink,RelayedConnection;
 import internet: ServerLogin,sendMessage;
+import lan: LanGame,newLanId,advertisement,maxAdvertisement;
 import std.algorithm, std.range, std.stdio, std.conv, std.exception, core.thread;
 import std.traits: Unqual;
 import util;
@@ -1769,7 +1770,7 @@ final class Network(B){
 		joinSettings=playerSettings;
 		if(hostIP=="255.255.255.255"){
 			broadcaster.make(zerotier_net_id,useZerotier);
-			ubyte[advertisePacketSize] buffer;
+			ubyte[maxAdvertisement] buffer;
 			string from;
 			while(!buffer[].startsWith(chain("SacEngine ",playerSettings.commit," hosted game"))){
 				if(!broadcaster.listen(buffer,from))
@@ -1821,6 +1822,7 @@ final class Network(B){
 			return;
 		}
 		relayLink.becomeHost();
+		reportedToRelay=null;
 		players.length=0;
 		host=0;
 		listener.makeRelay(relayLink);
@@ -1866,6 +1868,7 @@ final class Network(B){
 		auto previousHost=host;
 		players[previousHost].connection=null;
 		relayLink.becomeHost();
+		reportedToRelay=null;
 		host=me;
 		tookOver=true;
 		listener.makeRelay(relayLink);
@@ -2879,8 +2882,33 @@ final class Network(B){
 	Array!Player pendingJoin;
 	MonoTime advertiseTime;
 	enum advertiseDelay=200.msecs;
-	enum advertisePacketSize=64;
+	// what the LAN form of other players shows (see lan.d), set by the lobby of the host
+	string advertisedMap=null;
+	int advertisedSlots=0;
+	private LanGame advertised;
+	private string[] reportedToRelay;
+	private void updateAdvertised(){
+		if(!advertised.id.length) advertised.id=newLanId();
+		advertised.host=settings.name;
+		import std.path: baseName, stripExtension;
+		advertised.map=(advertisedMap.length?advertisedMap:settings.map).replace("\\","/").baseName.stripExtension;
+		advertised.players=0;
+		foreach(ref player;players.data) if(player.wantsToControlState&&isConnectedStatus(player.status)) advertised.players++;
+		advertised.slots=advertisedSlots;
+		advertised.playing=players[me].initialized;
+	}
+	private void reportToRelay(){ // (it advertises the game, a dedicated server ignores this)
+		auto time=B.time();
+		if(advertiseTime!=MonoTime.init&&time-advertiseTime<advertiseDelay) return;
+		advertiseTime=time;
+		updateAdvertised();
+		auto message=["game",advertised.map,advertised.players.to!string,advertised.slots.to!string,advertised.playing?"playing":"lobby",advertised.host];
+		if(message==reportedToRelay||!relayLink.alive) return;
+		reportedToRelay=message;
+		sendMessage(relayLink.control,message);
+	}
 	void acceptNewConnections(){
+		if(hostingOnRelay) reportToRelay();
 		if(!acceptingNewConnections||!listener.accepting) return;
 		if(isHost){
 			if(players.length>=playerLimit) return;
@@ -2888,9 +2916,9 @@ final class Network(B){
 				auto time=B.time();
 				auto sinceLastAdvert=time-advertiseTime;
 				if(advertiseDelay<=sinceLastAdvert){
-					ubyte[advertisePacketSize] buffer;
-					copy(chain("SacEngine ",settings.commit," hosted game"),buffer[]);
-					broadcaster.send(buffer);
+					updateAdvertised();
+					auto data=advertisement(settings.commit,advertised);
+					broadcaster.send(data.data);
 					advertiseTime=time;
 				}
 			}
