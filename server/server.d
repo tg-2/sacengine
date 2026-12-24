@@ -26,7 +26,9 @@ struct Options{
 	string zerotierIdentity="zerotier-identity-server";
 }
 
-enum operatorRole="operator", moderatorRole="moderator"; // (other roles only open private rooms)
+enum operatorRole="operator", moderatorRole="moderator", bridgeRole="bridge"; // (other roles only open private rooms. bridge: the Discord bot)
+enum discordSuffix=" (Discord)"; // (after the names of people who write on Discord, nicknames cannot end like this)
+enum maxDiscordNameLength=32;
 enum defaultRoom="Lobby";
 
 final class Account{
@@ -121,6 +123,11 @@ final class Replay{
 	}
 }
 
+struct DiscordUser{ // (someone who writes on Discord)
+	string id, name;
+	long mutedUntil=0;
+}
+
 struct Ticket{
 	Account account;
 	Game game;
@@ -136,6 +143,7 @@ final class Session{ // a player who is connected
 	MonoTime opened, received;
 	RateLimit messages, chat;
 	Replay download; // (that the player gets)
+	bool bridge=false, bridgesChat=false; // (Discord bot, see Server.bridged)
 	bool closing=false;
 	this(SecureConnection connection,string address){
 		this.connection=connection;
@@ -233,6 +241,7 @@ final class Server{
 		}
 		save();
 		loadReplays();
+		loadDiscordUsers();
 		if(options.zerotierNetwork){
 			import zerotier: ZerotierConnector;
 			ZerotierConnector zerotier;
@@ -247,11 +256,26 @@ final class Server{
 	//   server.json                      rooms, banned nicknames, message of the day
 	//   players/KK/KEY/account.json      everything about one player is in a folder (KK: the first two digits of the key)
 	//   players/KK/KEY/ban.json          (stays if the account is removed)
+	//   discord/ID.json                  people on Discord, only while they are muted here
 
 	string dataFile(){ return std.path.buildPath(options.folder,"server.json"); }
 	string playersFolder(){ return std.path.buildPath(options.folder,"players"); }
 	string playerFile(string key,string name){ return std.path.buildPath(playersFolder,key[0..2],key,name); }
 	bool[string] changedAccounts, changedBans; // (by key)
+	string discordFile(string id){ return std.path.buildPath(options.folder,"discord",id~".json"); }
+	void saveDiscordUser(DiscordUser user){
+		auto file=discordFile(user.id);
+		if(user.mutedUntil>now()) write(file,["name": JSONValue(user.name), "mutedUntil": JSONValue(user.mutedUntil)]);
+		else if(std.file.exists(file)) std.file.remove(file);
+	}
+	void loadDiscordUsers(){
+		auto folder=std.path.buildPath(options.folder,"discord");
+		if(!std.file.exists(folder)) return;
+		foreach(file;std.file.dirEntries(folder,"*.json",std.file.SpanMode.shallow)){
+			auto value=read(file.name);
+			discordUsers~=DiscordUser(std.path.baseName(file.name,".json"),value["name"].str,value["mutedUntil"].integer);
+		}
+	}
 	static void write(string file,JSONValue[string] data){
 		std.file.mkdirRecurse(std.path.dirName(file));
 		std.file.write(file~".new",JSONValue(data).toPrettyString);
@@ -354,7 +378,7 @@ final class Server{
 		if(nickname.length>maxNicknameLength) return text("a nickname can have at most ",maxNicknameLength," bytes");
 		if(cleaned(nickname,size_t.max)!=nickname||nickname.canFind("  ")||nickname.canFind('"')||nickname.startsWith("/")) return "a nickname cannot contain these characters";
 		if(nickname.length==64) return "a nickname cannot look like a key";
-		if(nicknameBanned(nickname)) return "this nickname is not allowed";
+		if(nicknameBanned(nickname)||folded(nickname).endsWith(folded(discordSuffix).strip)) return "this nickname is not allowed";
 		if(auto other=folded(nickname) in byNickname) if(*other !is account) return "this nickname is taken";
 		return null;
 	}
@@ -427,6 +451,7 @@ final class Server{
 		tellRoom(room,text(session.account.nickname," has entered the room."));
 		session.room=room;
 		session.send("room",room.name,room.topic);
+		if(!session.bridge&&bridged(room)) session.send("chat","",bridgedText);
 		listsChanged=true;
 	}
 	void leaveClosedRooms(){ // (after rooms or roles have changed)
@@ -598,6 +623,54 @@ final class Server{
 		if(part.length) session.send("part",number,offset,Base64.encode(part));
 	}
 
+	// The Discord bot (bot/bot.d) is a player with the role "bridge". It gets the list of all players, and can connect the room
+	// where it is with a channel on Discord: what people write there is shown as if they were in the room
+
+	DiscordUser[] discordUsers; // (who has written something, the last one at the end)
+	enum maxDiscordUsers=1000;
+	bool bridging(Session session){ return session.bridge&&!session.closing&&session.account&&session.account.hasRole(bridgeRole); }
+	bool bridged(Room room){ return sessions.any!(session=>session.room is room&&session.bridgesChat&&bridging(session)); }
+	enum bridgedText="This room is connected with Discord: what you write here is also shown there.";
+	void bridge(Session session,string[] message){
+		string argument(size_t i){ return i<message.length?message[i]:""; }
+		if(!session.account.hasRole(bridgeRole)){
+			session.notice(text("The role is missing: /role add \"",session.account.nickname,"\" ",bridgeRole));
+			return;
+		}
+		if(argument(1)=="start"){
+			bool wasBridged=bridged(session.room);
+			session.bridge=true;
+			session.bridgesChat=argument(2)=="1";
+			session.chat=RateLimit(20,5);
+			session.send("bridge","started");
+			if(!wasBridged&&bridged(session.room)) tellRoom(session.room,bridgedText);
+			listsChanged=true;
+		}else if(argument(1)=="say"&&bridging(session)&&session.bridgesChat&&session.room){
+			auto id=argument(2), name=cleaned(argument(3),maxDiscordNameLength).replace("\"","").strip, said=cleaned(argument(4),maxChatLength);
+			if(!id.length||id.length>20||!id.all!(c=>'0'<=c&&c<='9')||!said.length) return;
+			auto user=DiscordUser(id,name.length?name:"Someone");
+			foreach(known;discordUsers) if(known.id==id) user.mutedUntil=known.mutedUntil;
+			discordUsers=discordUsers.filter!(known=>known.id!=id).array~user;
+			if(discordUsers.length>maxDiscordUsers){
+				auto old=discordUsers.countUntil!(known=>known.mutedUntil<=now());
+				if(old!=-1) discordUsers=discordUsers.remove(old);
+			}
+			if(user.mutedUntil>now()||!session.chat.take()) return;
+			foreach(other;sessions) if(other.room is session.room&&!other.closing&&!other.bridge) other.send("chat",user.name~discordSuffix,said);
+		}
+	}
+	bool isDiscordName(string who){ return folded(who).endsWith(folded(discordSuffix)); }
+	// moderators: /mute "NAME (Discord)" (kicking and banning is possible on Discord)
+	void muteDiscordUser(string who,int minutes,scope void delegate(string) done,scope void delegate(string) output){ // (0: not muted anymore)
+		foreach_reverse(ref user;discordUsers) if(folded(user.name~discordSuffix)==folded(who)){
+			user.mutedUntil=minutes?now()+60L*minutes:0;
+			saveDiscordUser(user);
+			done(minutes?text(user.name,discordSuffix," is muted for ",minutes," minutes."):text(user.name,discordSuffix," is not muted anymore."));
+			return;
+		}
+		output(text("Nobody with the name ",who," has written something."));
+	}
+
 	// messages of the players
 
 	void login(Session session,string[] message){
@@ -685,6 +758,7 @@ final class Server{
 		switch(message[0]){
 			case "chat": chat(session,argument(1)); break;
 			case "whisper": whisper(session,argument(1),argument(2)); break;
+			case "bridge": bridge(session,message); break;
 			case "room":
 				auto room=findRoom(argument(1));
 				if(room&&room.openTo(session.account)) enterRoom(session,room);
@@ -731,7 +805,7 @@ final class Server{
 		}
 		Account target(string who){
 			auto result=findAccount(who);
-			if(!result) output(text("There is no player ",who,"."));
+			if(!result) output(isDiscordName(who)?"This is only possible on Discord.":text("There is no player ",who,"."));
 			return result;
 		}
 		bool protected_(Account other){ // (moderators cannot act against each other)
@@ -747,6 +821,7 @@ final class Server{
 			case "help":
 				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key");
 				output("Recordings: /replays [PLAYER], /replay NUMBER (get it), /publish NUMBER, /unpublish NUMBER (whether everyone can get it)");
+				if(isModerator) output("People on Discord: /mute \"NAME (Discord)\" [MINUTES], /unmute \"NAME (Discord)\"");
 				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans");
 				if(isOperator){
 					output("Operators: /rename PLAYER NAME, /bannick PATTERN, /unbannick PATTERN, /role add|remove PLAYER ROLE, /roles, /announce TEXT, /motd TEXT");
@@ -819,9 +894,13 @@ final class Server{
 				return;
 			case "mute","unmute":
 				if(needs(1,name~" PLAYER")) return;
+				int minutes=10;
+				if(arguments.length>1) try minutes=clamp(arguments[1].to!int,1,60*24*365); catch(ConvException){}
+				if(isDiscordName(arguments[0])){
+					muteDiscordUser(arguments[0],name=="mute"?minutes:0,&done,output);
+					return;
+				}
 				if(auto other=target(arguments[0])) if(!protected_(other)){
-					int minutes=10;
-					if(arguments.length>1) try minutes=clamp(arguments[1].to!int,1,60*24*365); catch(ConvException){}
 					other.mutedUntil=name=="mute"?now()+60L*minutes:0;
 					changedAccounts[other.key]=true;
 					done(name=="mute"?text(other.nickname," is muted for ",minutes," minutes."):text(other.nickname," is not muted anymore."));
@@ -1029,6 +1108,14 @@ final class Server{
 			session.send(roomList);
 			foreach(i,room;rooms) if(session.room is room) session.send(playerLists[i]);
 			session.send(gameList);
+			if(bridging(session)){
+				string[] online=["online"];
+				foreach(other;sessions) if(other.account&&!other.closing&&!other.bridge){
+					auto game=gameOf(other.account);
+					online~=[other.account.nickname,game?game.name:""];
+				}
+				session.send(online);
+			}
 		}
 	}
 

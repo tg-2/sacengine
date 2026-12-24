@@ -4,9 +4,10 @@
 
 // Discord bot for a dedicated server (see server/server.d): one message for each game, which is edited while the game changes and
 // deleted when it is gone. It logs in to the server like a player, with its own key, and reads the list of games.
-// Only the HTTP API of Discord is used, the bot does not read anything there.
+// Optional: a message with the players who are online, and a channel that is connected with a chat room of the server. For these the bot
+// needs the role "bridge" on the server.
 
-import internet, secure;
+import internet, secure, gateway;
 import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json;
 import std.string: strip;
 import std.datetime: Clock;
@@ -16,10 +17,13 @@ static import std.path, std.file;
 struct Options{
 	string server; // (address or address:port)
 	string channel, role; // (Discord ids. role: is mentioned when there is a new game)
+	string onlineChannel, chatChannel; // (Discord ids, empty: not used)
+	string room; // (of the server, for the chat. Empty: the first one)
 	string nickname="DiscordBot"; // (on the server, for a new account)
 	string folder="bot-data"; // (token, key of the bot, which messages exist)
 	int pingInterval=30; // (minutes: the role is mentioned at most this often)
 	string api="https://discord.com/api/v10";
+	string gateway; // (for tests, empty: Discord says it)
 	string caFile; // (certificates, if libcurl does not find those of the system)
 }
 
@@ -40,10 +44,26 @@ string escaped(string text){
 	return result.length?result:"?";
 }
 
+// a line of the chat: links stay as they are
+string escapedLine(string text){
+	string result;
+	foreach(i,word;text.split(" ")){
+		if(i) result~=" ";
+		if((word.startsWith("https://")||word.startsWith("http://"))&&!word.any!(c=>"<>()[]`|\\".canFind(c))) result~=word;
+		else foreach(dchar c;word){
+			if(c<' '||c==127) continue;
+			if("\\*_~`|>#[]<@".canFind(c)) result~='\\';
+			result~=c;
+		}
+	}
+	return result;
+}
+
 final class Discord{
 	private Options options;
 	private string token;
 	private MonoTime next; // (no request before)
+	private MonoTime[string] nextOf; // (no request of this kind before: Discord has separate limits for each channel and method)
 	bool failed=false; // (the token is not valid: Discord blocks who keeps trying)
 	struct Answer{
 		int status; // (0: no answer)
@@ -56,7 +76,15 @@ final class Discord{
 		this.options=options;
 		this.token=token;
 	}
-	bool ready(){ return !failed&&MonoTime.currTime>=next; }
+	bool ready(string kind){
+		auto time=MonoTime.currTime;
+		return !failed&&time>=next&&time>=nextOf.get(kind,time);
+	}
+	static string kindOf(string method,string path){ // (without the id of the message)
+		auto parts=path.split("/");
+		return text(method," ",parts[0..min($,4)].join("/"));
+	}
+	private void wait(string kind,Duration duration){ nextOf[kind]=max(nextOf.get(kind,MonoTime.init),MonoTime.currTime+duration); }
 	void wait(Duration duration){ next=max(next,MonoTime.currTime+duration); }
 	Answer request(string method,string path,JSONValue data=JSONValue(null)){
 		import std.net.curl: HTTP;
@@ -67,7 +95,8 @@ final class Discord{
 		if(options.caFile.length) http.caInfo=options.caFile;
 		http.setUserAgent("DiscordBot (https://github.com/tg-2/sacengine, 1)");
 		http.addRequestHeader("Authorization","Bot "~token);
-		http.method=method=="POST"?HTTP.Method.post:method=="PATCH"?HTTP.Method.patch:HTTP.Method.del;
+		auto kind=kindOf(method,path);
+		http.method=method=="GET"?HTTP.Method.get:method=="POST"?HTTP.Method.post:method=="PATCH"?HTTP.Method.patch:HTTP.Method.del;
 		if(data.type!=JSONType.null_) http.setPostData(data.toString(),"application/json");
 		char[] received;
 		double remaining=1, reset=0;
@@ -92,22 +121,24 @@ final class Discord{
 			catch(JSONException) answer.data=JSONValue(null);
 		}catch(Exception e){
 			log("no answer from Discord: ",e.msg);
-			wait(30.seconds);
+			wait(5.seconds);
 			return answer;
 		}
-		wait(500.msecs);
-		if(remaining<1) wait(seconds(reset));
+		wait(50.msecs); // (at most 20 requests per second)
+		if(remaining<1) wait(kind,seconds(reset));
 		if(answer.status==429){
 			double retry=5;
 			if(answer.data.type==JSONType.object) if(auto value="retry_after" in answer.data)
 				retry=value.type==JSONType.float_?value.floating:value.type==JSONType.integer?cast(double)value.integer:5;
-			wait(seconds(retry));
+			bool global=answer.data.type==JSONType.object&&"global" in answer.data&&answer.data["global"].type==JSONType.true_;
+			if(global) wait(seconds(retry));
+			else wait(kind,seconds(retry));
 		}else if(!answer.ok&&(!answer.gone||method=="POST")){ // (POST: there is no such channel)
 			log("Discord refuses ",method," ",path,": ",answer.status," ",received[0..min($,300)]);
 			if(answer.status==401){
 				failed=true;
 				log("The token is not valid.");
-			}else wait(answer.status==403||answer.status==404?5.minutes:30.seconds);
+			}else wait(kind,answer.status==403||answer.status==404?5.minutes:30.seconds);
 		}
 		return answer;
 	}
@@ -134,12 +165,30 @@ final class Bot{
 	Duration reconnectDelay=5.seconds;
 	Message[] messages;
 	long pinged=0; // (unix time)
+	Gateway gateway;
+	string onlineMessage; // (id on Discord)
+	string onlineContent; // (what was sent last)
+	MonoTime onlineChanged;
+	string[] online; // (nickname, game for each player, see internet.d)
+	bool bridging=false; // (the server has accepted it)
+	MonoTime nextBridge;
+	string lastNotice;
+	struct FromDiscord{ string id, name, text; MonoTime since; }
+	FromDiscord[] fromDiscord; // (not sent to the server yet)
+	MonoTime nextFromDiscord;
+	string[] toDiscord; // (lines of the chat that were not sent yet)
+	string chatContent, chatNonce; // (is sent now, again if the answer was lost)
+	enum maxWaiting=100; // (lines)
 	this(Options options,Discord discord){
 		this.options=options;
 		this.discord=discord;
 		login=ServerLogin.parse(options.server,false,KeyPair.fromFile(file("player-key")),file("server-keys"));
 		load();
 		lost=MonoTime.currTime;
+		if(options.chatChannel.length){
+			gateway=new Gateway(discord.token,options.caFile,"Sacrifice",&findGateway,(string text){ log(text); });
+			gateway.onMessage=&fromGateway;
+		}
 	}
 	string file(string name){ return std.path.buildPath(options.folder,name); }
 	void load(){
@@ -147,14 +196,17 @@ final class Bot{
 		auto data=parseJSON(std.file.readText(file("messages.json")));
 		pinged=data["pinged"].integer;
 		foreach(id;data["messages"].array) messages~=Message("",id.str); // (from the last time)
+		if(auto id="online" in data) if(auto channel="onlineChannel" in data) if(channel.str==options.onlineChannel) onlineMessage=id.str;
 	}
 	void save(){
-		auto data=JSONValue(["pinged": JSONValue(pinged), "messages": JSONValue(messages.filter!(message=>message.id.length).map!(message=>message.id).array)]);
+		auto data=JSONValue(["pinged": JSONValue(pinged), "online": JSONValue(onlineMessage), "onlineChannel": JSONValue(options.onlineChannel), "messages": JSONValue(messages.filter!(message=>message.id.length).map!(message=>message.id).array)]);
 		std.file.write(file("messages.json.new"),data.toPrettyString);
 		std.file.rename(file("messages.json.new"),file("messages.json"));
 	}
 	static string gameKey(ref ServerGame game){ return text(game.id,"\n",game.name,"\n",game.commit); }
-	string channelPath(){ return text("/channels/",options.channel,"/messages"); }
+	string channelPath(){ return messagesPath(options.channel); }
+	static string messagesPath(string channel){ return text("/channels/",channel,"/messages"); }
+	bool ready(string method,string channel){ return discord.ready(Discord.kindOf(method,messagesPath(channel))); }
 
 	JSONValue embed(ref ServerGame game){
 		static JSONValue field(string name,string value,bool inline){
@@ -190,6 +242,10 @@ final class Bot{
 		if(!session){
 			if(time<reconnect) return;
 			session=new InternetSession(login,"bot",options.nickname);
+			session.onMessage=&fromServer;
+			bridging=false;
+			online=null;
+			nextBridge=time;
 		}
 		bool wasOnline=session.online;
 		session.step();
@@ -201,9 +257,19 @@ final class Bot{
 			}
 			reconnectDelay=5.seconds;
 			lost=time;
+			if(!bridging&&(options.chatChannel.length||options.onlineChannel.length)&&time>=nextBridge){
+				if(inRoom){
+					nextBridge=time+1.minutes; // (until it has the role)
+					session.bridge("start",options.chatChannel.length?"1":"");
+				}else{
+					nextBridge=time+5.seconds;
+					session.enterRoom(options.room);
+				}
+			}
 		}else if(session.status==InternetSession.Status.closed){
 			log("not connected to the server: ",session.error);
 			session=null;
+			bridging=false;
 			reconnect=time+reconnectDelay;
 			reconnectDelay=min(2*reconnectDelay,5.minutes);
 		}
@@ -216,8 +282,7 @@ final class Bot{
 				messages~=Message(gameKey(game),null,null,time,time,randomNonce());
 		}else if(time-lost>=serverLostDelay) foreach(ref message;messages) message.game=null;
 		messages=messages.filter!(message=>message.game.length||message.id.length).array;
-		if(!discord.ready) return;
-		foreach(ref message;messages) if(!message.game.length){
+		if(ready("DELETE",options.channel)) foreach(ref message;messages) if(!message.game.length){
 			remove(message);
 			return; // (one request at a time)
 		}
@@ -227,6 +292,7 @@ final class Bot{
 			auto data=embed(game);
 			auto content=data.toString();
 			if(message.content==content||message.id.length&&time-message.changed<editDelay) continue;
+			if(!ready(message.id.length?"PATCH":"POST",options.channel)) continue;
 			send(message,game,data,content);
 			return;
 		}
@@ -272,6 +338,145 @@ final class Bot{
 		message.id=null;
 		save();
 	}
+
+	// players who are online: one message, which stays
+	void stepOnline(){
+		if(!options.onlineChannel.length) return;
+		auto time=MonoTime.currTime;
+		if(onlineContent.length&&time-onlineChanged<5.seconds||!ready(onlineMessage.length?"PATCH":"POST",options.onlineChannel)) return;
+		if(session&&session.online){
+			if(!bridging||!onlineReceived) return;
+			showOnline(onlineText(),text("Players online: ",online.length/2),0x3ba55d);
+		}else if(time-lost>=serverLostDelay) showOnline("The server cannot be reached.","Players online",0x808890);
+	}
+	bool onlineReceived=false;
+	string onlineText(){
+		if(!online.length) return "Nobody is online.";
+		string result;
+		for(size_t i=0;i+2<=online.length;i+=2){
+			auto line=text(i?"\n":"",escaped(online[i]),online[i+1].length?text(", in ",escaped(online[i+1])):"");
+			if(result.length+line.length>3900) return result~"\n...";
+			result~=line;
+		}
+		return result;
+	}
+	void showOnline(string content,string title,int color){
+		if(content~title==onlineContent) return;
+		auto server=session&&session.server.length?session.server:options.server;
+		auto data=JSONValue(["embeds": JSONValue([JSONValue(["title": JSONValue(title), "description": JSONValue(content), "color": JSONValue(color),
+		                                                     "footer": JSONValue(["text": server])])]),
+		                     "allowed_mentions": JSONValue(["parse": JSONValue(string[].init)])]);
+		onlineChanged=MonoTime.currTime;
+		auto path=messagesPath(options.onlineChannel);
+		auto answer=onlineMessage.length?discord.request("PATCH",path~"/"~onlineMessage,data):discord.request("POST",path,data);
+		if(answer.ok) onlineContent=content~title;
+		if(answer.ok&&!onlineMessage.length&&answer.data.type==JSONType.object&&"id" in answer.data){
+			onlineMessage=answer.data["id"].str;
+			save();
+		}else if(answer.gone&&onlineMessage.length){ // (someone has removed it: a new one)
+			onlineMessage=null;
+			onlineContent=null;
+			save();
+		}
+	}
+
+	// chat
+	bool inRoom(){
+		import std.uni: icmp;
+		return !options.room.length||!icmp(session.room,options.room);
+	}
+	void fromServer(string[] message){
+		string argument(size_t i){ return i<message.length?message[i]:""; }
+		switch(message[0]){
+			case "bridge":
+				if(argument(1)!="started") break;
+				bridging=true;
+				onlineReceived=false;
+				log("the server has accepted the bridge");
+				break;
+			case "notice":
+				if(argument(1)==lastNotice) break;
+				lastNotice=argument(1);
+				log("the server says: ",lastNotice);
+				break;
+			case "online":
+				online=message[1..$];
+				onlineReceived=true;
+				break;
+			case "chat","action":
+				if(!bridging||!options.chatChannel.length||!argument(1).length||argument(1)==session.nickname) break;
+				if(!inRoom) break;
+				if(toDiscord.length>=maxWaiting) break;
+				auto name=escaped(argument(1)), said=escapedLine(argument(2));
+				toDiscord~=message[0]=="chat"?text("**",name,":** ",said):text("**",name,"** ",said);
+				break;
+			default: break;
+		}
+	}
+	string findGateway(){
+		if(options.gateway.length) return options.gateway;
+		if(!discord.ready("GET /gateway")) return null;
+		auto answer=discord.request("GET","/gateway");
+		return answer.ok&&answer.data.type==JSONType.object&&"url" in answer.data?answer.data["url"].str:null;
+	}
+	void fromGateway(ref JSONValue message){
+		static string field(ref JSONValue data,string name){
+			if(data.type!=JSONType.object) return null;
+			auto value=name in data;
+			return value&&value.type==JSONType.string?value.str:null;
+		}
+		static bool filled(ref JSONValue data,string name){
+			auto value=name in data;
+			return value&&value.type==JSONType.array&&value.array.length;
+		}
+		static string nameOf(ref JSONValue user,JSONValue* member){ // (nickname on the Discord server, display name, or name of the account)
+			if(member) if(auto nick=field(*member,"nick")) return nick;
+			if(auto name=field(user,"global_name")) return name;
+			return field(user,"username");
+		}
+		if(field(message,"channel_id")!=options.chatChannel) return;
+		if("webhook_id" in message||!message["type"].integer.among(0,19)) return; // (only messages and replies)
+		auto author=message["author"];
+		if(auto bot="bot" in author) if(bot.type==JSONType.true_) return;
+		auto content=field(message,"content");
+		if(auto mentions="mentions" in message) if(mentions.type==JSONType.array) foreach(ref user;mentions.array){
+			auto name="@"~nameOf(user,"member" in user);
+			content=content.replace("<@"~field(user,"id")~">",name).replace("<@!"~field(user,"id")~">",name);
+		}
+		import std.regex: ctRegex, replaceAll;
+		content=content.replaceAll(ctRegex!`<a?(:\w+:)\d+>`,"$1").replaceAll(ctRegex!`<@&\d+>`,"@role").replaceAll(ctRegex!`<#\d+>`,"#channel");
+		if(filled(message,"attachments")) content~=" [file]";
+		if(filled(message,"sticker_items")) content~=" [sticker]";
+		content=content.strip;
+		if(!content.length||fromDiscord.length>=maxWaiting) return;
+		fromDiscord~=FromDiscord(field(author,"id"),nameOf(author,"member" in message),content,MonoTime.currTime);
+	}
+	void stepChat(){
+		if(!options.chatChannel.length) return;
+		gateway.step();
+		auto time=MonoTime.currTime;
+		while(fromDiscord.length&&time-fromDiscord[0].since>=30.seconds) fromDiscord=fromDiscord[1..$]; // (the server was gone for too long)
+		if(fromDiscord.length&&session&&session.online&&bridging&&time>=nextFromDiscord){
+			auto message=fromDiscord[0];
+			fromDiscord=fromDiscord[1..$];
+			nextFromDiscord=time+250.msecs; // (not faster than the server allows)
+			if(inRoom) session.bridge("say",message.id,message.name,message.text);
+		}
+		if(!ready("POST",options.chatChannel)) return;
+		if(!chatContent.length&&toDiscord.length){ // (several lines in one message if they come fast)
+			size_t count=0, length=0;
+			do length+=toDiscord[count++].length+1; // (a line has at most about 1100 bytes)
+			while(count<toDiscord.length&&length+toDiscord[count].length<1900);
+			chatContent=toDiscord[0..count].join("\n");
+			toDiscord=toDiscord[count..$];
+			chatNonce=randomNonce();
+		}
+		if(!chatContent.length) return;
+		enum suppressEmbeds=1<<2; // (no pictures of links)
+		auto answer=discord.request("POST",messagesPath(options.chatChannel),JSONValue(["content": JSONValue(chatContent), "nonce": JSONValue(chatNonce),
+			"enforce_nonce": JSONValue(true), "flags": JSONValue(suppressEmbeds), "allowed_mentions": JSONValue(["parse": JSONValue(string[].init)])]));
+		if(answer.ok||answer.rejected) chatContent=null;
+	}
 	static string randomNonce(){
 		ubyte[12] bytes;
 		randomBytes(bytes[]);
@@ -280,14 +485,18 @@ final class Bot{
 	}
 	void step(){
 		stepServer();
+		stepChat();
 		stepMessages();
+		stepOnline();
 	}
 	void close(){
 		if(session) session.close();
+		if(gateway) gateway.close();
 		foreach(ref message;messages) message.game=null;
+		if(onlineMessage.length&&!discord.failed) showOnline("The bot is not running.","Players online",0x808890);
 		auto until=MonoTime.currTime+10.seconds;
 		while(messages.any!(message=>message.id.length>0)&&!discord.failed&&MonoTime.currTime<until){
-			if(discord.ready) foreach(ref message;messages) if(message.id.length){
+			if(ready("DELETE",options.channel)) foreach(ref message;messages) if(message.id.length){
 				remove(message);
 				break;
 			}
@@ -306,12 +515,16 @@ int main(string[] args){
 		auto result=getopt(args,
 			"server","address of the dedicated server, or address:port",&options.server,
 			"channel","id of the Discord channel for the messages",&options.channel,
+			"online-channel","id of the Discord channel for a message with the players who are online (none)",&options.onlineChannel,
+			"chat-channel","id of the Discord channel that is connected with the chat of the server (none)",&options.chatChannel,
+			"room","chat room of the server for this (the first one)",&options.room,
 			"role","id of the Discord role that is mentioned when a new game is waiting for players (none)",&options.role,
 			"ping-interval","mention the role at most once in this many minutes (30)",&options.pingInterval,
 			"nickname","nickname of the bot on the server (DiscordBot)",&options.nickname,
 			"data","folder for the token, the key of the bot and the list of its messages (bot-data)",&options.folder,
 			"ca-file","file with the certificates for HTTPS, if those of the system are not found",&options.caFile,
 			"api","address of the API of Discord (for tests)",&options.api,
+			"gateway","address of the gateway of Discord (for tests)",&options.gateway,
 		);
 		if(result.helpWanted){
 			defaultGetoptPrinter("Discord bot for a SacEngine server, see bot/README.md.",result.options);
@@ -320,7 +533,7 @@ int main(string[] args){
 		static bool isId(string text){ return text.length&&text.all!(c=>'0'<=c&&c<='9'); }
 		enforce(options.server.length,"--server=ADDRESS is missing (see --help)");
 		enforce(isId(options.channel),"--channel=ID is missing or not a number (see bot/README.md)");
-		enforce(!options.role.length||isId(options.role),"--role must be the id of the role, a number");
+		foreach(id;[options.role,options.onlineChannel,options.chatChannel]) enforce(!id.length||isId(id),"--role, --online-channel and --chat-channel need an id, a number");
 		std.file.mkdirRecurse(options.folder);
 		auto tokenFile=std.path.buildPath(options.folder,"token");
 		enforce(std.file.exists(tokenFile),text("Save the token of the bot in the file ",tokenFile," (see bot/README.md)"));
