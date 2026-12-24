@@ -4981,6 +4981,7 @@ struct FrozenGroundSnowball(B){
 
 	enum fallDuration=2.0f;
 	int particleEmitter=0; // particle emitter handle (snowballTrailParticles)
+	int soundId=0; // looping sound (loopSoundAt)
 }
 struct FrozenGround(B){
 	int wizard;
@@ -6685,6 +6686,12 @@ struct Quake(B){
 struct FirewalkEffect{
 	int creature;
 	int particleEmitter=0; // particle emitter handle (firewalkFlameParticles)
+	int soundId=0; // looping sound (loopSoundAt)
+}
+// burning fuse of Warmonger and Styx (shot and Rend), until they fire
+struct FuseEffect{
+	int creature;
+	int soundId=0; // looping sound (loopSoundAt)
 }
 struct Firewalk(B){
 	int creature;
@@ -8514,6 +8521,14 @@ struct Effects(B){
 	void removeFirewalkEffect(int i){
 		if(i+1<firewalkEffects.length) firewalkEffects[i]=move(firewalkEffects[$-1]);
 		firewalkEffects.length=firewalkEffects.length-1;
+	}
+	Array!FuseEffect fuseEffects;
+	void addEffect(FuseEffect fuseEffect){
+		fuseEffects~=move(fuseEffect);
+	}
+	void removeFuseEffect(int i){
+		if(i+1<fuseEffects.length) fuseEffects[i]=move(fuseEffects[$-1]);
+		fuseEffects.length=fuseEffects.length-1;
 	}
 	Array!(Firewalk!B) firewalks;
 	void addEffect(Firewalk!B firewalk){
@@ -13446,7 +13461,6 @@ Vector3f frozenGroundSnowballCastingPosition(B)(ref MovingObject!B obj,float pro
 bool castFrozenGround(B)(Vector3f target,ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	if(isNaN(target.x)) return false;
 	target.z=state.getHeight(target);
-	playSpellSoundTypeAt(SoundType.convertRevive,manaDrain.wizard,state);
 	auto positionSide=state.movingObjectById!((obj,state)=>tuple(obj.frozenGroundSnowballCastingPosition(0.0f,state),obj.side),function Tuple!(Vector3f,int){ assert(0); })(manaDrain.wizard,state);
 	auto position=positionSide[0],side=positionSide[1];
 	auto frozenGroundSnowball=makeFrozenGroundSnowball(manaDrain.wizard,side,position,Vector3f(0.0f,0.0f,0.0f),spell,state);
@@ -14159,7 +14173,7 @@ bool boulderdashShoot(B)(int attacker,int side,int intendedTarget,float accuracy
 }
 
 void warmongerLoad(B)(int attacker,ObjectState!B state){
-	playSoundAt("esuf",attacker,state);
+	state.addEffect(FuseEffect(attacker));
 	// TODO: actually light fuse
 }
 bool warmongerShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
@@ -14199,7 +14213,7 @@ bool warmongerShootSingle(B)(int attacker,int side,int intendedTarget,float accu
 }
 
 void styxLoad(B)(int attacker,ObjectState!B state){
-	playSoundAt("esuf",attacker,state);
+	state.addEffect(FuseEffect(attacker));
 	// TODO: actually light fuse
 }
 bool styxShoot(B)(int attacker,int side,int target,float accuracy,Vector3f position,Vector3f targetPosition,SacSpell!B rangedAttack,ObjectState!B state){
@@ -15844,7 +15858,6 @@ bool quake(B)(int creature,int side,Vector3f position,SacSpell!B ability,ObjectS
 }
 
 void firewalkLoad(B)(int creature,ObjectState!B state){
-	playSoundAt("malf",creature,state);
 	state.addEffect(FirewalkEffect(creature));
 }
 bool firewalk(B)(int creature,Vector3f targetPosition,SacSpell!B ability,ObjectState!B state){
@@ -23657,6 +23670,7 @@ Vector3f frozenGroundSnowballSpawnVelocity(B)(Vector3f position,Vector3f target,
 
 bool updateFrozenGroundCasting(B)(ref FrozenGroundCasting!B frozenGroundCast,ObjectState!B state){
 	with(frozenGroundCast){
+		loopSpellSoundAt(snowball.soundId,SoundType.convertRevive,snowball.position,state); // original: 0x4220d6, until the snowball lands
 		final switch(manaDrain.update(state)){
 			case CastingStatus.underway:
 				return state.movingObjectById!((obj){
@@ -23731,6 +23745,7 @@ void frozenGroundSnowballExplosion(B)(ref FrozenGroundSnowball!B frozenGroundSno
 }
 
 bool updateFrozenGroundSnowball(B)(ref FrozenGroundSnowball!B frozenGroundSnowball,ObjectState!B state){
+	loopSpellSoundAt(frozenGroundSnowball.soundId,SoundType.convertRevive,frozenGroundSnowball.position,state);
 	with(frozenGroundSnowball){
 		auto oldPosition=position;
 		position+=velocity/updateFPS;
@@ -28333,6 +28348,8 @@ bool updatePoisonDart(B)(ref PoisonDart!B poisonDart,ObjectState!B state){
 		}
 		bool terminate(){
 			playSoundAt("thed",position,state);
+			int loopId=0;
+			loopSoundAt(loopId,"hsid",position,state); // original: 0x41634c, the loop starts when the dart is removed, so it just fades out
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -29829,8 +29846,19 @@ bool updateFirewalkEffect(B)(ref FirewalkEffect firewalkEffect,ObjectState!B sta
 			return false;
 		auto position=obj.warmongerFlame;
 		state.continueParticles!firewalkFlameParticles(firewalkEffect.particleEmitter,position,1.0f);
+		loopSoundAt(firewalkEffect.soundId,"malf",position,state); // original: FirewalkRun (0x417ba5), until the creature sinks
 		return true;
 	},()=>false)(firewalkEffect.creature,state);
+}
+
+// original: GunheadFuseRun 0x416c90 (from the load tick to the shoot tick, or until the attack is interrupted)
+bool updateFuseEffect(B)(ref FuseEffect fuseEffect,ObjectState!B state){
+	return state.movingObjectById!((ref obj,state){
+		if(!obj.creatureState.mode.isShooting&&!obj.creatureState.mode.isUsingAbility||obj.hasShootTick(state))
+			return false;
+		loopSoundAt(fuseEffect.soundId,"esuf",obj.id,state);
+		return true;
+	},()=>false)(fuseEffect.creature,state);
 }
 
 void animateFirewalk(B)(ref MovingObject!B object,ObjectState!B state){
@@ -31679,6 +31707,13 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	for(int i=0;i<effects.firewalkEffects.length;){
 		if(!updateFirewalkEffect(effects.firewalkEffects[i],state)){
 			effects.removeFirewalkEffect(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.fuseEffects.length;){
+		if(!updateFuseEffect(effects.fuseEffects[i],state)){
+			effects.removeFuseEffect(i);
 			continue;
 		}
 		i++;
