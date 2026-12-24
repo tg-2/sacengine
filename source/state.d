@@ -9828,16 +9828,16 @@ bool updateGibTrail(B)(ref GibTrail gibTrail,ObjectState!B state){
 }
 
 // pieces start at center, the cloud fills box (relative to position)
-void gibAnimation(B)(Vector3f center,Vector3f position,Vector3f[2] box,ObjectState!B state,float gain=4.0f){
-	playSpellSoundTypeAt(SoundType.gib,position,state,gain);
+void gibAnimation(B)(Vector3f center,Vector3f position,Vector3f[2] box,ObjectState!B state){
+	playSpellSoundTypeAt(SoundType.gib,position,state);
 	if(!state.enableParticles) return;
 	spawnGibTrails(center,state);
 	spawnGibCloud(position,box,state);
 }
 // for things without a body
-void gibAnimation(B)(Vector3f position,ObjectState!B state,float gain=4.0f){
+void gibAnimation(B)(Vector3f position,ObjectState!B state){
 	static immutable Vector3f[2] box=[Vector3f(-2.0f,-2.0f,-2.0f),Vector3f(2.0f,2.0f,2.0f)];
-	gibAnimation(position,position,box,state,gain);
+	gibAnimation(position,position,box,state);
 }
 
 bool gib(B)(ref MovingObject!B object, ObjectState!B state,int giveSoulsTo=-1){ // giveSoulsTo=-2: don't spawn soul
@@ -11479,7 +11479,6 @@ int getCastingTime(B)(ref MovingObject!B object,SacSpell!B spell,bool stationary
 }
 
 enum manaEpsilon=1e-2f;
-enum summonSoundGain=2.0f;
 bool stunOnFailedCast(B)(int caster,ObjectState!B state,bool ok=false){
 	if(!ok) state.movingObjectById!((ref object,state){ object.damageStun(Vector3f(0.0f,0.0f,-1.0f),state); },(){})(caster,state);
 	return ok;
@@ -11506,7 +11505,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 			if(!creature) return false;
 			state.setRenderMode!(MovingObject!B,RenderMode.transparent)(creature);
 			state.setAlpha(creature,0.36f,10.0f);
-			playSoundAt("NMUS",creature,state,summonSoundGain);
+			playSoundAt("NMUS",creature,state);
 			state.addEffect(CreatureCasting!B(manaDrain,spell,creature));
 			return true;
 		case SpellType.spell:
@@ -11726,7 +11725,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 			if(!creature) return false;
 			state.setRenderMode!(MovingObject!B,RenderMode.transparent)(creature);
 			state.setAlpha(creature,0.36f,10.0f);
-			playSoundAt("NMUS",creature,state,summonSoundGain);
+			playSoundAt("NMUS",creature,state);
 			state.addEffect(CreatureCasting!B(manaDrain,spell,creature));
 			return true;
 		case SpellType.spell:
@@ -12190,7 +12189,7 @@ void animateTeleport(B)(bool isOut,Vector3f[2] hitbox,ObjectState!B state,bool s
 	auto position=boxCenter([hitbox[0],Vector3f(hitbox[1].x,hitbox[1].y,hitbox[0].z)]);
 	auto size=boxSize(hitbox);
 	auto scale=max(size.x,size.y);
-	if(soundEffect) playSoundAt("elet",position,state,2.0f);
+	if(soundEffect) playSoundAt("elet",position,state);
 	state.addEffect(TeleportEffect!B(isOut,position,scale,size.z));
 	state.emitParticles!sparkleParticles(hitbox,size.length,63);
 }
@@ -12285,7 +12284,7 @@ void animateLevelUp(B)(Vector3f[2] hitbox,ObjectState!B state,bool soundEffect=t
 	auto position=boxCenter([hitbox[0],Vector3f(hitbox[1].x,hitbox[1].y,hitbox[0].z)]);
 	auto size=boxSize(hitbox);
 	auto scale=max(size.x,size.y);
-	if(soundEffect) playSoundAt("puvl",position,state,2.0f);
+	if(soundEffect) playSoundAt("puvl",position,state);
 	state.addEffect(LevelUpEffect!B(position,scale,size.z));
 	// TODO: is there a particle effect at all?
 	state.emitParticles!sparkleParticles(hitbox,0.5f*size.length,31);
@@ -12299,7 +12298,7 @@ void animateLevelDown(B)(Vector3f[2] hitbox,ObjectState!B state,bool soundEffect
 	auto position=boxCenter([Vector3f(hitbox[0].x,hitbox[0].y,hitbox[1].z),hitbox[1]]);
 	auto size=boxSize(hitbox);
 	auto scale=max(size.x,size.y);
-	if(soundEffect) playSoundAt("ddog",position,state,2.0f); // TODO: correct?
+	if(soundEffect) playSoundAt("ddog",position,state); // TODO: correct?
 	state.addEffect(LevelDownEffect!B(position,scale,size.z));
 	// TODO: is there a particle effect?
 }
@@ -12366,7 +12365,7 @@ bool guardian(B)(int side,SacSpell!B spell,int target,ObjectState!B state){
 enum doubleSpeedUpDelay=cast(int)(0.2f*updateFPS); // 200ms
 
 bool speedUp(B)(ref MovingObject!B object,SacSpell!B spell,float duration,ObjectState!B state){
-	playSoundAt("pups",object.id,state,2.0f);
+	playSoundAt("pups",object.id,state);
 	object.creatureStats.effects.numSpeedUps+=1;
 	if(object.creatureStats.effects.speedUpFrame==-1)
 		object.creatureStats.effects.speedUpFrame=state.frame;
@@ -12392,7 +12391,7 @@ bool castHeal(B)(int creature,ManaDrain!B manaDrain,int side,SacSpell!B spell,Ob
 enum healSpeed=240.0f;
 bool heal(B)(ref MovingObject!B object,int side,SacSpell!B spell,ObjectState!B state){
 	if(!object.canHeal(state)) return false;
-	playSoundAt("laeh",object.id,state,2.0f);
+	playSoundAt("laeh",object.id,state);
 	auto amount=spell.amount==float.infinity?object.creatureStats.maxHealth:spell.amount;
 	auto duration=amount==float.infinity?int.max:cast(int)ceil(amount/healSpeed*updateFPS);
 	auto healthRegenerationPerFrame=amount==float.infinity?healSpeed/updateFPS:amount/duration;
@@ -12429,7 +12428,7 @@ bool lightning(B)(int wizard,int side,OrderTarget start,OrderTarget end,SacSpell
 		end.position=endCenter;
 	}
 	if(spell.tag==SpellTag.cloudkill) playSoundAt("fdlc",start.position,state); // (SoundType.lightning when the bolt hits, see updateLightning)
-	else playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state,4.0f);
+	else playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state);
 	auto lightning=Lightning!B(wizard,side,start,end,spell,damageMod,0);
 	foreach(ref bolt;lightning.bolts)
 		bolt.changeShape(state);
@@ -12445,7 +12444,7 @@ bool castWrath(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState!
 
 bool wrath(B)(int wizard,int side,Vector3f position,OrderTarget target,SacSpell!B spell,ObjectState!B state){
 	target.position=target.center(state);
-	auto soundId=playSoundAt("shtr",position,state,4.0f);
+	auto soundId=playSoundAt("shtr",position,state);
 	auto velocity=Vector3f(0.0f,0.0f,0.0f);
 	state.addEffect(withSound(Wrath!B(wizard,side,position,velocity,target,spell),soundId));
 	return true;
@@ -12472,7 +12471,7 @@ bool castFireball(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectSta
 }
 
 bool fireball(B)(Fireball!B fireball,ObjectState!B state){
-	fireball.soundId=playSpellSoundTypeAt(SoundType.fireball,fireball.position,state,4.0f);
+	fireball.soundId=playSpellSoundTypeAt(SoundType.fireball,fireball.position,state);
 	state.addEffect(fireball);
 	return true;
 }
@@ -12501,7 +12500,7 @@ bool castRock(B)(int wizard,int target,ManaDrain!B manaDrain,SacSpell!B spell,in
 }
 
 bool rock(B)(Rock!B rock,ObjectState!B state){
-	playSoundAt("tlep",rock.position,state,4.0f);
+	playSoundAt("tlep",rock.position,state);
 	animateEmergingRock(rock,state);
 	addEmergingScar(rock.spell,rock.position,state); // original: RockRun
 	state.addEffect(rock);
@@ -12564,7 +12563,6 @@ bool etherealForm(B)(ref MovingObject!B object,SacSpell!B spell,ObjectState!B st
 	return true;
 }
 
-enum fireformGain=4.0f;
 bool castFireform(B)(ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	if(!state.movingObjectById!((ref obj){
 		if(obj.creatureStats.effects.shieldBlocked) return false;
@@ -12572,7 +12570,7 @@ bool castFireform(B)(ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,Obje
 		obj.creatureStats.effects.fireform=true;
 		return true;
 	},()=>false)(manaDrain.wizard)) return false;
-	playSoundAt("1ngi",manaDrain.wizard,state,fireformGain);
+	playSoundAt("1ngi",manaDrain.wizard,state);
 	state.addEffect(FireformCasting!B(manaDrain,spell,0,castingTime));
 	return true;
 }
@@ -12583,7 +12581,6 @@ bool fireform(B)(ref MovingObject!B object,SacSpell!B spell,ObjectState!B state,
 	return true;
 }
 
-enum protectiveSwarmGain=1.0f;
 bool castProtectiveSwarm(B)(ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	if(!state.movingObjectById!((ref obj){
 		if(obj.creatureStats.effects.shieldBlocked) return false;
@@ -12603,7 +12600,6 @@ bool protectiveSwarm(B)(ProtectiveSwarm!B protectiveSwarm,ObjectState!B state){
 	return true;
 }
 
-enum airShieldGain=2.0f;
 bool castAirShield(B)(ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	if(!state.movingObjectById!((ref object){
 		if(object.creatureStats.effects.shieldBlocked) return false;
@@ -12611,7 +12607,7 @@ bool castAirShield(B)(ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,Obj
 		return true;
 	},()=>false)(manaDrain.wizard)) return false;
 	auto airShield=AirShield!B(manaDrain.wizard,spell);
-	playSoundAt("dhsa",manaDrain.wizard,state,airShieldGain);
+	playSoundAt("dhsa",manaDrain.wizard,state);
 	state.addEffect(AirShieldCasting!B(manaDrain,castingTime,move(airShield)));
 	return true;
 }
@@ -12622,7 +12618,7 @@ bool airShield(B)(AirShield!B airShield,ObjectState!B state){
 		object.creatureStats.effects.airShield=true;
 		return true;
 	},()=>false)(airShield.target)) return false;
-	playSoundAt("dhsa",airShield.target,state,airShieldGain);
+	playSoundAt("dhsa",airShield.target,state);
 	state.addEffect(move(airShield));
 	return true;
 }
@@ -12632,7 +12628,6 @@ bool castFreeze(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState
 	state.addEffect(FreezeCasting!B(manaDrain,spell,target));
 	return true;
 }
-enum freezeGain=4.0f;
 bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	// original: sac doctors in a ritual reject paralysis (FSM event 24), so the ice shatters at once
 	// (FreezeSpellRun 0x4217c0 with 0x421630). updateFreeze shatters it on the next frame.
@@ -12655,7 +12650,7 @@ bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B sta
 		return cast(int)ceil(updateFPS*duration);
 	},()=>-1)(target);
 	if(duration==-1) return false;
-	playSoundAt("3zrf",target,state,freezeGain);
+	playSoundAt("3zrf",target,state);
 	state.addEffect(Freeze!B(target,spell,wizard,side,duration));
 	return true;
 }
@@ -12685,11 +12680,10 @@ bool castRingsOfFire(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,Object
 	state.addEffect(RingsOfFireCasting!B(manaDrain,spell,target));
 	return true;
 }
-enum ringsOfFireGain=4.0f;
 bool ringsOfFire(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	if(!state.movingObjectById!((ref obj)=>obj.creatureStats.effects.ringsOfFire,()=>false)(target)) return false;
 	auto duration=cast(int)ceil(updateFPS*spell.duration);
-	playSoundAt("malf",target,state,ringsOfFireGain);
+	playSoundAt("malf",target,state);
 	state.addEffect(RingsOfFire!B(target,spell,wizard,side,duration));
 	return true;
 }
@@ -12702,10 +12696,9 @@ bool castSlime(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,int castingT
 	state.addEffect(SlimeCasting!B(manaDrain,spell,target,castingTime));
 	return true;
 }
-enum slimeGain=4.0f;
 bool slime(B)(int target,SacSpell!B spell,ObjectState!B state){
 	auto duration=state.movingObjectById!((ref obj,state){
-		playSpellSoundTypeAt(SoundType.slime,target,state,slimeGain);
+		playSpellSoundTypeAt(SoundType.slime,target,state);
 		obj.animateSlimeTransition(state);
 		obj.creatureStats.effects.numSlimes+=1;
 		auto duration=(obj.isWizard?0.25f:1000.0f/obj.creatureStats.maxHealth)*spell.duration;
@@ -12746,10 +12739,9 @@ Vine spawnVine(B)(Vector3f[2] hitbox,ObjectState!B state){
 	base.z=state.getHeight(base);
 	return spawnVine(base,target,scale,state);
 }
-enum graspingVinesGain=4.0f;
 bool graspingVines(B)(int target,SacSpell!B spell,ObjectState!B state){
 	auto durationPositionHitbox=state.movingObjectById!((ref obj,state){
-		playSoundAt("toor",obj.position,state,graspingVinesGain);
+		playSoundAt("toor",obj.position,state);
 		auto position=obj.position, hitbox=obj.hitbox;
 		if(isHitboxFlying(position,hitbox,state)) return tuple(-1,Vector3f.init,(Vector3f[2]).init);
 		obj.creatureStats.effects.numVines+=1;
@@ -12798,7 +12790,7 @@ bool rainbow(B)(int side,OrderTarget origin,OrderTarget target,SacSpell!B spell,
 bool castChainLightning(B)(int side,int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState!B state){
 	if(!state.isValidTarget(target)) return false;
 	auto center=state.objectReadById!(.center)(target);
-	playSpellSoundTypeAt(SoundType.lightning,center,state,4.0f);
+	playSpellSoundTypeAt(SoundType.lightning,center,state);
 	auto orderTarget=OrderTarget(state.targetTypeFromId(target),target,center);
 	state.addEffect(ChainLightningCasting!B(side,orderTarget,manaDrain,spell));
 	return true;
@@ -12886,7 +12878,7 @@ bool castDragonfire(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,int cas
 }
 bool dragonfire(B)(Dragonfire!B dragonfire,ObjectState!B state){
 	dragonfire.addTarget(dragonfire.target.id);
-	dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state,dragonfireGain);
+	dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state);
 	dragonfire.launchSoundId=playSoundAt("5ifd",dragonfire.position,state);
 	state.addEffect(dragonfire);
 	return true;
@@ -12901,7 +12893,7 @@ bool castSoulWind(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectSta
 	auto direction=cross(Vector3f(0.0f,0.0f,1.0f),soulPosition-position).normalized;
 	auto targetVelocity=0.75f*(soulPosition-position).length*direction;
 	//auto targetVelocity=Vector3f(0.0f,0.0f,0.0f);
-	auto soundId=playSpellSoundTypeAt(SoundType.fireball,position,state,soulWindGain);
+	auto soundId=playSpellSoundTypeAt(SoundType.fireball,position,state);
 	auto soulWind=SoulWind!B(target,manaDrain.wizard,spell,position,position,targetVelocity);
 	soulWind.soundId=soundId;
 	state.addEffect(SoulWindCasting!B(manaDrain,soulWind));
@@ -12915,7 +12907,7 @@ bool soulWind(B)(SoulWind!B soulWind,ObjectState!B state){
 bool castExplosion(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	ExplosionEffect[5] effects;
 	effects[0].position=position;
-	playSoundAt("malf",position,state,4.0f);
+	playSoundAt("malf",position,state);
 	foreach(ref effect;effects[1..$]){
 		auto offset=state.uniformDisk(Vector2f(0.0f,0.0f),spell.effectRange);
 		effect.position=position+Vector3f(offset.x,offset.y,0.0f);
@@ -12934,7 +12926,7 @@ bool explosion(B,size_t n)(int attacker,int side,ref ExplosionEffect[n] effects,
 	foreach(ref effect;effects){
 		animateAsh(effect.position,state,150);
 		animateDebris(effect.position,state,15);
-		explosionAnimation(effect.position+Vector3f(0.0f,0.0f,effect.maxRadius),state,1.75f);
+		explosionAnimation(effect.position+Vector3f(0.0f,0.0f,effect.maxRadius),state);
 		animateFireballExplosion!10(effect.position,state,2.0f);
 		addExplosionScar(spell,effect.position,state); // original: PyroExplosionRun
 		static bool callback(int target,int attacker,int side,ObjectState!B state){
@@ -13057,7 +13049,7 @@ Vector3f frozenGroundSnowballCastingPosition(B)(ref MovingObject!B obj,float pro
 bool castFrozenGround(B)(Vector3f target,ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
 	if(isNaN(target.x)) return false;
 	target.z=state.getHeight(target);
-	playSpellSoundTypeAt(SoundType.convertRevive,manaDrain.wizard,state,1.0f);
+	playSpellSoundTypeAt(SoundType.convertRevive,manaDrain.wizard,state);
 	auto positionSide=state.movingObjectById!((obj,state)=>tuple(obj.frozenGroundSnowballCastingPosition(0.0f,state),obj.side),function Tuple!(Vector3f,int){ assert(0); })(manaDrain.wizard,state);
 	auto position=positionSide[0],side=positionSide[1];
 	auto frozenGroundSnowball=makeFrozenGroundSnowball(manaDrain.wizard,side,position,Vector3f(0.0f,0.0f,0.0f),spell,state);
@@ -13065,7 +13057,7 @@ bool castFrozenGround(B)(Vector3f target,ManaDrain!B manaDrain,SacSpell!B spell,
 	return true;
 }
 void frozenGround(B)(int wizard,int side,Vector3f center,SacSpell!B spell,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.freeze,center,state,4.0f);
+	playSpellSoundTypeAt(SoundType.freeze,center,state);
 	state.addEffect(FrozenGround!B(wizard,side,center,spell));
 }
 
@@ -13079,7 +13071,7 @@ bool castFirewall(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B
 	auto direction=Vector2f(-casterDirection.y,casterDirection.x);
 	if(direction.lengthsqr>0.001^^2) direction=direction.normalized;
 	else direction=rotate(facingQuaternion(casterFacing),Vector3f(0.0f,1.0f,0.0f));
-	playSoundAt("2ngi",manaDrain.wizard,state,firewallGain);
+	playSoundAt("2ngi",manaDrain.wizard,state);
 	state.addEffect(FirewallCasting!B(manaDrain,Firewall!B(manaDrain.wizard,side,position,direction,spell)));
 	return true;
 }
@@ -13098,7 +13090,7 @@ bool castWailingWall(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpel
 	auto direction=Vector2f(-casterDirection.y,casterDirection.x);
 	if(direction.lengthsqr>0.001^^2) direction=direction.normalized;
 	else direction=rotate(facingQuaternion(casterFacing),Vector3f(0.0f,1.0f,0.0f));
-	playSoundAt("lwwc",manaDrain.wizard,state,wailingWallGain);
+	playSoundAt("lwwc",manaDrain.wizard,state);
 	state.addEffect(WailingWallCasting!B(manaDrain,WailingWall!B(manaDrain.wizard,side,position,direction,spell)));
 	return true;
 }
@@ -13117,7 +13109,7 @@ bool castVinewall(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B
 	auto direction=Vector2f(-casterDirection.y,casterDirection.x);
 	if(direction.lengthsqr>0.001^^2) direction=direction.normalized;
 	else direction=rotate(facingQuaternion(casterFacing),Vector3f(0.0f,1.0f,0.0f));
-	playSoundAt("toor",manaDrain.wizard,state,vinewallGain);
+	playSoundAt("toor",manaDrain.wizard,state);
 	state.addEffect(VinewallCasting!B(manaDrain,Vinewall!B(manaDrain.wizard,side,position,direction,spell)));
 	return true;
 }
@@ -13136,7 +13128,7 @@ bool castWallOfSpikes(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpe
 	auto direction=Vector2f(-casterDirection.y,casterDirection.x);
 	if(direction.lengthsqr>0.001^^2) direction=direction.normalized;
 	else direction=rotate(facingQuaternion(casterFacing),Vector3f(0.0f,1.0f,0.0f));
-	playSoundAt("ukps",manaDrain.wizard,state,wallOfSpikesGain);
+	playSoundAt("ukps",manaDrain.wizard,state);
 	state.addEffect(WallOfSpikesCasting!B(manaDrain,WallOfSpikes!B(manaDrain.wizard,side,position,direction,spell)));
 	return true;
 }
@@ -13155,7 +13147,7 @@ bool castFence(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B sp
 	auto direction=Vector2f(-casterDirection.y,casterDirection.x);
 	if(direction.lengthsqr>0.001^^2) direction=direction.normalized;
 	else direction=rotate(facingQuaternion(casterFacing),Vector3f(0.0f,1.0f,0.0f));
-	playSpellSoundTypeAt(SoundType.lightning,position,state,fenceGain);
+	playSpellSoundTypeAt(SoundType.lightning,position,state);
 	state.addEffect(FenceCasting!B(manaDrain,Fence!B(manaDrain.wizard,side,position,direction,spell)));
 	return true;
 }
@@ -13201,7 +13193,7 @@ bool castBlindRage(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectSt
 }
 
 bool blindRage(B)(BlindRage!B blindRage,ObjectState!B state){
-	//playSoundAt("dnhr",blindRage.position,state,blindRageGain);
+	//playSoundAt("dnhr",blindRage.position,state);
 	blindRage.status=BlindRageStatus.flying;
 	blindRage.frame=0;
 	state.addEffect(blindRage);
@@ -13246,7 +13238,7 @@ CharmSpirit!B makeCharmSpirit(B)(ref Charm!B charm,ObjectState!B state){
 }
 
 Charm!B makeCharm(B)(int wizard,OrderTarget target,SacSpell!B spell,ObjectState!B state){
-	//playSoundAt("mhcc",target.center(state),state,charmGain);
+	//playSoundAt("mhcc",target.center(state),state);
 	auto positionSide=state.movingObjectById!((obj,state)=>tuple(obj.center,obj.side),function Tuple!(Vector3f,int){ assert(0); })(wizard,state);
 	auto position=positionSide[0],side=positionSide[1];
 	auto charm=Charm!B(wizard,side,position,target,spell);
@@ -13276,7 +13268,7 @@ bool castCharm(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState!
 bool charm(B)(Charm!B charm,ObjectState!B state){
 	if(!charm.target.id||!state.isValidTarget(charm.target.id)) return false;
 	charm.frame=0;
-	//playSoundAt("mhcs",charm.position,state,charmGain);
+	//playSoundAt("mhcs",charm.position,state);
 	charm.status=CharmStatus.flying;
 	state.movingObjectById!((ref obj){ ++obj.creatureStats.effects.numCharms; },(){})(charm.target.id);
 	state.addEffect(move(charm));
@@ -13303,13 +13295,13 @@ bool castDeath(B)(OrderTarget target,ManaDrain!B manaDrain,SacSpell!B spell,Obje
 	auto positionFacingSide=state.movingObjectById!((obj,target,state)=>tuple(obj.deathCastingPosition(target,state).expand,obj.side),function Tuple!(Vector3f,float,int){ assert(0); })(manaDrain.wizard,target,state);
 	auto position=positionFacingSide[0],facing=positionFacingSide[1],side=positionFacingSide[2];
 	auto death=Death!B(manaDrain.wizard,side,position,facing,spell);
-	playSoundAt("hted",position+Vector3f(0.0f,0.0f,Death!B.soundHeight),state,deathGain);
+	playSoundAt("hted",position+Vector3f(0.0f,0.0f,Death!B.soundHeight),state);
 	state.addEffect(DeathCasting!B(manaDrain,death));
 	return true;
 }
 
 bool death(B)(Death!B death,ObjectState!B state){
-	//playSoundAt("dnhr",death.position,state,deathGain);
+	//playSoundAt("dnhr",death.position,state);
 	death.status=DeathStatus.walking;
 	death.frame=death.frame%death.numWalkFrames;
 	state.addEffect(death);
@@ -13328,7 +13320,6 @@ bool volcano(B)(Volcano!B volcano,ObjectState!B state){
 	return true;
 }
 
-enum meanstalksGain=4.0f;
 bool meanstalkGroundPositionOK(B)(ref Vector3f position,ObjectState!B state){
 	position.z=state.getHeight(position);
 	static void block(ref ProximityEntry entry,ObjectState!B state,Vector3f* position,bool* blocked){
@@ -13414,7 +13405,7 @@ bool castMeanstalks(B)(int side,Vector3f center,ManaDrain!B manaDrain,SacSpell!B
 		vine.timer=cast(int)(spell.duration*updateFPS);
 		meanstalkCurveSetup(vine);
 		meanstalks.vines[meanstalks.numVines++]=vine;
-		playSoundAt("akts",position,state,meanstalksGain);
+		playSoundAt("akts",position,state);
 		animateMeanstalkSpawn(position,state);
 		addSpellScar(spellScar(spell,"tscr","krce"),position,state); // original: DivineRetributionStart
 	}
@@ -13436,7 +13427,7 @@ bool castTornado(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B 
 	foreach(ref phase;tornado.wobblePhases) phase=state.uniform!"[)"(-pi!float,pi!float);
 	tornado.timer=cast(int)(spell.duration*updateFPS);
 	tornado.updateCurve();
-	tornado.startSoundId=playSoundAt("snrt",position,state,tornadoGain);
+	tornado.startSoundId=playSoundAt("snrt",position,state);
 	state.addEffect(TornadoCasting!B(manaDrain,move(tornado),castingTime));
 	return true;
 }
@@ -13469,14 +13460,14 @@ Vector3f getShotDirectionWithGravity(B)(float accuracy,Vector3f position,Vector3
 }
 
 bool brainiacShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("snrb",position,state,4.0f);
+	auto soundId=playSoundAt("snrb",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(BrainiacProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
 }
 
 bool shrikeShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("krhs",position,state,4.0f);
+	auto soundId=playSoundAt("krhs",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(ShrikeProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13489,22 +13480,22 @@ bool locustShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 }
 
 bool spitfireShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("6abf",position,state,4.0f);
+	auto soundId=playSoundAt("6abf",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(SpitfireProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
 }
 
 bool gargoyleShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	playSoundAt("4tps",position,state,2.0f);
-	auto soundId=playSoundAt("2tlp",position,state,2.0f);
+	playSoundAt("4tps",position,state);
+	auto soundId=playSoundAt("2tlp",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(GargoyleProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
 }
 
 bool earthflingShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("4tps",position,state,4.0f);
+	auto soundId=playSoundAt("4tps",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	auto rotationSpeed=2*pi!float*state.uniform(0.2f,0.8f)/updateFPS;
 	auto rotationAxis=state.uniformDirection();
@@ -13514,14 +13505,14 @@ bool earthflingShoot(B)(int attacker,int side,int intendedTarget,float accuracy,
 }
 
 bool flameMinionShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSpellSoundTypeAt(SoundType.fireball,position,state,4.0f);
+	auto soundId=playSpellSoundTypeAt(SoundType.fireball,position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(FlameMinionProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
 }
 
 bool fallenShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("2tim",position,state,2.0f);
+	auto soundId=playSoundAt("2tim",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	auto projectile=FallenProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack,0,SwarmStatus.flying);
 	projectile.addBugs(state);
@@ -13534,7 +13525,7 @@ void sylphLoad(B)(int attacker,ObjectState!B state){
 	state.addEffect(SylphEffect!B(attacker));
 }
 bool sylphShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSpellSoundTypeAt(SoundType.bow,position,state,2.0f);
+	auto soundId=playSpellSoundTypeAt(SoundType.bow,position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(SylphProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
@@ -13544,14 +13535,14 @@ void rangerLoad(B)(int attacker,ObjectState!B state){
 	state.addEffect(RangerEffect!B(attacker));
 }
 bool rangerShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSpellSoundTypeAt(SoundType.bow,position,state,2.0f);
+	auto soundId=playSpellSoundTypeAt(SoundType.bow,position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(RangerProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
 }
 
 bool necrylShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("nlws",position,state,4.0f);
+	auto soundId=playSoundAt("nlws",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(NecrylProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13573,7 +13564,7 @@ bool poison(B)(ref MovingObject!B obj,SacSpell!B rangedAttack,bool infectuous,in
 }
 
 bool scarabShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("srcs",position,state,4.0f);
+	auto soundId=playSoundAt("srcs",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(ScarabProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13581,7 +13572,7 @@ bool scarabShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 
 bool basiliskShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f[2] positions,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
 	auto center=boxCenter(positions);
-	auto soundId=playSoundAt("ssab",center,state,4.0f);
+	auto soundId=playSoundAt("ssab",center,state);
 	auto direction=getShotDirection(accuracy,positions[1],target,rangedAttack,state);
 	state.addEffect(withSound(BasiliskProjectile!B(attacker,side,intendedTarget,positions,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13612,14 +13603,14 @@ bool petrify(B)(ref MovingObject!B obj,int attackingSide,SacSpell!B rangedAttack
 }
 
 bool tickfernoShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("1sal",position,state,4.0f);
+	auto soundId=playSoundAt("1sal",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(TickfernoProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range,position),soundId));
 	return true;
 }
 
 bool vortickShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("2xtv",position,state,4.0f);
+	auto soundId=playSoundAt("2xtv",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(VortickProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13630,9 +13621,8 @@ bool spawnVortex(B)(int side,Vector3f position,SacSpell!B rangedAttack,ObjectSta
 	return true;
 }
 
-enum pushbackGain=4.0f;
 bool squallShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("slqs",position,state,4.0f);
+	auto soundId=playSoundAt("slqs",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(SquallProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13649,10 +13639,10 @@ bool pushback(B)(int creature,Vector3f direction,int attackingSide,SacSpell!B ra
 }
 
 void flummoxLoad(B)(int attacker,ObjectState!B state){
-	// playSoundAt("walc",attacker,state,2.0f);
+	// playSoundAt("walc",attacker,state);
 }
 bool flummoxShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("3tps",position,state,4.0f);
+	auto soundId=playSoundAt("3tps",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	auto rotationSpeed=2*pi!float*state.uniform(0.05f,0.2f)/updateFPS;
 	auto rotationAxis=state.uniformDirection();
@@ -13662,7 +13652,7 @@ bool flummoxShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vec
 }
 
 bool pyromaniacShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("5abf",position,state,2.0f);
+	auto soundId=playSoundAt("5abf",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(PyromaniacRocket!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -13690,7 +13680,7 @@ Vector3f[2] gnomeHitParticlesReach(B)(Vector3f position){ return grownBox(positi
 }
 
 bool gnomeShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	playSoundAt("thsg",position,state,2.0f);
+	playSoundAt("thsg",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	static bool filter(ref ProximityEntry entry,int id,ObjectState!B state){ return entry.id!=id&&state.isValidTarget(entry.id); }
 	auto end=state.collideRay!filter(position,direction,rangedAttack.range,attacker,state);
@@ -13703,51 +13693,47 @@ bool gnomeShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vecto
 }
 
 bool deadeyeShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("hsed",position,state,2.0f);
+	auto soundId=playSoundAt("hsed",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(PoisonDart!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
 }
 
-enum mutantShootGain=4.0f;
 void mutantLoad(B)(int attacker,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.gut,attacker,state,mutantShootGain);
+	playSpellSoundTypeAt(SoundType.gut,attacker,state);
 }
 bool mutantShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSpellSoundTypeAt(SoundType.mutant,position,state,mutantShootGain);
+	auto soundId=playSpellSoundTypeAt(SoundType.mutant,position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(MutantProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
 }
 
-enum abominationShootGain=4.0f;
 void abominationLoad(B)(int attacker,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.gut,attacker,state,abominationShootGain);
+	playSpellSoundTypeAt(SoundType.gut,attacker,state);
 }
 bool abominationShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("tugt",position,state,abominationShootGain);
+	auto soundId=playSoundAt("tugt",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(AbominationProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
 }
 
-enum bombardShootGain=4.0f;
 void bombardLoad(B)(int attacker,ObjectState!B state){
-	playSoundAt("walc",attacker,state,bombardShootGain);
+	playSoundAt("walc",attacker,state);
 }
 bool bombardShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("lfni",position,state,bombardShootGain);
+	auto soundId=playSoundAt("lfni",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(BombardProjectile!B(attacker,side,intendedTarget,position,direction*rangedAttack.speed,rangedAttack),soundId));
 	return true;
 }
 
-enum flurryShootGain=4.0f;
 void flurryLoad(B)(int attacker,ObjectState!B state){
-	// playSoundAt("walc",attacker,state,flurryShootGain);
+	// playSoundAt("walc",attacker,state);
 }
 bool flurryShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("thsv",position,state,4.0f);
+	auto soundId=playSoundAt("thsv",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,rangedAttack,state);
 	auto rotationSpeed=2*pi!float*state.uniform(0.2f,0.8f)/updateFPS;
 	auto rotationAxis=state.uniformDirection();
@@ -13757,10 +13743,9 @@ bool flurryShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 }
 
 
-enum boulderdashShootGain=4.0f;
 enum boulderdashSplitDistance=60.0f; // TODO: ok?
 bool boulderdashShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("6tps",position,state,boulderdashShootGain);
+	auto soundId=playSoundAt("6tps",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	auto rotationSpeed=2*pi!float*state.uniform(0.2f,0.8f)/updateFPS;
 	auto rotationAxis=state.uniformDirection();
@@ -13777,7 +13762,7 @@ bool boulderdashShoot(B)(int attacker,int side,int intendedTarget,float accuracy
 }
 
 void warmongerLoad(B)(int attacker,ObjectState!B state){
-	playSoundAt("esuf",attacker,state,2.0f);
+	playSoundAt("esuf",attacker,state);
 	// TODO: actually light fuse
 }
 bool warmongerShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
@@ -13817,7 +13802,7 @@ bool warmongerShootSingle(B)(int attacker,int side,int intendedTarget,float accu
 }
 
 void styxLoad(B)(int attacker,ObjectState!B state){
-	playSoundAt("esuf",attacker,state,2.0f);
+	playSoundAt("esuf",attacker,state);
 	// TODO: actually light fuse
 }
 bool styxShoot(B)(int attacker,int side,int target,float accuracy,Vector3f position,Vector3f targetPosition,SacSpell!B rangedAttack,ObjectState!B state){
@@ -13826,21 +13811,21 @@ bool styxShoot(B)(int attacker,int side,int target,float accuracy,Vector3f posit
 }
 
 bool phoenixShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("xnhp",position,state,4.0f);
+	auto soundId=playSoundAt("xnhp",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(PhoenixProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range,position),soundId));
 	return true;
 }
 
 bool silverbackShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("gxtv",position,state,4.0f);
+	auto soundId=playSoundAt("gxtv",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(SilverbackProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
 }
 
 bool hellmouthShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("smlh",position,state,4.0f);
+	auto soundId=playSoundAt("smlh",position,state);
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	auto projectile=HellmouthProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range);
 	projectile.locations[]=position;
@@ -13850,7 +13835,7 @@ bool hellmouthShoot(B)(int attacker,int side,int intendedTarget,float accuracy,V
 }
 
 bool rhinokShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
-	auto soundId=playSoundAt("1rkq",position,state,4.0f); // TODO: correct?
+	auto soundId=playSoundAt("1rkq",position,state); // TODO: correct?
 	auto direction=getShotDirection(accuracy,position,target,rangedAttack,state);
 	state.addEffect(withSound(RhinokProjectile!B(attacker,side,intendedTarget,position,direction,rangedAttack,rangedAttack.range),soundId));
 	return true;
@@ -15308,7 +15293,7 @@ bool rockForm(B)(ref MovingObject!B object,ObjectState!B state){
 	object.setCreatureState(state);
 	if(object.animationState==AnimationState.stance2)
 		object.animationState=AnimationState.stance1;
-	playSoundAt("tlep",object.id,state,2.0f);
+	playSoundAt("tlep",object.id,state);
 	auto hbox=object.sacObject.hitbox(Quaternionf.identity(),object.scale,object.animationState,0);
 	auto scale=0.55f*(object.hitbox[1]-object.hitbox[0]).length;
 	state.addEffect(RockForm!B(object.id,scale));
@@ -15334,7 +15319,7 @@ bool stealth(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureStats.effects.stealth) return false;
 	object.clearOrderQueue(state);
 	object.creatureStats.effects.stealth=true;
-	playSoundAt("tlts",object.id,state,2.0f);
+	playSoundAt("tlts",object.id,state);
 	state.addEffect(Stealth!B(object.id));
 	return true;
 }
@@ -15348,7 +15333,7 @@ bool lifeShieldBlocked(B)(ref MovingObject!B object){
 bool lifeShield(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B state){
 	if(object.lifeShieldBlocked) return false;
 	object.creatureStats.effects.lifeShield=true;
-	playSoundAt("ahsl",object.id,state,2.0f);
+	playSoundAt("ahsl",object.id,state);
 	state.addEffect(LifeShield!B(object.id,ability));
 	return true;
 }
@@ -15364,7 +15349,7 @@ bool divineSight(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B s
 }
 
 bool blightMitesShoot(B)(int creature,float accuracy,Vector3f position,Vector3f target,SacSpell!B ability,ObjectState!B state){
-	auto soundId=playSoundAt("ltim",position,state,4.0f);
+	auto soundId=playSoundAt("ltim",position,state);
 	foreach(i;0..10){
 		auto direction=getShotDirectionWithGravity(accuracy,position,target,ability,state);
 		direction+=0.2f*state.uniformDirection();
@@ -15396,7 +15381,7 @@ bool devourSoul(B)(ref MovingObject!B object,int soulId,SacSpell!B ability,Objec
 			return false;
 		soul.collectorId=obj.id;
 		soul.state=SoulState.devouring;
-		playSoundAt("ltss",obj.id,state,2.0f);
+		playSoundAt("ltss",obj.id,state);
 		soul.severSoul(state);
 		auto rbow=SacSpell!B.get(SpellTag.rainbow);
 		foreach(_;0..soul.number){
@@ -15432,7 +15417,7 @@ bool webPull(B)(ref MovingObject!B object,int target,SacSpell!B ability,ObjectSt
 bool cagePull(B)(ref MovingObject!B object,int target,SacSpell!B ability,ObjectState!B state){ return pull!(PullType.cagePull)(object,target,ability,state); }
 
 bool stickyBombShoot(B)(int creature,int side,float accuracy,Vector3f position,Vector3f target,SacSpell!B ability,ObjectState!B state){
-	auto soundId=playSoundAt("klab",position,state,4.0f);
+	auto soundId=playSoundAt("klab",position,state);
 	foreach(i;0..10){
 		auto direction=getShotDirectionWithGravity(accuracy,position,target,ability,state);
 		direction+=0.2f*state.uniformDirection();
@@ -15442,7 +15427,7 @@ bool stickyBombShoot(B)(int creature,int side,float accuracy,Vector3f position,V
 }
 
 bool oilShoot(B)(int creature,int side,float accuracy,Vector3f position,Vector3f target,SacSpell!B ability,ObjectState!B state){
-	auto soundId=playSoundAt("slio",position,state,4.0f);
+	auto soundId=playSoundAt("slio",position,state);
 	auto direction=getShotDirectionWithGravity(accuracy,position,target,ability,state);
 	state.addEffect(withSound(OilProjectile!B(creature,side,position,direction*ability.speed,ability),soundId));
 	return true;
@@ -15462,7 +15447,7 @@ bool quake(B)(int creature,int side,Vector3f position,SacSpell!B ability,ObjectS
 }
 
 void firewalkLoad(B)(int creature,ObjectState!B state){
-	playSoundAt("malf",creature,state,2.0f);
+	playSoundAt("malf",creature,state);
 	state.addEffect(FirewalkEffect(creature));
 }
 bool firewalk(B)(int creature,Vector3f targetPosition,SacSpell!B ability,ObjectState!B state){
@@ -15485,7 +15470,7 @@ bool rendShoot(B)(int attacker,int side,int target,float accuracy,Vector3f posit
 }
 
 bool haloOfEarth(B)(ref MovingObject!B object,SacSpell!B ability,ObjectState!B state){
-	playSoundAt("tlep",object.id,state,2.0f*haloOfEarthGain);
+	playSoundAt("tlep",object.id,state);
 	state.addEffect(HaloOfEarth!B(object.id,object.side,ability,true));
 	return true;
 }
@@ -16474,7 +16459,7 @@ enum ghostAlpha=0.36f;
 enum ghostEnergy=10.0f;
 
 void animateGhostTransition(B)(ref MovingObject!B wizard,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.lightning,wizard.id,state,2.0f);
+	playSpellSoundTypeAt(SoundType.lightning,wizard.id,state);
 	state.emitParticles!ghostTransitionParticles(wizard.hitbox,wizard.position);
 }
 Vector3f[2] ghostTransitionParticlesReach(B)(Vector3f[2] hitbox,Vector3f wizardPosition){ return grownBox(hitbox,2.0f*(95)/updateFPS); }
@@ -17759,7 +17744,7 @@ void updateSoul(B)(ref Soul!B soul, ObjectState!B state){
 				if(soul.creatureId==0) soul.preferredSide=-1;
 				soul.collectorId=pstate.collector;
 				soul.state=SoulState.collecting;
-				playSoundAt("rips",soul.collectorId,state,2.0f);
+				playSoundAt("rips",soul.collectorId,state);
 				if(auto wizard=state.getWizard(soul.collectorId))
 					wizard.souls+=soul.number;
 				soul.severSoul(state);
@@ -18707,7 +18692,7 @@ bool updateSacDocCarry(B)(ref SacDocCarry!B sacDocCarry,ObjectState!B state){
 								sacDoc.kill(state);
 								return false;
 							}
-							playSpellSoundTypeAt(SoundType.convertRevive,sacDoc.id,state,2.0f);
+							playSpellSoundTypeAt(SoundType.convertRevive,sacDoc.id,state);
 						}
 						if(--timer==0) if(!startMoving(sacDoc,*sacDocCarry,state)) return false;
 					}
@@ -19535,7 +19520,7 @@ int wrathCollisionTarget(B)(int side,Vector3f position,ObjectState!B state){
 }
 void wrathExplosion(B)(ref Wrath!B wrath,int target,ObjectState!B state){
 	wrath.status=WrathStatus.exploding;
-	playSoundAt("hhtr",wrath.position,state,4.0f);
+	playSoundAt("hhtr",wrath.position,state);
 	if(state.isValidTarget(target)) dealSpellDamage(target,wrath.spell,wrath.wizard,wrath.side,wrath.velocity,DamageMod.splash,state);
 	else target=0;
 	dealSplashSpellDamageAt(target,wrath.spell,wrath.spell.damageRange,wrath.wizard,wrath.side,wrath.position,DamageMod.none,state);
@@ -19723,7 +19708,7 @@ Vector3f[2] fireballExplosionParticlesReach(B)(Vector3f position,float scale_,in
 }
 
 void fireballExplosion(B)(ref Fireball!B fireball,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.explodingFireball,fireball.position,state,8.0f);
+	playSpellSoundTypeAt(SoundType.explodingFireball,fireball.position,state);
 	addExplosionScar(fireball.spell,fireball.position,state);
 	if(state.isValidTarget(target)){
 		dealSpellDamage(target,fireball.spell,fireball.wizard,fireball.side,fireball.velocity,DamageMod.ignite|DamageMod.splash,state);
@@ -19855,7 +19840,7 @@ int rockCollisionTarget(B)(int immuneId,int side,Vector3f position,ObjectState!B
 }
 
 void rockExplosion(B)(ref Rock!B rock,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.explodingRock,rock.position,state,8.0f);
+	playSpellSoundTypeAt(SoundType.explodingRock,rock.position,state);
 	if(state.isValidTarget(target)) dealSpellDamage(target,rock.spell,rock.wizard,rock.side,rock.velocity,DamageMod.none,state);
 	addRockShatterScar(rock.spell,rock.position,state);
 	state.emitParticles!rockExplosionParticles(rock.position);
@@ -20068,7 +20053,7 @@ void disperseBugs(B)(ref Swarm!B swarm,ObjectState!B state){
 }
 void swarmHit(B)(ref Swarm!B swarm,int target,ObjectState!B state){
 	swarm.status=SwarmStatus.dispersing;
-	playSoundAt("zzub",swarm.position,state,4.0f);
+	playSoundAt("zzub",swarm.position,state);
 	if(state.isValidTarget(target)){
 		dealSpellDamage(target,swarm.spell,swarm.wizard,swarm.side,swarm.velocity,DamageMod.splash,state);
 		static void hit(T)(ref T obj,Swarm!B *swarm,ObjectState!B state){
@@ -20226,7 +20211,7 @@ bool updateEtherealFormCasting(B)(ref EtherealFormCasting!B etherealFormCast,Obj
 	}
 }
 void animateEtherealFormTransition(B)(ref MovingObject!B wizard,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.lightning,wizard.id,state,2.0f);
+	playSpellSoundTypeAt(SoundType.lightning,wizard.id,state);
 	state.emitParticles!etherealFormTransitionParticles(wizard.hitbox);
 }
 @particleLifetime(63) @particleType(ParticleType.etherealFormSpark) void etherealFormTransitionParticles(B)(Vector3f[2] hitbox,ParticleContext!B state){
@@ -20369,7 +20354,7 @@ bool ignite(B)(ref MovingObject!B obj,float damage,int attacker,int side,ObjectS
 	obj.dealFireDamage(0.0f,damage,attacker,side,DamageMod.peirceShield|DamageMod.continuous|damageMod,state);
 	obj.spawnFireParticles(numParticles,state);
 	if(obj.creatureStats.effects.ignitionTime+updateFPS/3<state.frame)
-		playSoundAt("1ngi",obj.id,state,2.0f);
+		playSoundAt("1ngi",obj.id,state);
 	obj.creatureStats.effects.ignitionTime=state.frame;
 	return true;
 }
@@ -20484,7 +20469,7 @@ float bugDamage(B)(ref MovingObject!B obj,float damage,int attacker,int side,Vec
 	auto actualDamage=obj.dealSpellDamage(damage,attacker,side,attackDirection,DamageMod.none,state);
 	if(actualDamage){
 		if(obj.creatureStats.effects.buzzTime+updateFPS/3<state.frame)
-			playSpellSoundTypeAt(SoundType.swarm,obj.id,state,protectiveSwarmGain);
+			playSpellSoundTypeAt(SoundType.swarm,obj.id,state);
 		obj.creatureStats.effects.buzzTime=state.frame;
 	}
 	return actualDamage;
@@ -20632,7 +20617,7 @@ bool updateAirShield(B)(ref AirShield!B airShield,ObjectState!B state,int scaleF
 						object.creatureStats.effects.airShield=false;
 					}
 					state.movingObjectById!(removeAirShield,(){})(target);
-					playSoundAt("dhsa",target,state,airShieldGain);
+					playSoundAt("dhsa",target,state);
 					updateRenderMode(target,state);
 					return false;
 				}
@@ -20716,7 +20701,7 @@ bool updateFreeze(B)(ref Freeze!B freeze,ObjectState!B state){
 		bool frozen=state.movingObjectById!((ref obj)=>obj.creatureStats.effects.frozen,()=>false)(creature);
 		if(!frozen){
 			state.movingObjectById!((ref obj,state){
-				playSpellSoundTypeAt(SoundType.breakingIce,creature,state,freezeGain);
+				playSpellSoundTypeAt(SoundType.breakingIce,creature,state);
 				dealSpellDamage(obj,spell,wizard,side,Vector3f(0.0f,0.0f,1.0f),DamageMod.none,state);
 				auto hitbox=obj.sacObject.largeHitbox(obj.rotation,obj.scale,obj.animationState,obj.frame/updateAnimFactor);
 				hitbox[0]+=obj.position;
@@ -20786,7 +20771,7 @@ void removeRingsOfFire(B)(ref MovingObject!B obj,ObjectState!B state){
 	if(!obj.creatureStats.effects.ringsOfFire) return;
 	obj.creatureStats.effects.ringsOfFire=false;
 	foreach(i;0..3) animateRingsOfFire!false(obj,state);
-	playSpellSoundTypeAt!true(SoundType.disableRingsOfFire,obj.id,state,ringsOfFireGain);
+	playSpellSoundTypeAt!true(SoundType.disableRingsOfFire,obj.id,state);
 }
 
 bool updateRingsOfFire(B)(ref RingsOfFire!B ringsOfFire,ObjectState!B state){
@@ -20977,7 +20962,7 @@ bool updateGraspingVines(B)(ref GraspingVines!B graspingVines,ObjectState!B stat
 				active=false;
 				state.movingObjectById!((ref obj){
 					obj.creatureStats.effects.numVines-=1;
-					playSoundAt("dafr",obj.position,state,0.5f*graspingVinesGain);
+					playSoundAt("dafr",obj.position,state);
 				},(){})(creature);
 			}
 			lengthFactor=min(1.0f,lengthFactor+1.0f/float(growthTime));
@@ -21060,7 +21045,6 @@ void severSoul(B)(ref Soul!B soul,ObjectState!B state){
 	}
 }
 
-enum soulMoleGain=5.0f;
 bool updateSoulMolePosition(B)(ref SoulMole!B soulMole,ObjectState!B state,float speed=1.0f,bool casting=false){
 	loopSpellSoundAt(soulMole.soundId,SoundType.bore,soulMole.position,state);
 	setSoundPosition(soulMole.soulSoundId,soulMole.position,state);
@@ -21079,7 +21063,7 @@ bool updateSoulMolePosition(B)(ref SoulMole!B soulMole,ObjectState!B state,float
 				soulMole.animateSoulMole(oldPosition,state);
 				return true;
 			}
-			soulMole.soulSoundId=playSoundAt("ltss",oldPosition,state,soulMoleGain);
+			soulMole.soulSoundId=playSoundAt("ltss",oldPosition,state);
 			auto side=state.movingObjectById!((ref obj)=>obj.side,()=>-1)(soulMole.wizard);
 			state.soulById!((ref soul,side,state){
 				soul.severSoul(state);
@@ -21220,7 +21204,6 @@ Vector3f[2] rainbowHitParticlesReach(B)(Vector3f[2] hitbox){ return grownBox(hit
 	}
 }
 
-enum rainbowGain=2.0f;
 bool updateRainbow(B)(ref Rainbow!B rainbow,ObjectState!B state){
 	with(rainbow){
 		auto progress=float(frame+1)/travelFrames;
@@ -21287,7 +21270,7 @@ void animateChainLightningCasting(B)(ref MovingObject!B wizard,ObjectState!B sta
 }
 
 void chainLightningCastingEffect(B)(Vector3f start,Vector3f end,ObjectState!B state){
-	if(!state.uniform(4)) playSpellSoundTypeAt(SoundType.lightning,0.5f*(start+end),state,4.0f);
+	if(!state.uniform(4)) playSpellSoundTypeAt(SoundType.lightning,0.5f*(start+end),state);
 	auto effect=ChainLightningCastingEffect!B(start,end);
 	effect.bolt.changeShape!(0.5f)(state);
 	state.addEffect(effect);
@@ -21351,7 +21334,6 @@ void predictChainLightningTarget(B)(ref OrderTarget target,ref PositionPredictor
 	target.position=(1.0f-progress)*target.position+progress*predicted;
 }
 
-enum chainLightningGain=2.0f;
 bool updateChainLightning(B)(ref ChainLightning!B chainLightning,ObjectState!B state){
 	with(chainLightning){
 		auto progress=float(frame+1)/travelFrames;
@@ -21394,7 +21376,6 @@ bool updateAnimateDeadCasting(B)(ref AnimateDeadCasting!B animateDeadCasting,Obj
 	}
 }
 
-enum animateDeadGain=2.0f;
 void updateAnimateDeadCaster(B)(ref OrderTarget target,ObjectState!B state){
 	if(state.isValidTarget(target.id,TargetType.creature)){
 		auto cand=state.movingObjectById!((ref obj){
@@ -21427,9 +21408,9 @@ bool updateAnimateDead(B)(ref AnimateDead!B animateDead,ObjectState!B state){
 				animateDeadEffect(caster,creature,spell,state);
 			if(--soundTimer<=0){
 				if(state.isValidTarget(creature.id,TargetType.creature)){
-					soundTimer=playSoundAt!true("9cas",creature.id,state,animateDeadGain);
+					soundTimer=playSoundAt!true("9cas",creature.id,state);
 				}else{
-					soundTimer=playSoundAt!true("9cas",creature.position,state,animateDeadGain);
+					soundTimer=playSoundAt!true("9cas",creature.position,state);
 				}
 				soundTimer=state.uniform(soundTimer/3,soundTimer);
 			}
@@ -21527,7 +21508,7 @@ void animateErupt(B)(ref Erupt!B erupt,ObjectState!B state){
 			position.z=state.getGroundHeight(position);
 			auto debris=EruptDebris!B(position,velocity,rotationUpdate,Quaternionf.identity());
 			state.addEffect(debris);
-			if(state.uniform(5)==0) playSoundAt("lpxe",position,state,eruptGain0);
+			if(state.uniform(5)==0) playSoundAt("lpxe",position,state);
 			state.continueParticles!rockBurstParticles(erupt.particleEmitter2,position,15,0.6f,0.6f,95);
 			addEmergingScar(erupt.spell,position,state);
 		}
@@ -21573,7 +21554,7 @@ void eruptExplosion(B)(ref Erupt!B erupt,ObjectState!B state){
 		return false;
 	}
 	with(erupt){
-		playSoundAt("tpre",position,state,eruptGain2);
+		playSoundAt("tpre",position,state);
 		dealSplashSpellDamageAt!callback(0,spell,max(spell.effectRange,launchOuterRange+launchDepth),wizard,side,position,DamageMod.none,state,&erupt,state);
 		state.addEffect(ScreenShake(position,updateFPS/3,4.0f,100.0f));
 	}
@@ -21607,7 +21588,6 @@ Vector3f[2] eruptExplosionParticlesReach(B)(Vector3f position){ return grownBox(
 	}
 }
 
-enum eruptGain0=2.0f, eruptGain2=8.0f;
 bool updateErupt(B)(ref Erupt!B erupt,ObjectState!B state){
 	with(erupt){
 		loopSpellSoundAt(soundId0,SoundType.convertRevive,position,state);
@@ -21649,7 +21629,7 @@ bool updateEruptDebris(B)(ref EruptDebris!B eruptDebris,ObjectState!B state){
 		auto height=state.getGroundHeight(eruptDebris.position);
 		if(height>eruptDebris.position.z){
 			eruptDebris.position.z=height;
-			if(state.uniform(5)==0) playSoundAt("pmir",eruptDebris.position,state,1.0f);
+			if(state.uniform(5)==0) playSoundAt("pmir",eruptDebris.position,state);
 			if(!state.enableParticles) return false;
 			state.continueParticles!rockBurstParticles(eruptDebris.particleEmitter,eruptDebris.position,15,0.6f,0.6f,95);
 			state.continueParticles!dirtPuffParticles(eruptDebris.particleEmitter2,eruptDebris.position,4,0.25f,1.0f);
@@ -21961,7 +21941,7 @@ bool updateDragonfireTarget(B)(ref Dragonfire!B dragonfire,ObjectState!B state){
 				target=OrderTarget(TargetType.creature,newTarget,state.movingObjectById!((ref obj)=>obj.position,()=>Vector3f.init)(newTarget));
 				if(!dragonfire.addTarget(newTarget))
 					return false;
-				dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state,dragonfireGain);
+				dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state);
 				return true;
 			}else{
 				++unsuccessfulTries;
@@ -21991,7 +21971,7 @@ bool updateDragonfirePosition(B)(ref Dragonfire!B dragonfire,ObjectState!B state
 		}
 		collisionTargets!burn(hitbox,state,spell,wizard,side);
 		if(dragonfire.changeDirectionTowards(1.0f,dragonfire.side,state)){
-			dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state,dragonfireGain);
+			dragonfire.soundId=playSoundAt("2ifd",dragonfire.position,state);
 			if(target.id){
 				static bool callback(int target,int wizard,int side,ObjectState!B state){
 					setAblaze(target,updateFPS,false,0.0f,wizard,side,DamageMod.none,state);
@@ -22006,7 +21986,6 @@ bool updateDragonfirePosition(B)(ref Dragonfire!B dragonfire,ObjectState!B state
 	}
 }
 
-enum dragonfireGain=4.0f;
 bool updateDragonfire(B)(ref Dragonfire!B dragonfire,ObjectState!B state){
 	setSoundPosition(dragonfire.soundId,dragonfire.position,state);
 	setSoundPosition(dragonfire.launchSoundId,dragonfire.position,state);
@@ -22053,7 +22032,6 @@ void animateSoulWind(B)(ref SoulWind!B soulWind,Vector3f oldPosition,ObjectState
 		state.continueParticles!dustTrailParticles(soulWind.particleEmitter,oldPosition,soulWind.position,2,1.0f,0.3f);
 }
 
-enum soulWindGain=2.0f;
 bool updateSoulWindPosition(B)(ref SoulWind!B soulWind,ObjectState!B state){
 	static assert(soulWind.roundtripTime%4==0);
 	enum soulFrame=soulWind.roundtripTime/2;
@@ -22099,7 +22077,7 @@ bool updateSoulWindPosition(B)(ref SoulWind!B soulWind,ObjectState!B state){
 	auto targetPosition=targetLocation[0],targetVelocity=targetLocation[1];
 	if(isNaN(targetPosition.x)) return false;
 	if(soulWind.frame==soulFrame+1){
-		soulWind.soundId=playSpellSoundTypeAt(SoundType.fireball,oldPosition,state,soulWindGain);
+		soulWind.soundId=playSpellSoundTypeAt(SoundType.fireball,oldPosition,state);
 		auto side=state.movingObjectById!((ref obj)=>obj.side,()=>-1)(soulWind.wizard);
 		if(!state.soulById!((ref soul,side,state){
 			if(!soul.state.among(SoulState.normal,SoulState.emerging))
@@ -22130,7 +22108,7 @@ bool updateSoulWindPosition(B)(ref SoulWind!B soulWind,ObjectState!B state){
 }
 
 bool soulWindEffect(B)(OrderTarget start,OrderTarget end,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state,4.0f);
+	playSpellSoundTypeAt(SoundType.lightning,0.5f*(start.position+end.position),state);
 	auto soulWindEffect=SoulWindEffect(start,end,0);
 	foreach(ref bolt;soulWindEffect.bolts)
 		bolt.changeShape(state);
@@ -22216,7 +22194,7 @@ int haloRockCollisionTarget(B)(int side,Vector3f position,ObjectState!B state){
 }
 
 void haloRockExplosion(B)(ref HaloRock!B haloRock,int target,ObjectState!B state,bool isAbility){
-	playSpellSoundTypeAt(isAbility?SoundType.bombardmentHit:SoundType.explodingRock,haloRock.position,state,2.0f);
+	playSpellSoundTypeAt(isAbility?SoundType.bombardmentHit:SoundType.explodingRock,haloRock.position,state);
 	if(state.isValidTarget(target)) dealSpellDamage(target,haloRock.spell,haloRock.wizard,haloRock.side,haloRock.velocity,DamageMod.none,state);
 	addRockShatterScar(haloRock.spell,haloRock.position,state);
 	state.emitParticles!rockBurstParticles(haloRock.position,50,haloRockSize/2.0f,haloRockSize/2.0f,95);
@@ -22411,7 +22389,6 @@ void despawnHaloOfEarth(B)(ref HaloOfEarth!B haloOfEarth,ObjectState!B state){
 		}
 	}
 }
-enum haloOfEarthGain=2.0f;
 bool updateHaloOfEarth(B)(ref HaloOfEarth!B haloOfEarth,ObjectState!B state){
 	with(haloOfEarth){
 		auto center=state.movingObjectById!((ref obj,ObjectState!B state){
@@ -22439,8 +22416,8 @@ bool updateHaloOfEarth(B)(ref HaloOfEarth!B haloOfEarth,ObjectState!B state){
 						},()=>false)(entry.id,rocks,i,state,isAbility);
 					}
 					if(int target=state.proximity.closestNonAllyInRange!filter(side,rocks[i].position,spell.effectRange,EnemyType.creature,state,float.infinity,state,rocks[numDespawned..numSpawned],i-numDespawned,isAbility)){
-						if(isAbility) playSpellSoundTypeAt(SoundType.fireball,rocks[i].position,state,haloOfEarthGain);
-						else playSoundAt("olah",rocks[i].position,state,haloOfEarthGain);
+						if(isAbility) playSpellSoundTypeAt(SoundType.fireball,rocks[i].position,state);
+						else playSoundAt("olah",rocks[i].position,state);
 						rocks[i].target=centerTarget(target,state);
 					}
 				}
@@ -22586,7 +22563,7 @@ bool updateRainFrog(B)(ref RainFrog!B rainFrog,ObjectState!B state){
 						status=FrogStatus.jumping;
 						animationFrame=0;
 						numJumps+=1;
-						if(!state.uniform(5)) playSpellSoundTypeAt(SoundType.frog,position,state,1.0f);
+						if(!state.uniform(5)) playSpellSoundTypeAt(SoundType.frog,position,state);
 						if(numJumps>=8){
 							velocity=Vector3f(0.0f,0.0f,0.0f);
 						}else{
@@ -22625,7 +22602,6 @@ bool updateRainFrog(B)(ref RainFrog!B rainFrog,ObjectState!B state){
 	}
 }
 
-enum demonicRiftGain=2.0f;
 void animateDemonicRiftCasting(B)(ref MovingObject!B wizard,ObjectState!B state){
 	auto castParticle=SacParticle!B.get(ParticleType.castCharnel2);
 	wizard.animateCasting(castParticle,state);
@@ -22680,7 +22656,7 @@ DemonicRiftSpirit!B makeDemonicRiftSpirit(B)(ref DemonicRift!B demonicRift,int w
 bool spawnDemonicRiftSpirit(B)(ref DemonicRift!B demonicRift,ObjectState!B state){
 	with(demonicRift){
 		spirits[numSpawned++]=makeDemonicRiftSpirit(demonicRift,wizard,side,state);
-		if(numSpawned==1||state.uniform(3)==0) spirits[numSpawned-1].soundId=playSoundAt("stfr",spirits[numSpawned-1].position,state,demonicRiftGain);
+		if(numSpawned==1||state.uniform(3)==0) spirits[numSpawned-1].soundId=playSoundAt("stfr",spirits[numSpawned-1].position,state);
 		return spirits[numSpawned-1].target.type!=TargetType.terrain;
 	}
 }
@@ -22705,7 +22681,7 @@ bool updateDemonicRiftSpirit(B)(ref DemonicRiftSpirit!B spirit,ref DemonicRift!B
 		}
 		if(frame++<targetingCooldown||status==DemonicRiftSpiritStatus.vanishing) position+=velocity/updateFPS;
 		else if(spirit.accelerateTowards(targetCenter,predictedCenter,status==DemonicRiftSpiritStatus.rising?0.0f:riftFlyingHeight,state)||(target.position-position).lengthsqr<1.0f^^2){
-			if(status!=DemonicRiftSpiritStatus.rising) soundId=playSoundAt("htfr",position,state,demonicRiftGain);
+			if(status!=DemonicRiftSpiritStatus.rising) soundId=playSoundAt("htfr",position,state);
 			if(status==DemonicRiftSpiritStatus.targeting){
 				status=DemonicRiftSpiritStatus.rising;
 				if(target.id&&state.isValidTarget(target.id)) dealSpellDamage(target.id,spell,wizard,side,velocity,DamageMod.none,state);
@@ -22811,7 +22787,7 @@ bool updateHealingAura(B)(ref HealingAura!B healingAura,ObjectState!B state){
 				enum healthRegenerationPerFrame=60/updateFPS;
 				if(obj.creatureStats.effects.healTimer<0){
 					if(obj.creatureStats.effects.healTimer==-1)
-						playSoundAt("laeh",obj.id,state,1.0f);
+						playSoundAt("laeh",obj.id,state);
 					obj.creatureStats.effects.healTimer=duration;
 					obj.creatureStats.effects.healPerFrame=healthRegenerationPerFrame;
 					state.addEffect(Heal!B(side,obj.id));
@@ -23003,7 +22979,7 @@ bool updateFrozenGround(B)(ref FrozenGround!B frozenGround,ObjectState!B state){
 		static assert(shrinkFrames%6==0);
 		if(frame>lifetime&&(frame-lifetime)%(shrinkFrames/6)==0){
 			center.z=state.getHeight(center);
-			playSpellSoundTypeAt(SoundType.breakingIce,center,state,3.0f+2.0f*(frame-lifetime)/shrinkFrames);
+			playSpellSoundTypeAt(SoundType.breakingIce,center,state);
 			auto curDist=minRadius;
 			// TODO: more efficient method to query creatures currently on the ring
 			static bool callback2(int target,FrozenGround!B* frozenGround,float curDist,ObjectState!B state){
@@ -23114,7 +23090,6 @@ void wallTargets(alias f,alias filter=None,bool keepNonObstacles=false,B,T...)(W
 	collisionTargets!(newF,newFilter,false,keepNonObstacles,B,WallPosition,T)(hitbox,state,wall,args);
 }
 
-enum firewallGain=3.0f;
 // a flame where a growing firewall reaches
 int firewallGrowthParticlesMaxLifetime(B)(Vector3f base,Vector2f direction){ return 2*SacParticle!B.get(ParticleType.firy).numFrames; }
 Vector3f[2] firewallGrowthParticlesTerrain(B)(Vector3f base,Vector2f direction){ return grownBox(base,(0.9f+0.45f*Firewall!B.wallThickness)*direction.length); } // queried terrain
@@ -23365,7 +23340,6 @@ WailingWallSpirit!B makeWailingWallSpirit(B)(ref WailingWall!B wailingWall,Objec
 	return spirit;
 }
 
-enum wailingWallGain=3.0f;
 bool updateWailingWall(B)(ref WailingWall!B wailingWall,ObjectState!B state,bool active=true){
 	with(wailingWall){
 		if(status!=WailingWallStatus.shrinking||top!=0.0f){
@@ -23373,7 +23347,7 @@ bool updateWailingWall(B)(ref WailingWall!B wailingWall,ObjectState!B state,bool
 			if(state.uniform!"[)"(0,updateFPS/2)==0){
 				auto t=state.uniform(left,right);
 				auto position=get(t,state)+state.uniform(0.0f,top);
-				playSpellSoundTypeAt(SoundType.wail,position,state,wailingWallGain);
+				playSpellSoundTypeAt(SoundType.wail,position,state);
 			}
 		}
 		static void drain(ProximityEntry target,ObjectState!B state,SacSpell!B spell){
@@ -23504,7 +23478,7 @@ bool vinewallGraspingVines(B)(ref MovingObject!B obj,ref Vinewall!B vinewall,Sac
 	auto progress=float(vinewall.frame-VinewallCasting!B.castingLimit)/updateFPS;
 	auto cap=max(0.0f,spell.duration-progress);
 	auto factor=cap/spell.duration;
-	playSoundAt("toor",obj.position,state,graspingVinesGain);
+	playSoundAt("toor",obj.position,state);
 	obj.creatureStats.effects.numVines+=1;
 	obj.creatureState.targetFlyingHeight=max(0.0f,obj.position.z-state.getGroundHeight(obj.position));
 	auto fduration=(obj.isWizard?0.25f:1000.0f/obj.creatureStats.maxHealth)*factor*spell.duration;
@@ -23515,7 +23489,6 @@ bool vinewallGraspingVines(B)(ref MovingObject!B obj,ref Vinewall!B vinewall,Sac
 	return true;
 }
 
-enum vinewallGain=3.0f;
 bool updateVinewall(B)(ref Vinewall!B vinewall,ObjectState!B state,bool active=true){
 	with(vinewall){
 		static void grasp(ProximityEntry target,ObjectState!B state,SacSpell!B spell,int attacker,int side,Vinewall!B* vinewall){
@@ -23596,7 +23569,7 @@ bool updateVinewall(B)(ref Vinewall!B vinewall,ObjectState!B state,bool active=t
 		}
 		foreach(i,ref vine;vines[numDespawned..numSpawned]) updateVine(vine,lengthFactors[numDespawned+i],state);
 		if(vanishFrame==-1&&++frame>=VinewallCasting!B.castingLimit+spell.duration*updateFPS){
-			playSoundAtRange("dafr",get(left,state),get(right,state),state,vinewallGain);
+			playSoundAtRange("dafr",get(left,state),get(right,state),state);
 			status=VinewallStatus.shrinking;
 		}
 		return true;
@@ -23688,7 +23661,7 @@ bool wallOfSpikesSpike(B)(ref MovingObject!B obj,ref WallOfSpikes!B wallOfSpikes
 	auto direction=state.uniform(1.0f,2.0f)*(Vector3f(0.0f,0.0f,spikeHeight)+Vector3f(offset.x,offset.y,0.0f));
 	direction*=state.uniform(0.85f,1.15f);
 	auto scale=1.0f;
-	playSoundAt("skps",obj.position,state,wallOfSpikesGain); // TODO: ok?
+	playSoundAt("skps",obj.position,state); // TODO: ok?
 	state.addEffect(Spike!B(spikePosition,direction,scale));
 	if(spikePosition.z>0.0f) addSpellScar(spellScar(spell,"tscr","1kuq"),spikePosition,state); // original: 0x447600 (SpikeWallHitNTT)
 	obj.dealSpellDamage(spell,wallOfSpikes.wizard,wallOfSpikes.side,direction,DamageMod.none,state);
@@ -23716,7 +23689,6 @@ void updateWallOfSpikesSpike(B)(ref WallOfSpikes!B.Spike spike,ObjectState!B sta
 	with(spike) position.z=state.getHeight(position);
 }
 
-enum wallOfSpikesGain=3.0f;
 bool updateWallOfSpikes(B)(ref WallOfSpikes!B wallOfSpikes,ObjectState!B state,bool active=true){
 	with(wallOfSpikes){
 		static void doSpike(ProximityEntry target,ObjectState!B state,SacSpell!B spell,int attacker,int side,WallOfSpikes!B* wallOfSpikes){
@@ -23787,7 +23759,7 @@ bool updateWallOfSpikes(B)(ref WallOfSpikes!B wallOfSpikes,ObjectState!B state,b
 		}
 		foreach(i,ref spike;spikes[numDespawned..numSpawned]) updateWallOfSpikesSpike(spike,state);
 		if(vanishFrame==-1&&++frame>=WallOfSpikesCasting!B.castingLimit+spell.duration*updateFPS){
-			playSoundAtRange("dkps",get(left,state),get(right,state),state,wallOfSpikesGain);
+			playSoundAtRange("dkps",get(left,state),get(right,state),state);
 			status=WallOfSpikesStatus.shrinking;
 		}
 		return true;
@@ -23877,7 +23849,6 @@ void updateFencePost(B)(ref Fence!B.Post post,ObjectState!B state){
 	}
 }
 
-enum fenceGain=3.0f;
 bool updateFence(B)(ref Fence!B fence,ObjectState!B state){
 	with(fence){
 		++frame;
@@ -24013,7 +23984,7 @@ bool updateFence(B)(ref Fence!B fence,ObjectState!B state){
 			}
 		}
 		if(vanishFrame==-1&&frame>=FenceCasting!B.castingLimit+spell.duration*updateFPS){
-			// playSoundAtRange("dcle",get(left,state),get(right,state),state,fenceGain);
+			// playSoundAtRange("dcle",get(left,state),get(right,state),state);
 			status=FenceStatus.shrinking;
 		}
 		return true;
@@ -24090,7 +24061,6 @@ int plagueDropCollisionTarget(B)(Vector3f position,ObjectState!B state){
 	}
 	return collisionTarget!(plagueDropHitbox,filter)(-1,position,state);
 }
-enum plagueGain=1.0f;
 @particleLifetime(127) @particleType(ParticleType.poison) void plagueExplosionParticles(B)(Vector3f[2] hitbox,Vector3f position,ParticleContext!B state){
 	enum numParticles2=50;
 	auto sacParticle2=SacParticle!B.get(ParticleType.poison);
@@ -24106,12 +24076,12 @@ enum plagueGain=1.0f;
 }
 void plagueDropExplosion(B)(ref PlagueDrop!B plagueDrop,int target,ObjectState!B state){
 	with(plagueDrop){
-		playSoundAt("xdlb",position,state,plagueGain);
+		playSoundAt("xdlb",position,state);
 		Vector3f[2] hitbox=scaleBox(plagueDropHitbox,1.75f);
 		hitbox[]+=position;
 		if(target&&state.isValidTarget(target)){
 			state.movingObjectById!((ref obj,hitbox,position,spell,attacker,side,state){
-				playSoundAt("hsid",obj.id,state,plagueGain);
+				playSoundAt("hsid",obj.id,state);
 				obj.poison(0.1f*spell.amount,10*updateFPS,true,attacker,side,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
 				*hitbox=obj.hitbox;
 				*position=boxCenter(*hitbox);
@@ -24298,9 +24268,8 @@ int rainOfFireDropCollisionTarget(B)(Vector3f position,ObjectState!B state){
 	}
 	return collisionTarget!(rainOfFireDropHitbox,filter)(-1,position,state);
 }
-enum rainOfFireGain=1.0f;
 void rainOfFireDropExplosion(B)(ref RainOfFireDrop!B rainOfFireDrop,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.explodingFireball,rainOfFireDrop.position,state,3.0f);
+	playSpellSoundTypeAt(SoundType.explodingFireball,rainOfFireDrop.position,state);
 	addExplosionScar(rainOfFireDrop.spell,rainOfFireDrop.position,state);
 	if(state.isValidTarget(target)){
 		dealSpellDamage(target,rainOfFireDrop.spell,rainOfFireDrop.wizard,rainOfFireDrop.side,rainOfFireDrop.velocity,DamageMod.ignite|DamageMod.splash,state);
@@ -24392,7 +24361,7 @@ BombardmentDrop!B makeBombardmentDrop(B)(int wizard,int side,SacSpell!B spell,Ve
 }
 
 void animateEmergingBombardmentDrop(B)(ref BombardmentDrop!B bombardmentDrop,ObjectState!B state){
-	playSoundAt("3tps",bombardmentDrop.position,state,3.0f);
+	playSoundAt("3tps",bombardmentDrop.position,state);
 	screenShake(bombardmentDrop.position,updateFPS/2,0.25f,40.0f,state);
 	state.continueParticles!emergingBombardmentDropParticles(bombardmentDrop.particleEmitter,bombardmentDrop.position,bombardmentDrop.velocity);
 	addEmergingScar(bombardmentDrop.spell,bombardmentDrop.position,state); // original: MeteorShowerRun
@@ -24491,7 +24460,6 @@ int bombardmentDropCollisionTarget(B)(Vector3f position,ObjectState!B state){
 	}
 	return collisionTarget!(bombardmentDropHitbox,filter)(-1,position,state);
 }
-enum bombardmentGain=1.0f;
 Vector3f[2] bombardmentExplosionParticlesReach(B)(Vector3f position){ return grownBox(position,30.0f*(95)/updateFPS); }
 @particleLifetime(95) @particleTypes(ParticleType.rock,ParticleType.dirt) void bombardmentExplosionParticles(B)(Vector3f position,ParticleContext!B state){
 	switch(state.particleType){
@@ -24526,7 +24494,7 @@ Vector3f[2] bombardmentExplosionParticlesReach(B)(Vector3f position){ return gro
 	}
 }
 void bombardmentDropExplosion(B)(ref BombardmentDrop!B bombardmentDrop,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.bombardmentHit,bombardmentDrop.position,state,3.0f);
+	playSpellSoundTypeAt(SoundType.bombardmentHit,bombardmentDrop.position,state);
 	if(state.isValidTarget(target)){
 		dealSpellDamage(target,bombardmentDrop.spell,bombardmentDrop.wizard,bombardmentDrop.side,bombardmentDrop.velocity,DamageMod.splash,state);
 	}else target=0;
@@ -24592,7 +24560,6 @@ bool updateIntestinalVaporizationCasting(B)(ref IntestinalVaporizationCasting!B 
 		}
 	}
 }
-enum intestinalVaporizationGain=3.0f;
 bool updateIntestinalVaporization(B)(ref IntestinalVaporization!B intestinalVaporization,ObjectState!B state){
 	with(intestinalVaporization){
 		if(!state.isValidTarget(target.id)) return false;
@@ -24610,7 +24577,7 @@ bool updateIntestinalVaporization(B)(ref IntestinalVaporization!B intestinalVapo
 				}else{
 					if(!state.movingObjectById!((ref obj)=>obj.creatureState.mode.canIntestinallyVaporize||obj.creatureState.mode==CreatureMode.dying,()=>false)(target.id))
 						return false;
-					playSoundAt("hpvi",target.id,state,intestinalVaporizationGain);
+					playSoundAt("hpvi",target.id,state);
 					frame=0;
 					status=IntestinalVaporizationStatus.vaporizing;
 					float scale=state.movingObjectById!((ref obj)=>obj.getScale.length,()=>1.0f)(target.id);
@@ -24635,7 +24602,7 @@ bool updateIntestinalVaporization(B)(ref IntestinalVaporization!B intestinalVapo
 					frame+=1;
 					return true;
 				}else{
-					playSoundAt("fpvi",target.center(state),state,intestinalVaporizationGain); // original: 0x43203a
+					playSoundAt("fpvi",target.center(state),state); // original: 0x43203a
 					state.movingObjectById!(gib,()=>false)(target.id,state);
 					return false;
 				}
@@ -24696,7 +24663,6 @@ bool isValidBlindRageTarget(B)(ref MovingObject!B obj,ObjectState!B state){
 void animateBlindRage(B)(ref BlindRage!B blindRage,Vector3f oldPosition,ObjectState!B state){
 	state.continueParticles!swirlTrailParticles(blindRage.particleEmitter,oldPosition,blindRage.position);
 }
-enum blindRageGain=3.0f;
 bool updateBlindRage(B)(ref BlindRage!B blindRage,ObjectState!B state){
 	with(blindRage){
 		if(!state.isValidTarget(target.id)) return false;
@@ -24716,7 +24682,7 @@ bool updateBlindRage(B)(ref BlindRage!B blindRage,ObjectState!B state){
 				if(status==BlindRageStatus.formingFist){
 					position=target.position;
 					if(frame>=numFistFormingFrames+numHitFrames){
-						playSoundAt("tsfr",position,state,blindRageGain);
+						playSoundAt("tsfr",position,state);
 						status=BlindRageStatus.exploding;
 						frame=0;
 						static bool callback(int target,BlindRage!B* blindRage,ObjectState!B state){
@@ -24846,7 +24812,7 @@ bool updateBovineInterventionCasting(B)(ref BovineInterventionCasting!B bovineIn
 void animateEmergingCow(B)(ref BovineIntervention!B bovineIntervention,ObjectState!B state){
 	auto position=bovineIntervention.position;
 	position.z=state.getHeight(position);
-	playSoundAt("_woc",position,state,4.0f);
+	playSoundAt("_woc",position,state);
 	screenShake(position,updateFPS/2,2.5f,60.0f,state);
 	state.continueParticles!emergingCowParticles(bovineIntervention.particleEmitter,position);
 	addEmergingScar(bovineIntervention.spell,position,state); // original: BovineInterventionStart
@@ -24970,7 +24936,7 @@ bool updateBovineIntervention(B)(ref BovineIntervention!B bovineIntervention,Obj
 		}else if(timeRemaining==0){
 			position=target.position;
 			state.movingObjectById!((ref obj,state){
-				playSoundAt("hwoc",target.center(state),state,3.0f);
+				playSoundAt("hwoc",target.center(state),state);
 				if(obj.creatureState.mode.canBovinelyIntervene)
 					gib(obj,state);
 			},(){})(target.id,state);
@@ -25120,13 +25086,12 @@ bool charm(B)(int target,int wizard,int side,ObjectState!B state){
 	state.newCreatureAddToSelection(side,target);
 	auto creatureScale=max(0.9f,0.5f*(hitbox[1].xy-hitbox[0].xy).length);
 	auto center=boxCenter(hitbox);
-	//playSoundAt("mhch",center,state,charmGain);
+	//playSoundAt("mhch",center,state);
 	state.emitParticles!charmParticles(hitbox,creatureScale);
 	state.addEffect(CharmHeart(target,creatureScale));
 	return true;
 }
 
-enum charmGain=3.0f;
 bool updateCharm(B)(ref Charm!B charm,ObjectState!B state){
 	with(charm){
 		if(!state.isValidTarget(target.id)) return false;
@@ -25225,7 +25190,7 @@ bool updateCloudkillCasting(B)(ref CloudkillCasting!B cloudkillCast,ObjectState!
 						chainLightningCastingEffect(start,end,state);
 					}
 					if(!state.uniform(30)){
-						playSpellSoundTypeAt(SoundType.lightning,cloudkill.position,state,4.0f);
+						playSpellSoundTypeAt(SoundType.lightning,cloudkill.position,state);
 					}
 					obj.animateChainLightningCasting(state);
 					return true;
@@ -25311,7 +25276,6 @@ bool isValidDeathTarget(B)(ref MovingObject!B obj,ObjectState!B state){
 void animateDeath(B)(ref Death!B death,Vector3f oldPosition,ObjectState!B state){
 	state.continueParticles!swirlTrailParticles(death.particleEmitter,oldPosition,death.position);
 }
-enum deathGain=4.0f;
 bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 	with(death){
 		auraFrame+=1;
@@ -25371,7 +25335,7 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 			if(!target) return;
 			frame=0;
 			status=DeathStatus.attacking;
-			playSoundAt("hted",position+Vector3f(0.0f,0.0f,Death!B.soundHeight),state,deathGain);
+			playSoundAt("hted",position+Vector3f(0.0f,0.0f,Death!B.soundHeight),state);
 		}
 		final switch(status){
 			case DeathStatus.emerging:
@@ -25408,7 +25372,7 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 								deathEffects(obj,*death,state);
 								recordKill(obj,death.side,state);
 								kill(obj,state);
-								playSpellSoundTypeAt(SoundType.blade,obj.id,state,deathGain);
+								playSpellSoundTypeAt(SoundType.blade,obj.id,state);
 								return true;
 							},()=>false)(target,&death,state)){
 								numTargets+=1;
@@ -25489,10 +25453,8 @@ bool updateVolcanoCasting(B)(ref VolcanoCasting!B volcanoCast,ObjectState!B stat
 	}
 }
 
-enum volcanoGain0=2.0f, volcanoGain1=4.0f, volcanoGain2=8.0f;
 enum volcanoBurnRadius=50.0f, volcanoBurnFullDamageRadius=20.0f;
 enum volcanoGroundZeroRadius=50.0f;
-enum volcanoGain=6.0f;
 void animateVolcanoAsh(B)(Vector3f position,int numParticles,ObjectState!B state){
 	state.emitParticles!volcanoAshParticles(position,numParticles);
 }
@@ -25524,7 +25486,7 @@ bool updateVolcano(B)(ref Volcano!B volcano,ObjectState!B state){
 			state.obj.opaqueObjects.permanentDisplacement.volcanoDent(position.x,position.y);
 			addSpellScar("clov",position,state); // original: VolcanoEruptRun
 			// TODO: weather, widgets
-			playSoundAt("tpre",position,state,volcanoGain);
+			playSoundAt("tpre",position,state);
 			dealSplashSpellDamageAt(0,spell,volcanoGroundZeroRadius,wizard,side,position,DamageMod.none,state);
 			soundId=0; // (the bore sound fades out)
 			loopSoundAt(soundId,"3avl",position,state);
@@ -25540,7 +25502,7 @@ bool updateVolcano(B)(ref Volcano!B volcano,ObjectState!B state){
 		if(frame%(updateFPS/10)==0) state.addEffect(ScreenShake(position,updateFPS/10,sqrt(progress)*1.5f,300.0f));
 		applyDMapDelta(state,oldProgress,progress);
 		bool active=frame<=volcanoFrame||progress>residual;
-		if(!active) playSoundAt("dclv",position,state,volcanoGain);
+		if(!active) playSoundAt("dclv",position,state);
 		return active;
 	}
 }
@@ -25614,9 +25576,8 @@ int volcanoLavaBallCollisionTarget(B)(int side,Vector3f position,ObjectState!B s
 	}
 	return collisionTarget!(volcanoLavaBallHitbox,filter)(side,position,state,side);
 }
-enum volcanoLavaBallGain=8.0f;
 void volcanoLavaBallExplosion(B)(ref VolcanoLavaBall!B lavaBall,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.explodingFireball,lavaBall.position,state,volcanoLavaBallGain);
+	playSpellSoundTypeAt(SoundType.explodingFireball,lavaBall.position,state);
 	addExplosionScar(lavaBall.spell,lavaBall.position,state);
 	if(state.isValidTarget(target)){
 		dealSpellDamage(target,lavaBall.spell,lavaBall.wizard,lavaBall.side,lavaBall.velocity,DamageMod.ignite|DamageMod.splash,state);
@@ -25767,7 +25728,7 @@ bool updateMeanstalk(B)(ref Meanstalks!B meanstalks,ref Meanstalk vine,ObjectSta
 				else if(distance<3.0f) goal=meanstalkRandomPos(position,state);
 				break;
 			case MeanstalkMode.approachInit:
-				// playSoundAt("pkts",position,state,meanstalksGain);
+				// playSoundAt("pkts",position,state);
 				rate=meanstalks.spell.speed;
 				accel=meanstalks.spell.acceleration;
 				distance=50.0f;
@@ -25783,7 +25744,7 @@ bool updateMeanstalk(B)(ref Meanstalks!B meanstalks,ref Meanstalk vine,ObjectSta
 				if(distance<0.1f) mode=MeanstalkMode.grabbing;
 				break;
 			case MeanstalkMode.grabbing:
-				playSoundAt("hkts",position,state,meanstalksGain);
+				playSoundAt("hkts",position,state);
 				dealSpellDamage(target,meanstalks.spell,meanstalks.wizard,meanstalks.side,Vector3f(0.0f,0.0f,1.0f),DamageMod.none,state);
 				rate=42.0f;
 				accel=4.2f;
@@ -25821,7 +25782,7 @@ bool updateMeanstalk(B)(ref Meanstalks!B meanstalks,ref Meanstalk vine,ObjectSta
 				mode=MeanstalkMode.searchInit;
 				break;
 			case MeanstalkMode.shrinking:
-				playSoundAt("fkts",position,state,meanstalksGain);
+				playSoundAt("fkts",position,state);
 				mode=MeanstalkMode.dying;
 				scaleTarget=0.0f;
 				target=0;
@@ -25996,7 +25957,6 @@ void animateTornadoDirt(B)(ref Tornado!B tornado,ObjectState!B state){
 	}
 }
 
-enum tornadoGain=6.0f;
 bool updateTornado(B)(ref Tornado!B tornado,ObjectState!B state){
 	with(tornado){
 		final switch(mode){
@@ -26047,7 +26007,6 @@ bool updateTornado(B)(ref Tornado!B tornado,ObjectState!B state){
 }
 
 
-enum brainiacProjectileHitGain=4.0f;
 enum brainiacProjectileSize=0.45f; // TODO: ok?
 enum brainiacProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] brainiacProjectileHitbox=[-0.5f*brainiacProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*brainiacProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -26082,7 +26041,7 @@ bool updateBrainiacProjectile(B)(ref BrainiacProjectile!B brainiacProjectile,Obj
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			playSoundAt("hnrb",position,state,brainiacProjectileHitGain);
+			playSoundAt("hnrb",position,state);
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -26113,7 +26072,6 @@ bool updateBrainiacEffect(B)(ref BrainiacEffect effect,ObjectState!B state){
 	}
 }
 
-enum shrikeProjectileHitGain=4.0f;
 //enum shrikeProjectileSize=0.9f; // TODO: ok?
 enum shrikeProjectileSize=0.6f; // TODO: ok?
 enum shrikeProjectileSlidingDistance=0.0f;
@@ -26142,7 +26100,7 @@ bool updateShrikeProjectile(B)(ref ShrikeProjectile!B shrikeProjectile,ObjectSta
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			playSoundAt("hkhs",position,state,shrikeProjectileHitGain);
+			playSoundAt("hkhs",position,state);
 			return false;
 		}
 		if(remainingDistance<=0) return terminate();
@@ -26170,7 +26128,7 @@ bool updateShrikeEffect(B)(ref ShrikeEffect effect,ObjectState!B state){
 
 bool updateLocustShoot(B)(ref LocustShoot!B shoot,ObjectState!B state){
 	with(shoot){
-		playSoundAt("tscl",position,state,4.0f);
+		playSoundAt("tscl",position,state);
 		static bool filter(ref ProximityEntry entry,int id,ObjectState!B state){ return entry.id!=id&&state.isValidTarget(entry.id); }
 		auto end=state.collideRay!filter(position,direction,rangedAttack.range,attacker,state);
 		if(end.type==TargetType.none) end.position=position+0.5f*rangedAttack.range*direction;
@@ -26322,7 +26280,7 @@ int earthflingProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f 
 }
 
 void earthflingProjectileExplosion(B)(ref EarthflingProjectile!B earthflingProjectile,int target,ObjectState!B state){
-	playSoundAt("pmir",earthflingProjectile.position,state,2.0f);
+	playSoundAt("pmir",earthflingProjectile.position,state);
 	if(state.isValidTarget(target)) dealRangedDamage(target,earthflingProjectile.rangedAttack,earthflingProjectile.attacker,earthflingProjectile.side,earthflingProjectile.velocity,DamageMod.none,state);
 	addRockShatterScar(earthflingProjectile.rangedAttack,earthflingProjectile.position,state); // original: KlapponRun
 	state.emitParticles!rockBurstParticles(earthflingProjectile.position,20,0.3f,0.3f,95);
@@ -26484,7 +26442,7 @@ void disperseBugs(B)(ref FallenProjectile!B fallenProjectile,ObjectState!B state
 }
 void fallenProjectileHit(B)(ref FallenProjectile!B fallenProjectile,int target,ObjectState!B state){
 	fallenProjectile.status=SwarmStatus.dispersing;
-	playSoundAt("htim",fallenProjectile.position,state,4.0f);
+	playSoundAt("htim",fallenProjectile.position,state);
 	if(state.isValidTarget(target))
 		dealRangedDamage(target,fallenProjectile.rangedAttack,fallenProjectile.attacker,fallenProjectile.side,fallenProjectile.velocity,DamageMod.none,state);
 	fallenProjectile.velocity=Vector3f(0.0f,0.0f,0.0f);
@@ -26558,7 +26516,7 @@ int sylphProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f posit
 }
 
 void sylphProjectileHit(B)(ref SylphProjectile!B sylphProjectile,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.arrow,sylphProjectile.position,state,2.0f);
+	playSpellSoundTypeAt(SoundType.arrow,sylphProjectile.position,state);
 	if(state.isValidTarget(target))
 		dealRangedDamage(target,sylphProjectile.rangedAttack,sylphProjectile.attacker,sylphProjectile.side,sylphProjectile.velocity,DamageMod.none,state);
 }
@@ -26606,7 +26564,7 @@ int rangerProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f posi
 }
 
 void rangerProjectileHit(B)(ref RangerProjectile!B rangerProjectile,int target,ObjectState!B state){
-	playSpellSoundTypeAt(SoundType.arrow,rangerProjectile.position,state,2.0f);
+	playSpellSoundTypeAt(SoundType.arrow,rangerProjectile.position,state);
 	if(state.isValidTarget(target))
 		dealRangedDamage(target,rangerProjectile.rangedAttack,rangerProjectile.attacker,rangerProjectile.side,rangerProjectile.velocity,DamageMod.none,state);
 }
@@ -26671,7 +26629,7 @@ bool updateNecrylProjectile(B)(ref NecrylProjectile!B necrylProjectile,ObjectSta
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			//playSoundAt("?",position,state,necrylProjectileHitGain);
+			//playSoundAt("?",position,state);
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -26766,7 +26724,7 @@ void hitSplashParticles(B)(Vector3f[2] hitbox,ParticleType type,int numParticles
 }
 
 void scarabProjectileHit(B)(ref ScarabProjectile!B scarabProjectile,int target,ObjectState!B state){
-	playSoundAt("hrcs",scarabProjectile.position,state,scarabProjectileHitGain);
+	playSoundAt("hrcs",scarabProjectile.position,state);
 	Vector3f[2] hitbox;
 	if(state.isValidTarget(target,TargetType.creature)){
 		hitbox=state.movingObjectById!(.hitbox,()=>typeof(hitbox).init)(target);
@@ -26785,7 +26743,6 @@ void scarabProjectileHit(B)(ref ScarabProjectile!B scarabProjectile,int target,O
 	scarabProjectile.animateScarabProjectileHit(hitbox,state);
 }
 
-enum scarabProjectileHitGain=2.0f;
 enum scarabProjectileSize=0.15f; // TODO: ok?
 static immutable Vector3f[2] scarabProjectileHitbox=[-0.5f*scarabProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*scarabProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
 int scarabProjectileCollisionTarget(B)(int attacker,int side,int intendedTarget,Vector3f position,ObjectState!B state){
@@ -26826,7 +26783,6 @@ bool updateScarabProjectile(B)(ref ScarabProjectile!B scarabProjectile,ObjectSta
 	}
 }
 
-enum basiliskProjectileHitGain=4.0f;
 enum basiliskProjectileSize=0.35f; // TODO: ok?
 enum basiliskProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] basiliskProjectileHitbox=[-0.5f*basiliskProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*basiliskProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -26861,7 +26817,7 @@ bool updateBasiliskProjectile(B)(ref BasiliskProjectile!B basiliskProjectile,Obj
 			if(!target.type) target=state.lineOfSightWithoutSide(oldPositions[1],positions[1],side,intendedTarget);
 		}
 		bool terminate(){
-			playSoundAt("mfkr",boxCenter(positions),state,basiliskProjectileHitGain);
+			playSoundAt("mfkr",boxCenter(positions),state);
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -26905,7 +26861,6 @@ bool updatePetrification(B)(ref Petrification petrification,ObjectState!B state)
 }
 
 
-enum tickfernoProjectileHitGain=4.0f;
 enum tickfernoProjectileSize=0.35f; // TODO: ok?
 enum tickfernoProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] tickfernoProjectileHitbox=[-0.5f*tickfernoProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*tickfernoProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -26923,7 +26878,7 @@ bool updateTickfernoProjectile(B)(ref TickfernoProjectile!B tickfernoProjectile,
 		auto velocity=rangedAttack.speed/updateFPS*direction;
 		if(remainingDistance>0.0f){
 			void terminate(){
-				playSoundAt("malf",position,state,tickfernoProjectileHitGain);
+				playSoundAt("malf",position,state);
 				flameEffect(position,state,2.0f);
 				remainingDistance=0.0f;
 				hitframe=frame;
@@ -27157,7 +27112,6 @@ bool updateVortexEffect(B)(ref VortexEffect!B vortex,ObjectState!B state){
 	}
 }
 
-enum squallProjectileHitGain=4.0f;
 enum squallProjectileSize=0.45f; // TODO: ok?
 enum squallProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] squallProjectileHitbox=[-0.5f*squallProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*squallProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -27186,7 +27140,7 @@ bool updateSquallProjectile(B)(ref SquallProjectile!B squallProjectile,ObjectSta
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			playSoundAt("hlqs",position,state,squallProjectileHitGain);
+			playSoundAt("hlqs",position,state);
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -27277,7 +27231,7 @@ Vector3f[2] flummoxExplosionParticlesReach(B)(Vector3f position){ return grownBo
 	}
 }
 void flummoxProjectileExplosion(B)(ref FlummoxProjectile!B flummoxProjectile,ObjectState!B state){
-	playSoundAt("7sms",flummoxProjectile.position,state,4.0f);
+	playSoundAt("7sms",flummoxProjectile.position,state);
 	static bool callback(int target,ObjectState!B state){
 		state.movingObjectById!(stunWithCooldown,()=>false)(target,stunCooldownFrames,state);
 		return true;
@@ -27359,8 +27313,8 @@ Vector3f[2] styxSparkParticlesReach(B)(Vector3f[2] hitbox,int numSparks){ return
 }
 bool updateStyxShoot(B)(ref StyxShoot!B shoot,ObjectState!B state){
 	with(shoot){
-		playSoundAt("sxts",position,state,1.0f);
-		playSoundAt("hxts",target,state,4.0f);
+		playSoundAt("sxts",position,state);
+		playSoundAt("hxts",target,state);
 		Vector3f[2] hitbox=[targetPosition,targetPosition];
 		if(state.isValidTarget(target))
 			state.objectById!((ref obj,pos,hb,state){*pos=obj.center, *hb=obj.hitbox;})(target,&targetPosition,&hitbox,state);
@@ -27402,7 +27356,6 @@ bool updateStyxBolt(B)(ref StyxBolt!B bolt,ObjectState!B state){
 }
 
 
-enum phoenixProjectileHitGain=4.0f;
 enum phoenixProjectileSize=0.35f; // TODO: ok?
 enum phoenixProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] phoenixProjectileHitbox=[-0.5f*phoenixProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*phoenixProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -27419,7 +27372,7 @@ bool updatePhoenixProjectile(B)(ref PhoenixProjectile!B phoenixProjectile,Object
 		auto velocity=rangedAttack.speed/updateFPS*direction;
 		if(remainingDistance>0.0f){
 			void terminate(){
-				playSoundAt("3fno",position,state,phoenixProjectileHitGain);
+				playSoundAt("3fno",position,state);
 				flameEffect(position,state,2.0f);
 				remainingDistance=0.0f;
 				hitframe=frame;
@@ -27469,7 +27422,6 @@ bool updatePhoenixEffect(B)(ref PhoenixEffect effect,ObjectState!B state){
 }
 
 
-enum pyromaniacRocketHitGain=2.0f;
 enum pyromaniacRocketSize=0.1; // TODO: ok?
 enum pyromaniacRocketSlidingDistance=0.0f;
 
@@ -27514,7 +27466,7 @@ bool updatePyromaniacRocket(B)(ref PyromaniacRocket!B pyromaniacRocket,ObjectSta
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			playSpellSoundTypeAt(SoundType.pyromaniacHit,position,state,pyromaniacRocketHitGain);
+			playSpellSoundTypeAt(SoundType.pyromaniacHit,position,state);
 			flameEffect(position,state,2.0f);
 			return false;
 		}
@@ -27534,7 +27486,6 @@ bool updatePyromaniacRocket(B)(ref PyromaniacRocket!B pyromaniacRocket,ObjectSta
 	}
 }
 
-enum poisonDartHitGain=2.0f;
 enum poisonDartSize=0.1; // TODO: ok?
 enum poisonDartSlidingDistance=0.0f;
 
@@ -27561,7 +27512,7 @@ bool updatePoisonDart(B)(ref PoisonDart!B poisonDart,ObjectState!B state){
 			target=state.lineOfSightWithoutSide(oldPosition,position,side,intendedTarget);
 		}
 		bool terminate(){
-			playSoundAt("thed",position,state,poisonDartHitGain);
+			playSoundAt("thed",position,state);
 			return false;
 		}
 		if(remainingDistance<=0.0f) return terminate();
@@ -27590,8 +27541,8 @@ int mutantProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f posi
 }
 
 void mutantProjectileExplosion(B)(ref MutantProjectile!B mutantProjectile,int target,ObjectState!B state){
-	//playSpellSoundTypeAt(SoundType.gib,mutantProjectile.position,state,mutantShootGain);
-	//playSoundAt("hbab",mutantProjectile.position,state,mutantShootGain);
+	//playSpellSoundTypeAt(SoundType.gib,mutantProjectile.position,state);
+	//playSoundAt("hbab",mutantProjectile.position,state);
 	with(mutantProjectile){
 		if(state.isValidTarget(target)) dealRangedDamage(target,rangedAttack,attacker,side,velocity,DamageMod.splash,state);
 		dealSplashRangedDamageAt(target,rangedAttack,rangedAttack.damageRange,attacker,side,position,DamageMod.none,state);
@@ -27645,9 +27596,9 @@ int abominationProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f
 }
 
 void abominationProjectileExplosion(B)(ref AbominationProjectile!B abominationProjectile,int target,ObjectState!B state){
-	//playSpellSoundTypeAt(SoundType.gib,abominationProjectile.position,state,abominationShootGain);
-	gibAnimation(abominationProjectile.position,state,abominationShootGain); // original: 0x439d00 with 8 pieces
-	//playSoundAt("hbab",abominationProjectile.position,state,abominationShootGain);
+	//playSpellSoundTypeAt(SoundType.gib,abominationProjectile.position,state);
+	gibAnimation(abominationProjectile.position,state); // original: 0x439d00 with 8 pieces
+	//playSoundAt("hbab",abominationProjectile.position,state);
 	with(abominationProjectile){
 		if(state.isValidTarget(target)) dealRangedDamage(target,rangedAttack,attacker,side,velocity,DamageMod.splash,state);
 		dealSplashRangedDamageAt(target,rangedAttack,rangedAttack.damageRange,attacker,side,position,DamageMod.none,state);
@@ -27728,7 +27679,7 @@ int bombardProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f pos
 }
 
 void bombardProjectileExplosion(B)(ref BombardProjectile!B bombardProjectile,int target,ObjectState!B state){
-	playSoundAt("2xbf",bombardProjectile.position,state,bombardShootGain);
+	playSoundAt("2xbf",bombardProjectile.position,state);
 	//with(bombardProjectile) explosion(attacker,side,position,rangedAttack,state);
 	with(bombardProjectile){
 		if(state.isValidTarget(target)){
@@ -27849,7 +27800,7 @@ int flurryProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f posi
 	}
 }
 void flurryProjectileImplosion(B)(ref FlurryProjectile!B flurryProjectile,int target,ObjectState!B state){
-	playSoundAt("rulf",flurryProjectile.position,state,flurryShootGain);
+	playSoundAt("rulf",flurryProjectile.position,state);
 	with(flurryProjectile){
 		if(state.isValidTarget(target)){
 			dealRangedDamage(target,rangedAttack,attacker,side,velocity,DamageMod.splash,state);
@@ -27959,7 +27910,7 @@ int boulderdashProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f
 }
 
 void boulderdashProjectileExplosion(B)(ref BoulderdashProjectile!B boulderdashProjectile,int target,ObjectState!B state){
-	playSoundAt("pmir",boulderdashProjectile.position,state,2.0f);
+	playSoundAt("pmir",boulderdashProjectile.position,state);
 	if(state.isValidTarget(target)) dealRangedDamage(target,boulderdashProjectile.rangedAttack,boulderdashProjectile.attacker,boulderdashProjectile.side,boulderdashProjectile.velocity,DamageMod.none,state);
 	addRockShatterScar(boulderdashProjectile.rangedAttack,boulderdashProjectile.position,state); // original: KlapponRun
 	state.emitParticles!rockBurstParticles(boulderdashProjectile.position,50,0.3f,0.5f,95);
@@ -27976,7 +27927,7 @@ bool updateBoulderdashProjectile(B)(ref BoulderdashProjectile!B boulderdashProje
 		if(distanceUntilSplit>=0.0f){
 			distanceUntilSplit-=rangedAttack.speed/updateFPS;
 			if(distanceUntilSplit<0.0f){
-				if(which==0) playSoundAt("tlps",position,state,1.0f);
+				if(which==0) playSoundAt("tlps",position,state);
 				enum θ=(2.0f*pi!float/360.0f)*3.5f;
 				if(which!=0) velocity=rotate(rotationQuaternion(upwards,which*θ),velocity);
 			}
@@ -28075,7 +28026,6 @@ bool updateSilverbackEffect(B)(ref SilverbackEffect effect,ObjectState!B state){
 	}
 }
 
-enum hellmouthProjectileHitGain=4.0f;
 enum hellmouthProjectileSize=0.35f; // TODO: ok?
 enum hellmouthProjectileSlidingDistance=1.5f;
 static immutable Vector3f[2] hellmouthProjectileHitbox=[-0.5f*hellmouthProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*hellmouthProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
@@ -28092,7 +28042,7 @@ bool updateHellmouthProjectile(B)(ref HellmouthProjectile!B hellmouthProjectile,
 		auto velocity=rangedAttack.speed/updateFPS*direction;
 		if(remainingDistance>0.0f){
 			void terminate(){
-				playSoundAt("hsid",position,state,hellmouthProjectileHitGain);
+				playSoundAt("hsid",position,state);
 				remainingDistance=0.0f;
 				hitframe=frame;
 				endframe=hitframe+numProjectileFrames;
@@ -28112,7 +28062,7 @@ bool updateHellmouthProjectile(B)(ref HellmouthProjectile!B hellmouthProjectile,
 			}
 			void startFollowing(int newTargetId){
 				targetId=newTargetId;
-				playSpellSoundTypeAt(SoundType.sacrifice,targetId,state,2.0f);
+				playSpellSoundTypeAt(SoundType.sacrifice,targetId,state);
 				terminate();
 				endframe=hitframe+4*numProjectileFrames;
 			}
@@ -28174,7 +28124,6 @@ bool updateHellmouthProjectile(B)(ref HellmouthProjectile!B hellmouthProjectile,
 	}
 }
 
-enum rhinokProjectileHitGain=4.0f;
 enum rhinokProjectileSize=5.0f; // TODO: ok?
 static immutable Vector3f[2] rhinokProjectileHitbox=[-0.5f*rhinokProjectileSize*Vector3f(1.0f,1.0f,1.0f),0.5f*rhinokProjectileSize*Vector3f(1.0f,1.0f,1.0f)];
 int rhinokProjectileCollisionTarget(B)(int side,int intendedTarget,Vector3f position,ObjectState!B state){
@@ -28188,7 +28137,7 @@ bool updateRhinokProjectile(B)(ref RhinokProjectile!B rhinokProjectile,ObjectSta
 	setSoundPosition(rhinokProjectile.soundId,rhinokProjectile.position,state);
 	with(rhinokProjectile){
 		void terminate(){
-			playSoundAt("kpsr",position,state,rhinokProjectileHitGain);
+			playSoundAt("kpsr",position,state);
 			remainingDistance=0.0f;
 			phase=Phase.spreading;
 			hitframe=frame;
@@ -28333,7 +28282,7 @@ bool updateStealth(B)(ref Stealth!B stealth,ObjectState!B state){
 			}
 			if(!state.movingObjectById!(check,()=>false)(target,state)){
 				status=StealthStatus.fadingIn;
-				playSoundAt("tlts",target,state,2.0f);
+				playSoundAt("tlts",target,state);
 			}
 		}
 		void updateAlpha(){
@@ -28557,7 +28506,7 @@ bool updateBlightMite(B)(ref BlightMite!B blightMite,ObjectState!B state){
 				if(height>position.z){
 					position.z=height;
 					numJumps+=1;
-					if(state.uniform(2)) playSpellSoundTypeAt(SoundType.mites,position,state,1.0f);
+					if(state.uniform(2)) playSpellSoundTypeAt(SoundType.mites,position,state);
 					hopTarget=0;
 					if(numJumps>=5){
 						velocity=Vector3f(0.0f,0.0f,0.0f);
@@ -28587,7 +28536,7 @@ bool updateBlightMite(B)(ref BlightMite!B blightMite,ObjectState!B state){
 				},()=>Tuple!(Vector3f,Quaternionf).init)(collisionTarget);
 				auto targetPosition=targetPositionTargetRotation[0], targetRotation=targetPositionTargetRotation[1];
 				if(!isNaN(targetPosition.x)){
-					playSoundAt("htim",collisionTarget,state,1.0f);
+					playSoundAt("htim",collisionTarget,state);
 					position=rotate(targetRotation.conj(),position-targetPosition);
 					target=collisionTarget;
 				}
@@ -28696,13 +28645,12 @@ void animateCagePullBreaking(B)(Vector3f[2] hitbox,ObjectState!B state){
 	state.emitParticles!pullBreakingParticles(hitbox,ParticleType.spark,0.5f,1.0f);
 }
 
-enum webGain=4.0f, cageGain=4.0f;
 bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 	with(pull){
 		++frame;
 		if(frame==numShootFrames&&target){
-			static if(type==PullType.webPull) playSoundAt("hbew",target,state,webGain);
-			else static if(type==PullType.cagePull) playSoundAt("hgac",target,state,cageGain);
+			static if(type==PullType.webPull) playSoundAt("hbew",target,state);
+			else static if(type==PullType.cagePull) playSoundAt("hgac",target,state);
 			else static assert(0);
 		}
 		static if(type==PullType.cagePull){
@@ -28842,7 +28790,7 @@ bool updateStickyBomb(B)(ref StickyBomb!B stickyBomb,ObjectState!B state){
 					},()=>Tuple!(Vector3f,Quaternionf).init)(collisionTarget);
 				auto targetPosition=targetPositionTargetRotation[0], targetRotation=targetPositionTargetRotation[1];
 				if(!isNaN(targetPosition.x)){
-					playSoundAt("hlab",collisionTarget,state,1.0f);
+					playSoundAt("hlab",collisionTarget,state);
 					position=rotate(targetRotation.conj(),position-targetPosition);
 					target=collisionTarget;
 				}else return vanish();
@@ -29002,7 +28950,7 @@ bool updateProtector(B)(ref Protector!B protector,ObjectState!B state){
 }
 void quakeExplosion(B)(ref Quake!B quake,ObjectState!B state){
 	with(quake){
-		playSoundAt("7sms",position,state,quakeGain);
+		playSoundAt("7sms",position,state);
 		state.addEffect(ScreenShake(position,updateFPS/3,4.0f,30.0f));
 	}
 	auto position=quake.position;
@@ -29010,7 +28958,6 @@ void quakeExplosion(B)(ref Quake!B quake,ObjectState!B state){
 	state.emitParticles!quakeParticles(position);
 	// TODO: scar?
 }
-enum quakeGain=8.0f;
 bool updateQuake(B)(ref Quake!B quake,ObjectState!B state){
 	with(quake){
 		enum quakeFrame=1;
@@ -29061,7 +29008,7 @@ bool updateFirewalkEffect(B)(ref FirewalkEffect firewalkEffect,ObjectState!B sta
 }
 
 void animateFirewalk(B)(ref MovingObject!B object,ObjectState!B state){
-	playSoundAt("malf",object.id,state,4.0f);
+	playSoundAt("malf",object.id,state);
 	state.emitParticles!firewalkParticles(object.hitbox);
 }
 int firewalkParticlesMaxLifetime(B)(Vector3f[2] hitbox){ return SacParticle!B.get(ParticleType.fire).numFrames; }
@@ -29169,8 +29116,8 @@ bool updateRendShoot(B)(ref RendShoot!B shoot,ObjectState!B state){
 			return true;
 		},()=>false)(target,&targetPosition,side,state))
 			return false;
-		playSpellSoundTypeAt(SoundType.lightning,position,state,1.0f);
-		playSoundAt("pxbf",targetPosition,state,10.0f);
+		playSpellSoundTypeAt(SoundType.lightning,position,state);
+		playSoundAt("pxbf",targetPosition,state);
 		state.removeLater(target);
 		state.addEffect(StyxBolt!B(attacker,position,target,targetPosition,rangedAttack));
 		state.addEffect(StyxExplosion!B(targetPosition,0.0f,40.0f,90.0f,0));
@@ -29218,10 +29165,9 @@ void animateBreathOfLife(B)(ref BreathOfLife!B breathOfLife,Vector3f velocity,Ob
 	}
 }
 
-enum breathOfLifeGain=2.0f;
 bool animateBreathOfLifeReviving(B)(ref MovingObject!B obj,ObjectState!B state){
 	if(!obj.creatureState.mode.among(CreatureMode.reviving,CreatureMode.fastReviving)){
-		playSoundAt("tihb",obj.id,state,breathOfLifeGain);
+		playSoundAt("tihb",obj.id,state);
 		return false;
 	}
 	state.emitParticles!breathOfLifeRevivingParticles(obj.id,obj.relativeHitbox);
@@ -29261,7 +29207,7 @@ bool updateBreathOfLife(B)(ref BreathOfLife!B breathOfLife,ObjectState!B state){
 						return true;
 					},()=>false)(target.id,state))
 						return false;
-					playSoundAt("htrb",target.id,state,breathOfLifeGain); // original: 0x41b952
+					playSoundAt("htrb",target.id,state); // original: 0x41b952
 				}
 				break;
 			case BreathOfLifeStatus.reviving:
@@ -30966,8 +30912,8 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	}
 }
 
-void explosionAnimation(B)(Vector3f position,ObjectState!B state,float gain=10.0f){
-	playSoundAt("pxbf",position,state,gain);
+void explosionAnimation(B)(Vector3f position,ObjectState!B state){
+	playSoundAt("pxbf",position,state);
 	state.addEffect(Explosion!B(position,0.0f,30.0f,40.0f,0));
 	state.addEffect(Explosion!B(position,0.0f,5.0f,10.0f,0));
 	state.emitParticles!explosionParticles(position);
@@ -31275,7 +31221,7 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 				magnifryer.target=0;
 				magnifryer.beamFrames=0;
 				magnifryer.cooldown=cast(int)(attack.cooldown*updateFPS);
-				playSoundAt("malf",magnifryer.beamEnd,state,2.0f);
+				playSoundAt("malf",magnifryer.beamEnd,state);
 			}else{
 				loopSoundAt(magnifryer.beamSoundId,"2sal",magnifryer.beamEnd,state);
 				auto targetCenter=state.movingObjectById!((ref obj)=>obj.center,()=>muzzle)(magnifryer.target);
@@ -31296,7 +31242,7 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 				state.continueParticles!beamEndParticles(magnifryer.particleEmitter,magnifryer.beamEnd);
 				if(magnifryer.beamFrames==0){
 					magnifryer.cooldown=cast(int)(attack.cooldown*updateFPS);
-					playSoundAt("malf",magnifryer.beamEnd,state,2.0f);
+					playSoundAt("malf",magnifryer.beamEnd,state);
 				}
 			}
 		}else if(magnifryer.target!=0){
@@ -31314,7 +31260,7 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 				if(targetValid==1&&aimError<=magnifryerAimThreshold&&magnifryer.cooldown<=0){
 					magnifryer.beamFrames=cast(int)(attack.duration*updateFPS);
 					magnifryer.beamEnd=targetCenter;
-					playSoundAt("4abf",magnifryer.beamEnd,state,2.0f);
+					playSoundAt("4abf",magnifryer.beamEnd,state);
 					loopSoundAt(magnifryer.beamSoundId,"2sal",magnifryer.beamEnd,state);
 				}
 			}
@@ -34894,7 +34840,7 @@ auto playSoundAt(bool getDuration=false,B)(char[4] sound,Vector3f position,Objec
 	static if(getDuration) return getSoundDuration(sound,state);
 	else return soundId;
 }
-void playSoundAtRange(B)(char[4] sound,Vector3f a,Vector3f b,ObjectState!B state,float gain){
+void playSoundAtRange(B)(char[4] sound,Vector3f a,Vector3f b,ObjectState!B state,float gain=1.0f){
 	addSoundEvent(sound,-1,0,a,gain,SoundEventFlags.range,state,b);
 }
 auto playSpellSoundTypeAt(bool getDuration=false,B,T,L...)(SoundType soundType,T target,ObjectState!B state,float gain=1.0f,L limit=L.init){
