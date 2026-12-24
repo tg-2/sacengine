@@ -739,6 +739,8 @@ class Lobby(B){
 
 	GameState!B gameState;
 	GameInit!B gameInit;
+	import campaign: CampaignSession;
+	CampaignSession campaign=null; // the game is a mission of this campaign (single player)
 	Recording!B recording=null;
 
 	bool hasSlot;
@@ -1991,6 +1993,10 @@ class Lobby(B){
 	}do{
 		Settings playerSettings(int player){ return network?network.players[player].settings:options.settings; }
 		gameInit=.gameInit!B(map,sides,data,&playerSettings,options);
+		if(campaign&&!network){
+			import campaign: initCampaignGame;
+			initCampaignGame(campaign,map,gameInit);
+		}
 		foreach(i,ref lobbySlot;data.slots.data){
 			if(i<data.gameSlots&&gameInit.slots[i].wizardIndex!=-1) continue;
 			if(lobbySlot.type==LobbySlotType.human) lobbySlot.observer=true;
@@ -2023,6 +2029,7 @@ class Lobby(B){
 			recording=null;
 		}
 		options.recordingFilename=nextRecordingFilename;
+		if(campaign) campaign.restartMission();
 		gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)
 		writeln("game id: ",gameIdString(gameInit.gameId));
 		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,false);

@@ -2944,6 +2944,7 @@ struct Trig{
 	Trigger[] triggers;
 	string[] variableNames; // from .TVAR
 	MissionObjective[] objectives; // from .MBOJ
+	string[char[4]] filenames; // from FILE.FLDR, for "Set next mission filename"
 }
 
 Trig parseTRIG(ubyte[] data){

@@ -1823,7 +1823,12 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		if(run.side==state.sides.scenarioSide(0)) endCinematics(triggerState,state);
 		return false;
 	}
-	if(cast(TrigEndMissionAction)action){ state.victory(run.side); return false; }
+	if(cast(TrigEndMissionAction)action){
+		// (retail 0x479409: ends the mission right away, without a result for the side or a victory form)
+		if(triggerState.campaign) triggerState.missionEnded=true;
+		else state.victory(run.side);
+		return false;
+	}
 	if(auto declare=cast(TrigDeclareStanceToSideAction)action){
 		if(declare.side<32&&0<=run.side&&run.side<state.sid.sides.length){
 			final switch(declare.stance) with(TrigStance){
@@ -2193,8 +2198,28 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		return false;
 	}
 	if(cast(TrigSetWeatherAction)action) return false; // no weather in sacengine
-	if(cast(TrigSetNextMissionFilenameAction)action) return true; // no campaign progression in sacengine
-	if(cast(TrigSetNextMissionIdAction)action) return true;
+	// (retail 0x47aa15, 0x47aa40; the last one counts, only used in campaigns, see campaign.d)
+	if(auto next=cast(TrigSetNextMissionFilenameAction)action){
+		triggerState.nextMission=-1;
+		triggerState.nextMissionFilename=next.filename;
+		return true;
+	}
+	if(auto next=cast(TrigSetNextMissionIdAction)action){
+		import cmp: CampaignChoice;
+		CampaignChoice choice(){
+			final switch(next.missionId) with(TrigMissionId){
+				case etherealRealm: return CampaignChoice.default_;
+				case persephone: return CampaignChoice.life;
+				case pyro: return CampaignChoice.fire;
+				case james: return CampaignChoice.earth;
+				case stratos: return CampaignChoice.air;
+				case charnel: return CampaignChoice.death;
+			}
+		}
+		triggerState.nextMission=choice();
+		triggerState.nextMissionFilename=0;
+		return true;
+	}
 	if(auto fade=cast(TrigFadeToColorOverFramesAction)action){
 		auto frames=evalQuantity(fade.quantity,run,triggerState,state);
 		auto target=fade.color==TrigColor.clear?0.0f:1.0f;

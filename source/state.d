@@ -34894,6 +34894,16 @@ struct TriggerMarker{
 	float halfLength=0.0f;
 }
 
+// [CAMPAIGN] variables are kept in the saved wizard between the missions of a campaign (Sacrifice.exe 0x47d050), null: other variable
+string campaignVariableName(string name){
+	enum prefix="[CAMPAIGN]";
+	import cmp: compareNoCase;
+	if(name.length<prefix.length||compareNoCase(name[0..prefix.length],prefix)) return null;
+	size_t start=prefix.length;
+	while(start<name.length&&(name[start]==' '||name[start]=='\t')) start++;
+	return name[start..$]; // (bytes in the code page of the map, as in the saved wizard)
+}
+
 final class Triggers(B){
 	int[int] objectIds;
 	void associateId(int triggerId,int objectId)in{ // (uses GC)
@@ -34908,6 +34918,7 @@ final class Triggers(B){
 	string[] variableNames;
 	bool[] variablePerSide; // [SIDE] variables hold 32 values, one per side
 	int[] variableOffsets; // index into TriggerState.variableValues
+	string[] campaignVariables; // names of [CAMPAIGN] variables without the prefix (null: other variable), see campaign.d
 	MissionObjective[] objectives;
 	TriggerMarker[] markers;
 	this(Trig trig,NTTs ntts){
@@ -34921,6 +34932,7 @@ final class Triggers(B){
 			variablePerSide~=perSide;
 			variableOffsets~=offset;
 			offset+=perSide?32:1;
+			campaignVariables~=campaignVariableName(name);
 		}
 		markers=new TriggerMarker[](ntts.markers.length);
 		foreach(i,ref m;ntts.markers){
@@ -35110,6 +35122,10 @@ struct TriggerState(B){
 	TriggerFade fade;
 	TriggerShake[] shakes;
 	int nextShakeId=0;
+	bool campaign=false; // mission of a campaign, see campaign.d
+	bool missionEnded=false; // "End mission": the next mission follows without a victory form
+	int nextMission=-1; // "Set next mission": cmp.CampaignChoice, -1: not set
+	char[4] nextMissionFilename=0; // "Set next mission filename": text in the FILE folder of the map
 
 	void copyFrom(ref TriggerState rhs){
 		this=rhs;
@@ -36141,6 +36157,17 @@ struct GameInit(B){
 		Stance stance;
 	}
 	StanceSetting[] stanceSettings;
+	struct CampaignVariable{
+		string name;
+		int value;
+	}
+	struct Campaign{ // the saved wizard at the start of a campaign mission, for the wizard of sids.singlePlayerSide, see campaign.d
+		bool active=false;
+		int[24] stats=0; // see wiz.WizStat
+		int maxMana=0;
+		CampaignVariable[] variables;
+	}
+	Campaign campaign;
 	GameMode gameMode;
 	int gameModeParam;
 	int replicateCreatures=1;
@@ -36298,6 +36325,13 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	}
 	//state.sid.altarSides=getAltarSides(state);
 	state.sid.altarSides=altarSides;
+
+	if(gameInit.campaign.active){
+		import campaign: initCampaignMission;
+		import sids: singlePlayerSide;
+		foreach(ref slot;slots.data)
+			if(slot.controlledSide==singlePlayerSide(state.map.sids)) initCampaignMission(gameInit,slot.wizard,state);
+	}
 
 	state.trig.beginTriggers(state);
 	state.eachMoving!countNTT(state);

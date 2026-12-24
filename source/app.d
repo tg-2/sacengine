@@ -398,6 +398,10 @@ int applySettings(string[] args,ref Options options){
 				if(end!=-1) options.mapList~=candidate[0..end+".scp".length].strip;
 			}
 			pickMap(candidates,options);
+		}else if(opt.startsWith("--campaign-wizard=")){ // saved wizard (Saves/Characters/<campaign>/<name>.wiz), also from the original
+			options.campaignWizard=opt["--campaign-wizard=".length..$];
+		}else if(opt.startsWith("--test-campaign=")){ // e.g. --test-campaign=charnel,pyro
+			options.testCampaign=opt["--test-campaign=".length..$].split(",");
 		}else if(opt=="--scenario"){
 			options.gameMode=GameMode.scenario;
 		}else if(opt=="--skirmish"){
@@ -821,6 +825,26 @@ int run(string[] args){
 			multiplayerOptions.team=options.team;
 			multiplayerOptions.observer=options.observer;
 		}
+		Options campaignOptions=options;
+		campaignOptions.host=false;
+		campaignOptions.numSlots=1;
+		campaignOptions.slot=0; // (the player of the scenario, see sids.singlePlayerSide)
+		campaignOptions.sides=null;
+		import campaign: CampaignSession, MissionResult, finishedWizard, campaignFileName;
+		import wiz: SavedWiz, loadWiz, displayName;
+		CampaignSession campaign=null; // the campaign that is being played
+		string campaignMap=null; // the mission that starts next
+		bool startCampaignMission(){
+			campaignOptions.map=campaignMap;
+			campaignMap=null;
+			campaignOptions.gameMode=GameMode.scenario;
+			campaignOptions.name=displayName(campaign.saved.wiz.name);
+			writeln("campaign: ",campaign.name,", wizard ",campaignOptions.name,", level ",campaign.saved.wiz.campaignLevel,", map ",campaignOptions.map);
+			auto campaignLobby=makeLobby!B(campaignOptions);
+			campaignLobby.campaign=campaign;
+			beginLobby(campaignLobby,campaignOptions);
+			return true;
+		}
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
@@ -847,6 +871,34 @@ int run(string[] args){
 				if(scenarioOptions.host) scenarioOptions.autoStart=true;
 				startLobby(scenarioOptions);
 				return true;
+			},
+			// campaign (form rost): the saved wizard continues it
+			startCampaign: (SavedWiz saved){
+				try{
+					campaign=new CampaignSession(campaignFileName(saved.wiz.campaign),saved);
+					campaignMap=campaign.startLevel();
+				}catch(Exception e){
+					stderr.writeln("failed to start the campaign: ",e.msg);
+					campaign=null;
+					return false;
+				}
+				if(!campaignMap) campaign=null; // (already completed)
+				return !!campaignMap&&startCampaignMission();
+			},
+			startCampaignMission: &startCampaignMission,
+			campaignActive: ()=>!!campaign,
+			campaignResult: (MissionResult result){
+				if(!campaign||!lobby||!lobby.gameState) return;
+				campaign.endMission(result,campaign.finishedWizard(lobby.wizId,lobby.gameState.current));
+			},
+			campaignNext: (int choice,string filename){
+				if(!campaign) return false;
+				try campaignMap=campaign.nextMission(choice,filename);
+				catch(Exception e){
+					stderr.writeln("failed to continue the campaign: ",e.msg);
+					campaignMap=null;
+				}
+				return !!campaignMap;
 			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
@@ -909,12 +961,22 @@ int run(string[] args){
 				if(lobby&&lobby.network) lobby.network.shutdown();
 				if(lobby) lobby.data.settings.persist(*activeOptions);
 				lobby=null;
+				if(!campaignMap) campaign=null; // (otherwise the next mission follows)
 				B.setRestartGame(null,null);
 				import core.memory: GC;
 				GC.collect();
 			},
 		};
 		B.openMainMenu(actions);
+		if(options.campaignWizard.length){
+			SavedWiz saved;
+			try saved=loadWiz(options.campaignWizard);
+			catch(Exception e){
+				stderr.writefln!"error: cannot read the saved wizard '%s' (%s)"(options.campaignWizard,e.msg);
+				return 1;
+			}
+			B.startCampaign(saved);
+		}
 	}else if(!options.noMap||options.host||options.joinIP!=""){
 		startLobby(options);
 	}else B.scene.fpview.active=true;
