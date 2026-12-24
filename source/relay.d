@@ -12,6 +12,7 @@
 // dropped. If nobody can replace the host, the relay disconnects the guests, and the next player who connects hosts a new game.
 
 import network, options, util;
+import internet: sendMessage,readMessage;
 import std.stdio, std.conv, std.exception, std.algorithm, std.range;
 import core.time, core.thread;
 
@@ -35,6 +36,7 @@ final class RelayLink{
 	}
 	Change change;
 	bool changed=false;
+	string[int] nicknames; // (by the number of the guest: the nicknames of their accounts, only sent by a dedicated server)
 	int numReceived=0; // (packets of the relay, see Network.reportHostLost)
 	this(ConnectionImpl control){
 		this.control=control;
@@ -58,8 +60,15 @@ final class RelayLink{
 					change=changeOf(p);
 					changed=true;
 					break;
+				case PacketType.serverMessage:
+					control.receiveRaw((scope ubyte[] data){
+						auto message=readMessage(data);
+						if(message[0]=="nickname"&&message.length>=3) nicknames[message[1].to!int]=message[2];
+					});
+					break;
 				case PacketType.relayPeerJoined:
 					auto connection=new RelayedConnection(this,p.relayPeer,p.relayPlayer);
+					connection.nickname=nicknames.get(p.relayPeer,null);
 					peers[p.relayPeer]=connection;
 					if(hosting) newPeers.push(connection);
 					break;
@@ -68,6 +77,7 @@ final class RelayLink{
 						(*connection).closedByRelay=true;
 						peers.remove(p.relayPeer);
 					}
+					nicknames.remove(p.relayPeer);
 					break;
 				case PacketType.relayData:
 					control.receiveRaw((scope ubyte[] data){
@@ -155,6 +165,7 @@ final class RelayLink{
 final class RelayedConnection: ConnectionImpl{
 	RelayLink link;
 	int peer; // (number of the guest, -1: the connection to the host)
+	string nickname; // (host, dedicated server only: of the account of the guest. The name that the guest sends is not used)
 	int player, rank=-1; // (host: as the relay knows them, player -1: not a player of the game yet)
 	Array!ubyte incoming; // (from incomingIndex on: not read yet)
 	size_t incomingIndex=0;
@@ -204,6 +215,7 @@ struct RelayGame{
 	static struct Peer{
 		int id;
 		ConnectionImpl connection;
+		string nickname; // (of the account on a dedicated server)
 		int player=-1; // (in the game, as the host said; -1: not a player yet)
 		int rank=0; // (how well the player could replace the host, 0: not at all)
 		MonoTime received; // (last packet)
@@ -222,9 +234,9 @@ struct RelayGame{
 	}
 	private void left(int id){ if(onLeft) onLeft(id); }
 	bool empty(){ return !hasHost&&!peers.length; }
-	int connected(ConnectionImpl connection){ // returns the number of the player
+	int connected(ConnectionImpl connection,string nickname=null){ // returns the number of the player
 		connection.detectClose=true;
-		auto peer=Peer(nextPeerId++,connection);
+		auto peer=Peer(nextPeerId++,connection,nickname);
 		peer.received=MonoTime.currTime;
 		if(!hasHost){
 			report("player ",peer.id," connected and hosts the game");
@@ -235,11 +247,15 @@ struct RelayGame{
 			host.connection.send(Packet.relayHost(++epoch,-1));
 		}else{
 			peers~=peer;
-			host.connection.send(Packet.relayPeerJoined(peer.id,-1));
+			announce(peer);
 			peer.connection.send(Packet.relayGuest(epoch,-1,host.player));
 			report("player ",peer.id," connected (",peers.length," besides the host)");
 		}
 		return peer.id;
+	}
+	private void announce(ref Peer peer){ // (to the host)
+		if(peer.nickname.length) sendMessage(host.connection,"nickname",peer.id.to!string,peer.nickname);
+		host.connection.send(Packet.relayPeerJoined(peer.id,peer.player));
 	}
 	int peerIndex(int id){
 		foreach(i,ref peer;peers.data) if(peer.id==id) return to!int(i);
@@ -262,7 +278,7 @@ struct RelayGame{
 			peers~=previous;
 		}
 		// (the guests are announced first, so that the new host knows all of them once it takes over)
-		foreach(ref peer;peers.data) host.connection.send(Packet.relayPeerJoined(peer.id,peer.player));
+		foreach(ref peer;peers.data) announce(peer);
 		host.connection.send(Packet.relayHost(epoch,previous.player));
 		foreach(ref peer;peers.data){
 			peer.rank=0;

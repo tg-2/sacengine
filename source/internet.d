@@ -18,6 +18,8 @@
 //   replay, number, first, end, data       (from the host of a recorded game: the frames from first to end, see replay.d. data: base64)
 //   part, number, offset                   (the next part of a recording that the player gets)
 //   play, ticket                           (first message of the connection for a game)
+// server, on the connection for a game:
+//   nickname, number, nickname             (to the host, before the guest with this number is announced, see relay.d)
 // server:
 //   welcome, nickname, server, message of the day
 //   nickname, nickname                     (the nickname of the player has changed)
