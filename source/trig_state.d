@@ -392,6 +392,14 @@ void updateTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
 	foreach(ref run;triggerState.runs)
 		processRun(run,triggerState,state);
 	deleteInactiveRuns(triggerState);
+	if(triggerState.tick<startFadeTicks) startFade(triggerState);
+}
+
+// original (0x452e89): during the first frames of a map the screen is black (whatever the triggers set), then it becomes clear in a second.
+// The sounds follow the fade (see AudioBackend.updateDuckGain), so what the triggers set up at the start is neither seen nor heard
+enum startFadeTicks=10;
+void startFade(B)(ref TriggerState!B triggerState){
+	triggerState.fade=TriggerFade(cast(int)TrigColor.clear,1.0f,1.0f/updateFPS);
 }
 
 // values on the screen (original: 0x479b8b, 0x479bfb, 0x47a2e0). Variables with one value per side have one entry per side, all are drawn.
@@ -1705,7 +1713,7 @@ bool cameraLocationPosition(B)(TrigLocation location,int side,out Vector3f posit
 		return true;
 	}
 	uint markerId;
-	uint height=2; // (retail default, 0x47b946)
+	int height=2; // (retail default, 0x47b946)
 	if(auto marker=cast(TrigMarker)location) markerId=marker.id;
 	else if(auto markerAtHeight=cast(TrigMarkerAtHeight)location){
 		markerId=markerAtHeight.id;

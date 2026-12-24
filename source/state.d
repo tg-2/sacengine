@@ -10288,6 +10288,7 @@ void destroy(B)(ref Building!B building, ObjectState!B state,bool force=false){
 	building.health=0.0f;
 	building.activeValue=0;
 	building.flags|=Flags.destroyed;
+	setTriggerBeacon(-1,building.id,false,state); // (0x4653b0: effects lose their target, the beacon then fades out, 0x453c83)
 	state.addEffect(BuildingDestruction(building.id));
 }
 
@@ -36445,6 +36446,10 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 			if(slot.controlledSide==singlePlayerSide(state.map.sids)) initCampaignMission(gameInit,slot.wizard,state);
 	}
 
+	if(state.settings.gameMode!=GameMode.skirmish){ // (as in updateTriggers)
+		import trig_state: startFade;
+		startFade(state.trig);
+	}
 	state.trig.beginTriggers(state);
 	state.eachMoving!countNTT(state);
 	state.eachBuilding!countNTT(state);

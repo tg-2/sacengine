@@ -393,8 +393,8 @@ class TrigMarker: TrigLocation{
 }
 class TrigMarkerAtHeight: TrigLocation{
 	uint id;
-	uint height;
-	this(uint id,uint height){ this.id = id; this.height=height; }
+	int height; // (can be below the marker, e.g. ET02)
+	this(uint id,int height){ this.id = id; this.height=height; }
 	override string toString(){ return text("Marker ",id," at ",height," meters height"); }
 	mixin TrigMixin;
 }

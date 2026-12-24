@@ -5304,6 +5304,7 @@ struct Renderer(B){
 	}
 	bool spellbookVisible(ObjectState!B state,ref RenderInfo!B info){
 		if(!info.camera.target) return false;
+		if(state.trig.hiddenInterfaceElements&TriggerInterfaceBit.spellList) return false; // (then no spell can be cast, 0x46207c, 0x46210e, 0x462192, 0x46221a, 0x462329, 0x462728)
 		return .spellbookVisible(info.camera.target,state);
 	}
 	// the parts of the HUD, drawn pixel-perfectly with renderHudPart: their native size and where they are on the screen
@@ -5375,7 +5376,7 @@ struct Renderer(B){
 				selectionRosterTarget=Target.init;
 				selectionRosterTargetAbility=null;
 			}
-			if(!(hidden&TriggerInterfaceBit.spellList)&&spellbookVisible(state,info)){
+			if(spellbookVisible(state,info)){
 				renderSpellbook(state,info,rc);
 			}else{
 				spellbookTarget=Target.init;

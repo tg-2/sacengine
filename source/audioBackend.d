@@ -65,13 +65,15 @@ final class AudioBackend(B){
 	float soundGain;
 	float speechGain;
 	float baseMusicGain;
+	float baseSoundGain;
+	float fadeGain=1.0f; // original (0x407df5): sounds and speech, not the music, become silent while a trigger fades the screen
 	float duckGain=1.0f;
 	float musicDuckGain=1.0f; // follows duckGain² (updateMusicDuckGain)
 	float themeGain=1.0f;
 	enum _3dSoundVolumeMultiplier=1.0f;
 	this(float volume,float musicVolume,float soundVolume){
 		baseMusicGain=musicGain=volume*musicVolume;
-		speechGain=soundGain=volume*soundVolume;
+		baseSoundGain=speechGain=soundGain=volume*soundVolume;
 		themes[Theme.sacrifice]=MP3("data/music/Sacrifice 1.mp3");
 		themes[Theme.battle1]=MP3("data/music/Battle 1.mp3");
 		themes[Theme.battle2]=MP3("data/music/Battle 2.mp3");
@@ -113,11 +115,12 @@ final class AudioBackend(B){
 	// the volumes changed (Options screens): as in the original, playing sounds and the current theme change at once
 	void setVolume(float volume,float musicVolume,float soundVolume){
 		baseMusicGain=volume*musicVolume;
-		speechGain=volume*soundVolume;
+		baseSoundGain=volume*soundVolume;
 		applyVolume();
 	}
 	private void applyVolume(){
 		musicGain=musicDuckGain*baseMusicGain;
+		speechGain=fadeGain*baseSoundGain;
 		soundGain=duckGain*speechGain;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
 		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
@@ -126,7 +129,7 @@ final class AudioBackend(B){
 		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;triggerSounds.data) sound.source.gain=sound.kind==0?speechGain:soundGain;
 		dialogSource.gain=dialogGain;
-		if(hasLoadingSample) loadingSampleSource.gain=speechGain;
+		if(hasLoadingSample) loadingSampleSource.gain=baseSoundGain;
 		if(hasHistorySample) historySampleSource.gain=speechGain;
 	}
 	enum advisorDuckGain=0.5f;
@@ -140,8 +143,10 @@ final class AudioBackend(B){
 		if(state&&advisorSpeaking&&!finished(dialogSource)) gain=advisorDuckGain;
 		if(state) foreach(ref sound;triggerSounds.data)
 			if(sound.kind==0&&!finished(sound.source)) gain=min(gain,sound.attached?0.3f:0.5f);
-		if(gain==duckGain) return;
+		auto newFadeGain=state?1.0f-max(0.0f,min(state.trig.fade.amount,1.0f)):1.0f;
+		if(gain==duckGain&&newFadeGain==fadeGain) return;
 		duckGain=gain;
+		fadeGain=newFadeGain;
 		applyVolume();
 	}
 	// original: the music goes to duckGain² with a speed of 1/0.25s, and back with 1/2s (Sound.dll 0x12005460, 0x120053a0)
@@ -437,7 +442,7 @@ final class AudioBackend(B){
 		if(!device) return;
 		loadingSampleSource=makeSource();
 		if(!loadingSampleSource.valid) return;
-		loadingSampleSource.gain=speechGain;
+		loadingSampleSource.gain=baseSoundGain;
 		loadingSampleSource.buffer=getBuffer(filename);
 		loadingSampleSource.play();
 		hasLoadingSample=true;
