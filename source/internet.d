@@ -17,6 +17,8 @@
 //   replay, start, game id                 (from the host of a game: it shall be recorded, all players agree)
 //   replay, number, first, end, data       (from the host of a recorded game: the frames from first to end, see replay.d. data: base64)
 //   part, number, offset                   (the next part of a recording that the player gets)
+//   bridge, start, chat                    (from the Discord bot, who needs the role "bridge". chat: 1 if it connects the room with Discord)
+//   bridge, say, id, name, text            (from the Discord bot: what someone writes on Discord, id: who it is)
 //   play, ticket                           (first message of the connection for a game)
 // server, on the connection for a game:
 //   nickname, number, nickname             (to the host, before the guest with this number is announced, see relay.d)
@@ -37,6 +39,8 @@
 //   replay, number, end                    (to the host of a recorded game: the frames until end have arrived. Also to every new host)
 //   download, number, name, size           (the player gets a recording, see part)
 //   part, number, offset, data             (data: base64)
+//   bridge, started                        (to the Discord bot)
+//   online, (nickname, game)...            (to the Discord bot: all players on the server)
 //   refused, reason, text                  (create or join. reason: version, password, gone, full, other)
 //   bye, text                              (the server closes the connection)
 
@@ -146,6 +150,7 @@ final class InternetSession{
 	ServerGame[] games;
 	string ticket; // (a game that can be joined now, see Network.joinGame)
 	string refusedReason, refusedText; // (creating or joining a game was refused)
+	void delegate(string[] message) onMessage=null; // (all messages of the server, before they are handled here)
 	ServerLine[] chat; // (lines that were not shown yet)
 	private Joiner joiner;
 	private SecureConnection connection;
@@ -203,6 +208,7 @@ final class InternetSession{
 		status=Status.closed;
 	}
 	private void send(scope const(char[])[] texts...){ if(online&&connection.alive) sendMessage(connection,texts); }
+	void bridge(scope const(char[])[] texts...){ send(["bridge"]~texts); }
 	void say(string text){ send("chat",text); }
 	void whisper(string nickname,string text){ send("whisper",nickname,text); }
 	void enterRoom(string name){ send("room",name); }
@@ -253,6 +259,7 @@ final class InternetSession{
 		return result;
 	}
 	private void received(string[] message){
+		if(onMessage) onMessage(message);
 		string argument(size_t i){ return i<message.length?message[i]:""; }
 		static int number(string text){
 			try return text.to!int;
