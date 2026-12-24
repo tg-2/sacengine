@@ -196,6 +196,8 @@ struct Options{
 	bool useMapSettings=false;
 	// recording and playback
 	string recordingFilename="";
+	string campaignWizard=""; // saved wizard (.wiz) whose campaign is continued at the start
+	string[] testCampaign; // gods to choose in the ethereal realm: every campaign mission is won by itself
 	string recordingFolder="";
 	bool compressRecording=true;
 	int logCore=0;
