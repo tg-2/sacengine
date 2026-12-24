@@ -1098,7 +1098,7 @@ struct CreatureAI{
 
 struct CreatureStatistics{
 	int foesKilled=0;
-	enum foesGibbed=0; // TODO
+	int foesGibbed=0;
 	int buildingsDestroyed=0;
 }
 
@@ -1259,7 +1259,9 @@ void health(B)(ref MovingObject!B object,float value){
 	object.creatureStats.health=value;
 }
 float speedOnGround(B)(ref MovingObject!B object,ObjectState!B state){
-	return object.creatureStats.movementSpeed(false)*object.scale; // (wizard ghosts: targetStats)
+	auto speed=object.creatureStats.movementSpeed(false)*object.scale; // (wizard ghosts: targetStats)
+	if(object.creatureStats.effects.walking) speed*=0.25f; // original: 0x45ae43
+	return speed;
 }
 float speedInAir(B)(ref MovingObject!B object,ObjectState!B state){
 	return object.creatureStats.movementSpeed(true)*object.scale;
@@ -1902,6 +1904,9 @@ float height(B)(ref Building!B building,ObjectState!B state){
 		},(){})(cid,state);
 	}
 	return maxZ;
+}
+bool isDestroyed(B)(ref Building!B building){ // (the building still exists if a component has a destroyed model)
+	return !!(building.flags&Flags.destroyed);
 }
 bool isManafount(B)(ref Building!B building){
 	return building.sacBuilding.isManafount;
@@ -2806,6 +2811,8 @@ import std.traits: Parameters;
 alias particleFunctions=AliasSeq!(
 	gibCloudBurstParticles,
 	gibCloudParticles,
+	spellCloudParticles,
+	boonParticles,
 	sparkleParticles,
 	animateDeadParticles,
 	meanstalkSpawnParticles,
@@ -3600,7 +3607,7 @@ void eachEmitterParticle(alias f,B,T...)(ref ParticleEmitter!B emitter,ObjectSta
 		if(age>r.lifetime) return;
 		auto sacParticle=r.sacParticle;
 		auto lifetime=r.lifetime-age;
-		double gz=sacParticle.gravity?15.0/updateFPS:0.0; // change of velocity.z per step
+		double gz=double(sacParticle.fallAcceleration)/updateFPS; // change of velocity.z per step
 		final switch(r.kind){
 			case ParticleKind.standard:
 				Vector3f position;
@@ -4573,8 +4580,9 @@ struct ExplosionCasting(B){
 	ManaDrain!B manaDrain;
 	SacSpell!B spell;
 	int castingTime;
-	enum numEffecs=5;
-	ExplosionEffect[5] effects;
+	enum numEffects=5;
+	ExplosionEffect[numEffects] effects;
+	int count=numEffects; // spells cast by triggers have only one (original: 0x426910)
 	bool failed=false;
 	bool succeeded=false;
 	int frame=0;
@@ -6058,7 +6066,11 @@ struct GibCloud{
 	Vector3f[2] box;
 	float sizeScale;
 	float rate; // particles per frame
-	int particleEmitter=0; // particle emitter handle (gibCloudParticles)
+	int particleEmitter=0; // particle emitter handle (gibCloudParticles, spellCloudParticles)
+	// clouds of spells:
+	ParticleType type=ParticleType.gibCloud;
+	float rateDecay=0.005f; // per frame
+	float maxLifetime=3.0f; // of the particles, in seconds
 }
 struct AbominationDroplet(B){ // a drop of the gut chuck drip (original: GutChuckDripStart 0x4196c0)
 	int attacker;
@@ -9374,11 +9386,13 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 						return;
 					}
 					object.creatureState.timer=0;
-					if(!object.animationState.among(AnimationState.run,cast(AnimationState)SacDoctorAnimationState.pickUpCorpse)){
+					// walking (set by triggers, original: FSM condition 0x455740)
+					auto walking=object.creatureStats.effects.walking&&!object.isSacDoctor&&sacObject.hasAnimationState(AnimationState.walk);
+					if(!object.animationState.among(walking?AnimationState.walk:AnimationState.run,cast(AnimationState)SacDoctorAnimationState.pickUpCorpse)){
 						object.frame=0;
 						if(object.isSacDoctor&&object.creatureStats.effects.carrying>0)
 							object.animationState=cast(AnimationState)SacDoctorAnimationState.walk;
-						else object.animationState=AnimationState.run;
+						else object.animationState=walking?AnimationState.walk:AnimationState.run;
 					}
 					break;
 				case flying:
@@ -9848,6 +9862,43 @@ void addGibCloudParticle(B)(Vector3f position,ParticleContext!B state,Vector3f[2
 @particleLifetime(180) @particleType(ParticleType.gibCloud) void gibCloudParticles(B)(float rate,Vector3f position,Vector3f[2] box,float sizeScale,ParticleContext!B state){
 	emitContinuously!addGibCloudParticle(rate,position,position,state,box,sizeScale);
 }
+// clouds of spells cast by triggers (original: 0x439690, 0x4389d0, the same particle preset, but the particles do not move)
+int spellCloudParticlesMaxLifetime(B)(float rate,Vector3f position,Vector3f[2] box,float sizeScale,float maxLifetime,ParticleType type){ return cast(int)(maxLifetime*updateFPS); }
+int spellCloudParticlesParticleGroup(B)(float rate,Vector3f position,Vector3f[2] box,float sizeScale,float maxLifetime,ParticleType type){ return particleGroup(type); }
+void spellCloudParticles(B)(float rate,Vector3f position,Vector3f[2] box,float sizeScale,float maxLifetime,ParticleType type,ParticleContext!B state){
+	static void add(Vector3f position,ParticleContext!B state,Vector3f[2] box,float sizeScale,float maxLifetime,ParticleType type){
+		auto sacParticle=SacParticle!B.get(type);
+		auto lifetime=cast(int)(state.uniform(0.5f*maxLifetime,maxLifetime)*updateFPS);
+		auto scale=2.0f*state.uniform(0.7f*sizeScale,1.4f*sizeScale);
+		auto scaleRate=(state.uniform(0.25f,0.5f)-1.0f)*scale/lifetime;
+		state.addParticle(Particle!(B,ParticleKind.decaying)(sacParticle,scaleRate,lifetime,false,position+particleBoxOffset(box,state),Vector3f(0.0f,0.0f,0.0f),scale,lifetime,0));
+	}
+	emitContinuously!add(rate,position,position,state,box,sizeScale,maxLifetime,type);
+}
+// duration: of the spell, particles are created during its first half and live for up to half of it
+void spawnSpellCloud(B)(ParticleType type,Vector3f position,float extent,float duration,ObjectState!B state){
+	if(!(duration>0.0f)) return;
+	auto offset=Vector3f(extent,extent,extent);
+	Vector3f[2] box=[-offset,offset];
+	auto sizeScale=max(0.25f,min(0.15f*boxSize(box).length,2.0f));
+	auto cloud=GibCloud(position,box,sizeScale,1.0f);
+	cloud.type=type;
+	cloud.rateDecay=1.0f/(0.5f*duration*updateFPS);
+	cloud.maxLifetime=0.5f*duration;
+	state.addEffect(cloud);
+}
+// sparks of the boons (original: BoonRun 0x440b00, 0x438e30, 0x438f10)
+int boonParticlesMaxLifetime(B)(Vector3f[2] box,int numParticles,ParticleType type){ return 3*updateFPS/2; }
+int boonParticlesParticleGroup(B)(Vector3f[2] box,int numParticles,ParticleType type){ return particleGroup(type); }
+void boonParticles(B)(Vector3f[2] box,int numParticles,ParticleType type,ParticleContext!B state){
+	auto sacParticle=SacParticle!B.get(type);
+	auto size=2.0f*0.7f*max(0.4f,min(0.0883875f*boxSize(box).length,1.0f));
+	foreach(i;0..numParticles){
+		auto lifetime=cast(int)(state.uniform(0.75f,1.5f)*updateFPS);
+		auto velocity=Vector3f(state.uniform(-10.0f/3.0f,10.0f/3.0f),state.uniform(-10.0f/3.0f,10.0f/3.0f),state.uniform(2.0f,20.0f/3.0f));
+		state.addParticle(Particle!B(sacParticle,particleBoxOffset(box,state),velocity,state.uniform(size,2.0f*size),lifetime,0));
+	}
+}
 void spawnGibCloud(B)(Vector3f position,Vector3f[2] box,ObjectState!B state){
 	auto size=box[1]-box[0];
 	auto extent=(size.x+size.y+size.z)*0.3333f;
@@ -9857,8 +9908,9 @@ void spawnGibCloud(B)(Vector3f position,Vector3f[2] box,ObjectState!B state){
 }
 bool updateGibCloud(B)(ref GibCloud gibCloud,ObjectState!B state){
 	with(gibCloud){
-		rate=max(0.0f,rate-0.005f);
-		state.continueParticles!gibCloudParticles(gibCloud.particleEmitter,rate,position,box,sizeScale);
+		rate=max(0.0f,rate-rateDecay);
+		if(type==ParticleType.gibCloud) state.continueParticles!gibCloudParticles(gibCloud.particleEmitter,rate,position,box,sizeScale);
+		else state.continueParticles!spellCloudParticles(gibCloud.particleEmitter,rate,position,box,sizeScale,maxLifetime,type);
 		return rate>0.0f;
 	}
 }
@@ -9978,9 +10030,16 @@ void startDissolving(B)(ref MovingObject!B object,ObjectState!B state){
 	object.setCreatureState(state);
 }
 
-void destroy(B)(ref Building!B building, ObjectState!B state){
-	if(building.flags&Flags.cannotDestroyKill) return;
-	if(building.maxHealth(state)==0.0f) return;
+// original (0x465f40, 0x465360): health, active level and the flags of the type of the building are 0 from now on, each component
+// gets its destroyed model or is removed. side and id remain, so triggers still find the building if its base component has a
+// destroyed model. "cannot destroy" is only checked for direct hits, not if a trigger destroys the building (force)
+void destroy(B)(ref Building!B building, ObjectState!B state,bool force=false){
+	if(!force&&building.flags&Flags.cannotDestroyKill) return;
+	if(!force&&building.maxHealth(state)==0.0f) return;
+	if(building.isDestroyed) return;
+	building.health=0.0f;
+	building.activeValue=0;
+	building.flags|=Flags.destroyed;
 	state.addEffect(BuildingDestruction(building.id));
 }
 
@@ -10028,19 +10087,19 @@ bool isValidSpawnPosition(B)(SacObject!B sacObject,Vector3f position,Quaternionf
 	return true;
 }
 
+static immutable Vector3f[24] spawnOffsets=[ // (original: 0x4cf8e8, after (0,6))
+	Vector3f(-3.0f,6.0f,0.0f),Vector3f(3.0f,6.0f,0.0f),
+	Vector3f(-2.0f,3.0f,0.0f),Vector3f(2.0f,3.0f,0.0f),Vector3f(-5.0f,3.0f,0.0f),Vector3f(5.0f,3.0f,0.0f),
+	Vector3f(-2.0f,9.0f,0.0f),Vector3f(2.0f,9.0f,0.0f),Vector3f(5.0f,9.0f,0.0f),Vector3f(-5.0f,9.0f,0.0f),
+	Vector3f(-8.0f,12.0f,0.0f),Vector3f(-5.0f,12.0f,0.0f),Vector3f(-2.0f,12.0f,0.0f),Vector3f(2.0f,12.0f,0.0f),Vector3f(5.0f,12.0f,0.0f),Vector3f(8.0f,12.0f,0.0f),
+	Vector3f(-11.0f,15.0f,0.0f),Vector3f(-8.0f,15.0f,0.0f),Vector3f(-5.0f,15.0f,0.0f),Vector3f(-2.0f,15.0f,0.0f),Vector3f(2.0f,15.0f,0.0f),Vector3f(5.0f,15.0f,0.0f),Vector3f(8.0f,15.0f,0.0f),Vector3f(11.0f,15.0f,0.0f),
+];
 Vector3f spawnPosition(B)(SacObject!B sacObject,Vector3f wizardPosition,float facing,float scale,ObjectState!B state){
 	auto rotation=facingQuaternion(facing);
 	auto newPosition=wizardPosition+rotate(rotation,Vector3f(0.0f,6.0f,0.0f));
 	newPosition.z=state.getHeight(newPosition);
 	if(isValidSpawnPosition(sacObject,newPosition,rotation,scale,state)) return newPosition;
-	static immutable offsets=[
-		Vector3f(-3.0f,6.0f,0.0f),Vector3f(3.0f,6.0f,0.0f),
-		Vector3f(-2.0f,3.0f,0.0f),Vector3f(2.0f,3.0f,0.0f),Vector3f(-5.0f,3.0f,0.0f),Vector3f(5.0f,3.0f,0.0f),
-		Vector3f(-2.0f,9.0f,0.0f),Vector3f(2.0f,9.0f,0.0f),Vector3f(5.0f,9.0f,0.0f),Vector3f(-5.0f,9.0f,0.0f),
-		Vector3f(-8.0f,12.0f,0.0f),Vector3f(-5.0f,12.0f,0.0f),Vector3f(-2.0f,12.0f,0.0f),Vector3f(2.0f,12.0f,0.0f),Vector3f(5.0f,12.0f,0.0f),Vector3f(8.0f,12.0f,0.0f),
-		Vector3f(-11.0f,15.0f,0.0f),Vector3f(-8.0f,15.0f,0.0f),Vector3f(-5.0f,15.0f,0.0f),Vector3f(-2.0f,15.0f,0.0f),Vector3f(2.0f,15.0f,0.0f),Vector3f(5.0f,15.0f,0.0f),Vector3f(8.0f,15.0f,0.0f),Vector3f(11.0f,15.0f,0.0f),
-	];
-	foreach(offset;offsets){
+	foreach(offset;spawnOffsets){
 		auto position=wizardPosition+rotate(rotation,offset);
 		position.z=state.getHeight(position);
 		if(isValidSpawnPosition(sacObject,position,rotation,scale,state)) return position;
@@ -10190,7 +10249,7 @@ bool damageStun(B)(ref MovingObject!B object, Vector3f attackDirection, ObjectSt
 // (0x44d9a0: Air Shield, explosions, Volcano, Erupt, ...), knockback (0x44dd30: shots, Cage Pull, Gate, ...),
 // Divine Retribution (0x42dd20), tornadoes (0x423fc0) and vortex missiles (0x41d750)
 bool isImmovable(B)(ref MovingObject!B object){
-	return object.sacObject.hasGhostAbility;
+	return object.sacObject.hasGhostAbility||object.creatureStats.effects.ghost;
 }
 bool canCatapult(B)(ref MovingObject!B object){
 	return object.creatureState.mode.canCatapult&&!object.isImmovable;
@@ -10540,7 +10599,8 @@ float dealDamage(T,B)(ref T object,float damage,int attacker,int attackingSide,D
 	static if(is(T==MovingObject!B)) if(object.id==attacker) actualDamage*=object.attackDamageFactor(true,damageMod,state);
 	if(object.id!=attacker&&state.isValidTarget(attacker,TargetType.creature))
 		return state.movingObjectById!((ref atk,obj,dmg,damageMod,state)=>dealDamage(*obj,dmg,atk,damageMod,state),()=>0.0f)(attacker,&object,actualDamage,damageMod,state);
-	bool dummy; // attacker does not exist anymore
+	static if(is(T==MovingObject!B)) DamageResult dummy; // attacker does not exist anymore
+	else bool dummy;
 	return dealDamage(object,actualDamage,attackingSide,damageMod,dummy,state);
 }
 
@@ -10580,6 +10640,17 @@ float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B at
 
 enum grudgeDuration=2*updateFPS;
 
+// original: the attacker counts creatures it killed (+0xb48, 0x482e10) and creatures it gibbed (+0xb4c, 0x482eb0) separately
+enum DamageResult: ubyte{
+	survived,
+	killed,
+	gibbed,
+}
+void countKill(B)(ref MovingObject!B attacker,DamageResult result){
+	if(result==DamageResult.killed) attacker.creatureStatistics.foesKilled+=1;
+	else if(result==DamageResult.gibbed) attacker.creatureStatistics.foesGibbed+=1;
+}
+
 float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B attacker,DamageMod damageMod,ObjectState!B state,bool checkIdle=true){
 	if(object.isInvulnerable) return 0.0f;
 	if(object.id!=attacker.id&&object.creatureStats.health==object.creatureStats.maxHealth
@@ -10588,17 +10659,13 @@ float dealDamage(B)(ref MovingObject!B object,float damage,ref MovingObject!B at
 	if(object.id!=attacker.id&&(object.creatureAI.grudgeMask&(1u<<attacker.side))!=0)
 		object.creatureAI.grudgeTimer=max(object.creatureAI.grudgeTimer,grudgeDuration);
 	auto actualDamage=damage*attacker.attackDamageFactor(true,damageMod,state);
-	bool killed=0;
-	actualDamage=dealDamage(object,actualDamage,attacker.side,damageMod,killed,state);
+	DamageResult result;
+	actualDamage=dealDamage(object,actualDamage,attacker.side,damageMod,result,state);
 	attacker.healFromDrain(actualDamage,state);
-	if(killed){
-		if(state.getStance(attacker.side,object.side)==Stance.enemy){
-			attacker.creatureStatistics.foesKilled+=1;
-		}
-	}
+	if(result&&state.getStance(attacker.side,object.side)==Stance.enemy) attacker.countKill(result);
 	return actualDamage;
 }
-float dealDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
+float dealDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref DamageResult result,ObjectState!B state){
 	if(object.isInvulnerable) return 0.0f;
 	auto damageMultiplier=1.0f;
 	// original (0x459890): damage × current resistance of its class (melee: also ×0.4)
@@ -10625,9 +10692,11 @@ float dealDamage(B)(ref MovingObject!B object,float damage,int attackingSide,Dam
 	}
 	// TODO: bleed, in case of petrification, bleed rocks instead
 	auto wasFullHealth=object.creatureStats.health==object.creatureStats.maxHealth;
-	auto actualDamage=dealRawDamage(object,damage*damageMultiplier,attackingSide,damageMod,killed,state);
-	if(actualDamage>0.0f&&0<=attackingSide&&attackingSide<32&&attackingSide!=object.side){
-		if(0<=object.side&&object.side<32)
+	auto actualDamage=dealRawDamage(object,damage*damageMultiplier,attackingSide,damageMod,result,state);
+	if(actualDamage>0.0f&&0<=attackingSide&&attackingSide<32){
+		// original: SIDE +0xd0 and creature +0xb50 (0x472920), never cleared. the creature only remembers who hits it at full health
+		// (event 3, 0x459a60), its side also other hits that are not friendly fire
+		if(0<=object.side&&object.side<32&&(wasFullHealth||state.getStance(object.side,attackingSide)!=Stance.ally&&state.getStance(attackingSide,object.side)!=Stance.ally))
 			state.trig.sideAttackedBySides[object.side]|=1u<<attackingSide;
 		if(wasFullHealth)
 			object.creatureAI.attackedBySides|=1u<<attackingSide;
@@ -10676,7 +10745,7 @@ bool randomGib(B)(ref MovingObject!B object,float damage,float healthBefore,Obje
 	return state.uniform(0.0f,1.0f)<chance;
 }
 
-float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref bool killed,ObjectState!B state){
+float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,DamageMod damageMod,ref DamageResult result,ObjectState!B state){
 	if(object.isInvulnerable) return 0.0f; // (also fall damage, see isInvulnerable)
 	float actualDamage;
 	if(!(damageMod&DamageMod.fall)||object.isSacDoctor){ // TODO: do sac doctors take fall damage at all?
@@ -10722,7 +10791,7 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 			object.gib(state);
 		}
 		object.creatureState.tumbleAttackerSide=attackingSide;
-		killed=true;
+		result=gib?DamageResult.gibbed:DamageResult.killed;
 	}
 	return actualDamage;
 }
@@ -10785,7 +10854,7 @@ float damageGuardians(B)(ref Building!B building,float damage,int attackingSide,
 				auto attackDirection=obj.center-attachPosition;
 				obj.damageAnimation(attackDirection,state,false);
 				*ok=true;
-				bool dummy=false; // attacker does not exist anymore
+				DamageResult dummy; // attacker does not exist anymore
 				return dealDamage(obj,splitDamage,attackingSide,damageMod,dummy,state);
 			},()=>0.0f)(id,splitDamage,attackingSide,attachPosition,damageMod,building.side,state,&ok);
 		}
@@ -10850,6 +10919,8 @@ float dealDamageIgnoreGuardians(B)(ref Building!B building,float damage,int atta
 		else damageMultiplier*=building.directSpellResistance;
 	}
 	auto actualDamage=min(building.health,damageMultiplier*damage*state.sideDamageMultiplier(attackingSide,building.side,damageMod));
+	if(actualDamage>0.0f&&0<=attackingSide&&attackingSide<32&&0<=building.side&&building.side<32)
+		state.trig.sideAttackedBySides[building.side]|=1u<<attackingSide; // original: side event 15 (0x465ec4), not if guardians take the damage
 	building.health-=actualDamage;
 	if(building.flags&Flags.cannotDestroyKill)
 		building.health=max(building.health,1.0f);
@@ -10884,8 +10955,6 @@ float dealDamage(B)(ref Building!B building,float damage,ref MovingObject!B atta
 }
 
 float dealDamage(B)(ref Building!B building,float damage,int attackingSide,DamageMod damageMod,ref bool destroyed,ObjectState!B state){
-	if(damage>0.0f&&0<=attackingSide&&attackingSide<32&&attackingSide!=building.side&&0<=building.side&&building.side<32)
-		state.trig.sideAttackedBySides[building.side]|=1u<<attackingSide;
 	auto guardianDamage=damageGuardians(building,damage,attackingSide,damageMod,state);
 	if(!isNaN(guardianDamage)) return guardianDamage;
 	return dealDamageIgnoreGuardians(building,damage,attackingSide,damageMod,destroyed,state);
@@ -11084,19 +11153,18 @@ float dealSplashRangedDamageAt(alias callback=(id)=>true,B,T...)(int directTarge
 float dealDesecrationDamage(B)(ref MovingObject!B object,float damage,int caster,int attackingSide,ObjectState!B state){
 	if(object.isInvulnerable) return 0.0f;
 	if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; } // TODO: does it actually unfreeze?
-	bool killed=false;
+	DamageResult result;
 	// original: the altar drain adds accumulated damage of type 1 (0x448217), i.e. with direct spell resistance
 	damage*=object.creatureStats.currentDirectSpellResistance;
-	auto actualDamage=dealRawDamage(object,damage,attackingSide,DamageMod.desecration|DamageMod.continuous,killed,state); // original: accumulated damage (0x448217)
-	if(killed&&caster) state.movingObjectById!((ref attacker,side,state){
-		if(state.getStance(attacker.side,side)==Stance.enemy)
-			attacker.creatureStatistics.foesKilled+=1;
-	},(){})(caster,object.side,state);
+	auto actualDamage=dealRawDamage(object,damage,attackingSide,DamageMod.desecration|DamageMod.continuous,result,state); // original: accumulated damage (0x448217)
+	if(result&&caster) state.movingObjectById!((ref attacker,side,result,state){
+		if(state.getStance(attacker.side,side)==Stance.enemy) attacker.countKill(result);
+	},(){})(caster,object.side,result,state);
 	return actualDamage;
 }
 
 float dealPoisonDamage(B)(ref MovingObject!B object,float damage,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
-	if(object.id==attacker?object.isGuardian:state.movingObjectById!((ref attacker)=>attacker.isGuardian,()=>false)(attacker))
+	if(object.id==attacker?object.isGuardian:attacker&&state.movingObjectById!((ref attacker)=>attacker.isGuardian,()=>false)(attacker))
 		damage*=1.5f;
 	return object.dealDamage(damage,attacker,attackerSide,damageMod|DamageMod.ignoreFriendly,state);
 }
@@ -11126,9 +11194,9 @@ float dealFallDamage(B)(ref MovingObject!B object,ObjectState!B state){
 	auto speedPerTick=-velocityPerTick.z*(1.0f-landingDamping/speed);
 	if(!(speedPerTick>fallDamageThreshold)) return 0.0f;
 	auto damage=floor(speedPerTick*fallDamageFactor);
-	bool killed=false;
-	auto actualDamage=object.dealDamage(damage,-1,DamageMod.fall,killed,state); // TODO: properly attribute fall damage and kills to sides
-	if(actualDamage>0.0f&&!killed) object.bleedFromDamage(actualDamage,Vector3f(0.0f,0.0f,0.0f),state); // the original bleeds from any damage
+	DamageResult result;
+	auto actualDamage=object.dealDamage(damage,-1,DamageMod.fall,result,state); // TODO: properly attribute fall damage and kills to sides
+	if(actualDamage>0.0f&&!result) object.bleedFromDamage(actualDamage,Vector3f(0.0f,0.0f,0.0f),state); // the original bleeds from any damage
 	return actualDamage;
 }
 
@@ -12487,6 +12555,21 @@ bool heal(B)(ref MovingObject!B object,int side,SacSpell!B spell,ObjectState!B s
 	}else{
 		object.creatureStats.effects.healTimer=satAdd(object.creatureStats.effects.healTimer,duration);
 		object.creatureStats.effects.healPerFrame=max(object.creatureStats.effects.healPerFrame,healthRegenerationPerFrame);
+	}
+	return true;
+}
+// health given by triggers (original: 0x43f610, 256 per second, given in steps of 64 every 16 frames)
+bool healOverTime(B)(ref MovingObject!B object,float amount,int side,ObjectState!B state){
+	if(!object.canHeal(state)) return false;
+	enum healPerFrame=256.0f/64.0f*60.0f/updateFPS;
+	auto duration=max(1,cast(int)ceil(amount/healPerFrame));
+	if(object.creatureStats.effects.healTimer<0){
+		object.creatureStats.effects.healTimer=duration;
+		object.creatureStats.effects.healPerFrame=amount/duration;
+		state.addEffect(Heal!B(side,object.id));
+	}else{
+		object.creatureStats.effects.healTimer=satAdd(object.creatureStats.effects.healTimer,duration);
+		object.creatureStats.effects.healPerFrame=max(object.creatureStats.effects.healPerFrame,amount/duration);
 	}
 	return true;
 }
@@ -15388,7 +15471,7 @@ bool rockForm(B)(ref MovingObject!B object,ObjectState!B state){
 void updateRenderMode(B)(int target,ObjectState!B state){
 	if(!state.isValidTarget(target,TargetType.creature)) return;
 	static RenderMode targetMode(ref MovingObject!B object,ObjectState!B state){
-		if(object.sacObject.hasGhostAbility||object.creatureStats.effects.stealth||object.creatureStats.effects.appearing||object.creatureStats.effects.disappearing||object.creatureStats.effects.etherealForm) return RenderMode.transparent;
+		if(object.sacObject.hasGhostAbility||object.creatureStats.effects.ghost||object.creatureStats.effects.ghostValue>0.0f||object.creatureStats.effects.stealth||object.creatureStats.effects.appearing||object.creatureStats.effects.disappearing||object.creatureStats.effects.etherealForm) return RenderMode.transparent;
 		with(CreatureMode) if(object.creatureState.mode.among(deadToGhost,idleGhost,movingGhost,ghostToIdle)) return RenderMode.transparent;
 		return RenderMode.opaque;
 	}
@@ -15703,6 +15786,8 @@ bool destroyAltar(B)(ref StaticObject!B shrine,ObjectState!B state){
 		if(!isAltar(building)) return false;
 		if(building.flags&AdditionalBuildingFlags.inactive) return false;
 		building.deactivate(state);
+		building.flags|=Flags.destroyed;
+		building.activeValue=0;
 		enforce(building.componentIds[0]==shrine.id);
 		enforce(building.componentIds.length>=2);
 		float shrineHeight=(*shrine).relativeHitbox[1].z;
@@ -16471,7 +16556,9 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 					object.unqueueOrder(state);
 			break;
 		case CommandType.castSpell:
-			object.updateTriggerCastOrder(state);
+			// (wizards can create objects, which must not happen while the objects are iterated over)
+			if(object.isWizard) state.updateCastOrderLater(object.id);
+			else object.updateTriggerCastOrder(state);
 			break;
 		case CommandType.turnToFace:
 			auto target=object.creatureAI.order.target;
@@ -16695,15 +16782,34 @@ void runGhostPassive(B)(ref MovingObject!B object,ObjectState!B state){
 	auto target=0.75f+0.1f*sin(effects.ghostPhase);
 	if(effects.ghostValue<target) effects.ghostValue=min(target,effects.ghostValue+1.0f/updateFPS);
 	else effects.ghostValue=max(target,effects.ghostValue-1.0f/updateFPS);
+	updateGhostAlpha(object,state);
+}
+void updateGhostAlpha(B)(ref MovingObject!B object,ObjectState!B state){
+	auto effects=&object.creatureStats.effects;
 	if(state.obj.ids[object.id-1].mode==RenderMode.transparent){
 		auto otherAlpha=effects.stealth||effects.appearing||effects.disappearing||effects.etherealForm;
 		with(CreatureMode) otherAlpha=otherAlpha||object.creatureState.mode.among(deadToGhost,idleGhost,movingGhost,ghostToIdle);
 		if(!otherAlpha) state.setAlpha(object.id,1.0f-effects.ghostValue*effects.ghostValue,1.0f);
 	}else state.updateRenderModeLater(object.id);
 }
+// original (0x4427ce, 0x4429b1): a creature that arrives by a teleport is fully transparent (+0x8a0) and becomes opaque in a second
+void fadeInCreature(B)(ref MovingObject!B object,ObjectState!B state){
+	object.creatureStats.effects.ghostValue=1.0f;
+	state.updateRenderModeLater(object.id);
+}
+void runFadeIn(B)(ref MovingObject!B object,ObjectState!B state){
+	auto effects=&object.creatureStats.effects;
+	effects.ghostValue=max(0.0f,effects.ghostValue-1.0f/updateFPS);
+	if(effects.ghostValue<=0.0f) state.updateRenderModeLater(object.id);
+	else updateGhostAlpha(object,state);
+}
 
 void runPassive(B)(ref MovingObject!B object,ObjectState!B state){
 	auto passive=object.sacObject.passiveOnDamage; // TODO: rename this
+	if(!object.sacObject.hasGhostAbility){
+		if(object.creatureStats.effects.ghost) runGhostPassive(object,state);
+		else if(object.creatureStats.effects.ghostValue>0.0f) runFadeIn(object,state);
+	}
 	if(!passive) return;
 	switch(passive.tag){
 		case SpellTag.phoenixShield:
@@ -17808,7 +17914,10 @@ void updateSoul(B)(ref Soul!B soul, ObjectState!B state){
 				auto stance=CollectStance.neutral;
 				if(soul.preferredSide!=-1){
 					if(side!=soul.preferredSide){
-						if(soul.creatureId&&.color(*soul,side,state)!=SoulColor.blue) return;
+						if(soul.creatureId&&.color(*soul,side,state)!=SoulColor.blue){
+							// set by triggers (original: 0x46ad10)
+							if(!state.movingObjectById!((ref obj)=>obj.creatureStats.effects.collectsRedSouls,()=>false)(wizard.id)) return;
+						}
 						final switch(state.getStance(soul.preferredSide,side)){
 							case Stance.neutral: stance=CollectStance.neutral; break;
 							case Stance.ally: stance=CollectStance.ally; break;
@@ -22242,17 +22351,18 @@ void animateExplosionCasting(B)(ref MovingObject!B wizard,ObjectState!B state){
 bool updateExplosionCasting(B)(ref ExplosionCasting!B explosionCast,ObjectState!B state){
 	with(explosionCast){
 		frame+=1;
-		foreach(ref effect;effects){
+		foreach(ref effect;effects[0..count]){
 			effect.frame+=1;
 			if(!failed) effect.scale=min(effect.scale+1.0f/castingTime,1.0f);
 			else effect.scale=max(0.0f,effect.scale-effect.shrinkSpeed/updateFPS);
 			effect.position.z=max(effect.position.z,state.getHeight(effect.position));
 			loopSpellSoundAt(effect.soundId,SoundType.fire,effect.position,state);
 		}
-		if(failed) return effects[].any!((ref effect)=>effect.scale!=0.0f);
+		if(failed) return effects[0..count].any!((ref effect)=>effect.scale!=0.0f);
 		if(succeeded){
 			if(frame>=totalDelay){
-				explosion(manaDrain.wizard,side,effects,spell,state);
+				if(count==1) explosion(manaDrain.wizard,side,effects[0].position,spell,state);
+				else explosion(manaDrain.wizard,side,effects,spell,state);
 				return false;
 			}
 			return true;
@@ -24422,9 +24532,9 @@ bool updateBombardmentCasting(B)(ref BombardmentCasting!B bombardmentCast,Object
 }
 
 enum bombardmentDropBuryDepth=1.0f;
-Vector3f bombardmentDropSpawnPosition(B)(ref MovingObject!B obj,SacSpell!B spell,ObjectState!B state){
+Vector3f bombardmentDropSpawnPosition(B)(Vector3f center,SacSpell!B spell,ObjectState!B state){
 	auto offset=state.uniformDisk!(float,2)(Vector2f(0.0f,0.0f),0.25f*spell.effectRange);
-	auto position=obj.position+Vector3f(offset.x,offset.y,0.0f);
+	auto position=center+Vector3f(offset.x,offset.y,0.0f);
 	position.z=state.getHeight(position)-bombardmentDropBuryDepth;
 	return position;
 }
@@ -24435,8 +24545,10 @@ Vector3f bombardmentDropSpawnVelocity(B)(Vector3f position,Vector3f target,SacSp
 	direction.z+=0.5f*spell.fallingAcceleration*(target-position).length/speed^^2;
 	return direction*speed;
 }
-BombardmentDrop!B makeBombardmentDrop(B)(int wizard,int side,SacSpell!B spell,Vector3f target,ObjectState!B state){
-	auto position=state.movingObjectById!(bombardmentDropSpawnPosition,()=>Vector3f.init)(wizard,spell,state);
+// center: of the bombardment. If it was cast without a wizard, the rocks come from there (original: 0x445fd0, 0x445ca0)
+BombardmentDrop!B makeBombardmentDrop(B)(int wizard,int side,SacSpell!B spell,Vector3f center,Vector3f target,ObjectState!B state){
+	auto position=wizard?state.movingObjectById!((ref obj,spell,state)=>bombardmentDropSpawnPosition(obj.position,spell,state),()=>Vector3f.init)(wizard,spell,state)
+		: bombardmentDropSpawnPosition(center,spell,state);
 	auto rotationSpeed=2*pi!float*state.uniform(0.2f,0.8f)/updateFPS;
 	float accuracy=0.0f;
 	auto velocity=bombardmentDropSpawnVelocity(position,target,spell,state);
@@ -24527,7 +24639,7 @@ bool updateBombardment(B)(ref Bombardment!B bombardment,ObjectState!B state){
 			auto rotationSpeed=2*pi!float*state.uniform(0.05f,0.2f)/updateFPS;
 			auto rotationAxis=state.uniformDirection();
 			auto rotationUpdate=rotationQuaternion(rotationAxis,rotationSpeed);
-			auto drop=makeBombardmentDrop(wizard,side,spell,fposition,state);
+			auto drop=makeBombardmentDrop(wizard,side,spell,position,fposition,state);
 			if(!isNaN(drop.position.x)){
 				animateEmergingBombardmentDrop(drop,state);
 				state.addEffect(move(drop));
@@ -28529,19 +28641,22 @@ bool updateSteamCloud(B)(ref SteamCloud!B steamCloud,ObjectState!B state){
 		state.addParticle(Particle!B(sacParticle2,pposition,velocity,scale,lifetime,frame));
 	}
 }
+void poisonAt(B)(int id,int side,SacSpell!B ability,Vector3f position,ObjectState!B state){
+	static void process(ProximityEntry target,ObjectState!B state,int directTarget,SacSpell!B ability,int attacker,int attackerSide,Vector3f position,float radius){
+		if(target.id==attacker) return;
+		auto distance=boxPointDistance(target.hitbox,position);
+		if(distance>radius) return;
+		state.movingObjectById!(poison,()=>false)(target.id,ability,false,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state); // TODO: poison from cloud should be completely independent of other poison
+	}
+	auto radius=ability.effectRange;
+	auto offset=Vector3f(radius,radius,radius);
+	Vector3f[2] phitbox=[position-offset,position+offset];
+	collisionTargets!process(phitbox,state,id,ability,id,side,position,radius);
+}
 bool updatePoisonCloud(B)(ref PoisonCloud!B poisonCloud,ObjectState!B state){
 	with(poisonCloud){
-		static void process(ProximityEntry target,ObjectState!B state,int directTarget,SacSpell!B ability,int attacker,int attackerSide,Vector3f position,float radius){
-			if(target.id==attacker) return;
-			auto distance=boxPointDistance(target.hitbox,position);
-			if(distance>radius) return;
-			state.movingObjectById!(poison,()=>false)(target.id,ability,false,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state); // TODO: poison from cloud should be completely independent of other poison
-		}
 		auto position=boxCenter(hitbox);
-		auto radius=ability.effectRange;
-		auto offset=Vector3f(radius,radius,radius);
-		Vector3f[2] phitbox=[position-offset,position+offset];
-		collisionTargets!process(phitbox,state,id,ability,id,side,position,radius);
+		poisonAt(id,side,ability,position,state);
 		state.continueParticles!poisonCloudParticles(poisonCloud.particleEmitter,hitbox,position);
 		return false;
 	}
@@ -28986,14 +29101,17 @@ bool updateOil(B)(ref Oil!B oil,ObjectState!B state){
 	}
 }
 
+void healAt(B)(int id,int side,SacSpell!B ability,Vector3f position,ObjectState!B state){
+	static bool callback(int target,int side,SacSpell!B ability,ObjectState!B state){
+		if(state.movingObjectById!((ref obj)=>obj.side,()=>-1)(target)==side)
+			heal(target,side,ability,state);
+		return false;
+	}
+	dealSplashSpellDamageAt!callback(0,ability,ability.effectRange,id,side,position,DamageMod.none,state,side,ability,state);
+}
 bool updateHealingShower(B)(ref HealingShower!B healingShower,ObjectState!B state){
 	with(healingShower){
-		static bool callback(int target,int side,SacSpell!B ability,ObjectState!B state){
-			if(state.movingObjectById!((ref obj)=>obj.side,()=>-1)(target)==side)
-				heal(target,side,ability,state);
-			return false;
-		}
-		dealSplashSpellDamageAt!callback(0,ability,ability.effectRange,id,side,boxCenter(hitbox),DamageMod.none,state,side,ability,state);
+		healAt(id,side,ability,boxCenter(hitbox),state);
 		state.continueParticles!hitSplashParticles(healingShower.particleEmitter,hitbox,ParticleType.rainbowParticle,128,2.5f,0.5f,1.5f,63);
 		return false;
 	}
@@ -31318,8 +31436,8 @@ bool updateMagnifryer(B)(ref Magnifryer!B magnifryer,ObjectState!B state){
 				magnifryerSlew(*magnifryer,targetAzimuth,targetElevation);
 				auto damage=attack.amount/attack.duration/updateFPS;
 				state.movingObjectById!((ref obj,side,damage,state){
-					bool killed=false;
-					dealDamage(obj,damage,side,DamageMod.spell|DamageMod.continuous,killed,state); // original: MFryRun 0x43df7c, vfunc +0x78
+					DamageResult result;
+					dealDamage(obj,damage,side,DamageMod.spell|DamageMod.continuous,result,state); // original: MFryRun 0x43df7c, vfunc +0x78
 				},(){})(magnifryer.target,building.side,damage,state);
 				refreshAblaze(magnifryer.target,updateFPS,false,building.side,DamageMod.ignite,state);
 				auto hit=state.lineOfSightWithoutSide(muzzle,targetCenter,building.side,magnifryer.target);
@@ -32923,6 +33041,7 @@ final class ObjectState(B){ // (update logic)
 			obj.updateCreature(state);
 			obj.countNTT(state);
 		})(this);
+		this.performCastOrderUpdates();
 		foreach(side;0..cast(int)sid.sides.length) if(auto q=aiQueue(side)) if(!q.empty){
 			this.movingObjectById!((ref obj){ obj.creatureAI.isOnAIQueue=false; },(){})(q.front);
 			q.popFront();
@@ -32944,6 +33063,7 @@ final class ObjectState(B){ // (update logic)
 		this.performRemovals();
 		frameprof.mark("removals");
 		trig.updateTriggers(this);
+		this.performRemovals(); // (creatures that are teleported away)
 		updateBots(this);
 		frameprof.mark("bots");
 		trig.endTriggers(this);
@@ -33077,6 +33197,14 @@ final class ObjectState(B){ // (update logic)
 	void performRemovals(){
 		foreach(id;toRemove.data) if(isValidId(id)) removeObject(id);
 		toRemove.length=0;
+	}
+	Array!int toUpdateCastOrder;
+	void updateCastOrderLater(int id){ toUpdateCastOrder~=id; }
+	void performCastOrderUpdates(){
+		foreach(id;toUpdateCastOrder.data) if(isValidTarget(id,TargetType.creature)) this.movingObjectById!((ref obj,state){
+			if(obj.creatureAI.order.command==CommandType.castSpell) obj.updateTriggerCastOrder(state);
+		},(){})(id,this);
+		toUpdateCastOrder.length=0;
 	}
 	Array!int toUpdateRenderMode;
 	void updateRenderModeLater(int id)in{
@@ -33637,6 +33765,7 @@ final class Sides(B){
 	private SacParticle!B[32] shrineParticles;
 	private SacParticle!B[32] manahoarParticles;
 
+	private uint existingSides=1u<<neutralSide;
 	private int[32] scenarioSides=-1;
 	private int[32] multiplayerSides=-1;
 
@@ -33645,6 +33774,7 @@ final class Sides(B){
 		foreach(ref side;sids){
 			enforce(0<=side.id&&side.id<32);
 			sides[side.id]=side;
+			existingSides|=1u<<side.id;
 		}
 		foreach(i;0..32){
 			sides[i].allies|=(1<<i); // allied to themselves
@@ -33660,17 +33790,20 @@ final class Sides(B){
 		// iota(32).filter!(i=>!matchedSides[i]).copy(multiplayerSides[].filter!(x=>x==-1));
 		auto fltr=closure!((i,matchedSides)=>!matchedSides[i])(matchedSides[]);
 		iota(32).filterf(fltr).copy(multiplayerSides[].filter!(x=>x==-1));
-		// iota(32).filter!(i=>!!(sides[i].assignment&PlayerAssignment.singleplayerSide));
-		auto fltr2=closure!((i,sides)=>!!(sides[i].assignment&PlayerAssignment.singleplayerSide))(sides[]);
-		auto singleplayerSides=iota(32).filterf(fltr2);
-		if(!singleplayerSides.empty){
-			auto numSingle=singleplayerSides.walkLength;
-			singleplayerSides.copy(scenarioSides[0..numSingle]);
+		auto single=singlePlayerSide(sids);
+		if(single!=-1){
+			// the side of the single player, then the other sides marked for one, then the multiplayer sides
+			scenarioSides[0]=single;
+			int numSingle=1;
+			foreach(i,ref side;sides)
+				if(i!=single&&!(side.assignment&PlayerAssignment.multiplayerMask)&&side.assignment&PlayerAssignment.singleplayerSide)
+					scenarioSides[numSingle++]=cast(int)i;
 			auto fltr3=closure!((i,scenarioSides,numSingle)=>!scenarioSides[0..numSingle].canFind(i))(scenarioSides[],numSingle);
 			multiplayerSides[].filterf(fltr3).copy(scenarioSides[numSingle..$]);
 		}else scenarioSides=multiplayerSides;
 	}
 
+	bool exists(int side){ return 0<=side&&side<32&&existingSides&(1u<<side); } // (the map has this side)
 	int scenarioSide(int slot){
 		if(slot<0||slot>=scenarioSides.length) return slot;
 		return scenarioSides[slot];
@@ -34127,7 +34260,8 @@ final class Triggers(B){
 		objectives=trig.objectives;
 		int offset=0;
 		foreach(name;variableNames){
-			auto perSide=name.startsWith("[SIDE]");
+			import std.uni: toUpper;
+			auto perSide=name.length>=6&&name[0..6].toUpper=="[SIDE]"; // original: ignores case (0x47d10e)
 			variablePerSide~=perSide;
 			variableOffsets~=offset;
 			offset+=perSide?32:1;
@@ -34203,10 +34337,17 @@ struct TriggerSpeech{
 	int actor=0; // TrigGod or TrigNarrator, depending on kind
 	char[4] creature=0; // kind creature: type of the speaking creature (speech history: its name after it has died)
 	int emotion=0;
+	bool quoted=false; // narrated speech: the text is shown in quotation marks (original: 0x4735a0)
 	int startTick=0;
+	int intro=0; // speech of gods: ticks for which their picture fades in before the sample and the time of the speech start
 	int duration=-1; // negative for persistent/input-driven speech
+	int tail=0; // ticks for which the run still waits (for the end of the sample) when the text has disappeared
+	int closeTick=-1; // speech of gods: tick at which the picture started to fade out (the run continues at this time)
 	bool pauseForInput=false;
+	bool cutSample=false; // the sample stops with the speech
+	@property bool queued(){ return kind!=TriggerSpeechKind.sampleOnly; } // samples of creatures play independently of the other speeches
 }
+enum godFadeTicks=30*updateFPS/60; // (original: 1/30 per 1/60 s, 0x474142)
 
 struct TriggerAudioEvent{
 	int id=0;
@@ -34223,6 +34364,7 @@ struct TriggerAsk{
 	char[4] question=0;
 	char[4] optionA=0;
 	char[4] optionB=0;
+	int audioEventId=0;
 }
 
 // speech history (form hist): every speech that has started (the original adds them when they end, Sacrifice.exe 0x4734f5),
@@ -34288,12 +34430,14 @@ struct TriggerState(B){
 	bool initialized=false;
 	int tick=0; // 60Hz trigger clock
 	int gameTimer=0; // counts down when set
-	bool gameTimerVisible=false;
 	uint[32] sideAttackedBySides; // sticky attacked-by masks per side
+	uint missionLostSides=0; // sides whose mission a trigger has ended in defeat (sides without an altar can still play)
 	TriggerRun[] runs;
 	int nextRunId=0;
 	int[] variableValues; // flat storage; offsets in Triggers.variableOffsets
-	ubyte[] variableDisplayFlags;
+	// values on the screen in the order in which they were displayed (original: list of 0x466300): offsets in variableValues or displayedTimer
+	int[] displayedValues;
+	enum displayedTimer=-1;
 	uint[] objectiveFlags; // MBOJ flags; bit0: enabled, bit1: complete
 	TriggerSpeech[] speeches;
 	int nextSpeechId=0;
@@ -34304,7 +34448,6 @@ struct TriggerState(B){
 	TriggerAsk[] asks;
 	TriggerHistoryEntry[] speechHistory;
 	TriggerTip[32] tips;
-	bool tipboxSuppressed=false;
 	bool cinematics=false;
 	uint hiddenInterfaceElements=0;
 	TriggerCamera camera;
@@ -34317,7 +34460,7 @@ struct TriggerState(B){
 		// State snapshots must not share mutable trigger arrays.
 		runs=rhs.runs.dup;
 		variableValues=rhs.variableValues.dup;
-		variableDisplayFlags=rhs.variableDisplayFlags.dup;
+		displayedValues=rhs.displayedValues.dup;
 		objectiveFlags=rhs.objectiveFlags.dup;
 		speeches=rhs.speeches.dup;
 		audioEvents=rhs.audioEvents.dup;
@@ -35212,7 +35355,10 @@ void placeStructure(B)(ObjectState!B state,ref Structure ntt){
 	}
 	if(!state.buildingById!((ref Building!B building){
 		if(ntt.flags&Flags.damaged) building.health/=10.0f;
-		if(ntt.flags&Flags.destroyed) building.health=0.0f;
+		if(ntt.flags&Flags.destroyed){
+			building.health=0.0f;
+			building.flags|=Flags.destroyed;
+		}
 		int bracket=0; // magnifryer fork, mfrb.SPEL
 		foreach(i,ref component;sacBuilding.components){
 			auto curObj=SacObject!B.getBLDG(ntt.flags&Flags.destroyed&&component.destroyed!="\0\0\0\0"?component.destroyed:component.tag);
@@ -35533,8 +35679,8 @@ immutable SoundType[] positionalCreatureSoundTypes=[SoundType.cower,SoundType.da
 // A tag added to one of those calls should be added here, otherwise it is loaded inside a simulation step.
 immutable char[4][] directSoundTags=[
 	"0cas","1ngi","1rkq","1sal","2ifd","2ngi","2sal","2tim","2tlp","2xbf","2xtv","3avl","3fno",
-	"3tps","3zrf","4abf","4ifd","4tps","5abf","5ifd","5plf","6abf","6tps","7sms","9cas","NMUS",
-	"_woc","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","dolc","eesd","elet","emna",
+	"3tps","3zrf","4abf","4ifd","4tps","5abf","5ifd","5plf","5zrf","6abf","6tps","7sms","9cas","NMUS",
+	"_woc","adog","ahsl","akts","arua","dafr","dcle","dclv","ddog","dhsa","dkps","dnhr","dolc","eesd","elet","emna",
 	"esuf","fdlc","fkts","fpvi","gnmw","gxtv","hbab","hbew","hgac","hhtr","hkhs","hkts","hlab","hlqs",
 	"hnrb","hpvi","hrcs","hsed","hsid","hted","htfr","htim","htrb","hwoc","hxts","klab","kpsr",
 	"krhs","ksts","laeh","ldlc","lfni","lhsl","lpxe","ltim","ltss","lwwc","lwwl","malf","mfkr",

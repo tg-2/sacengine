@@ -1375,6 +1375,16 @@ enum ParticleType{
 	bloodDrop,
 	gibCloud,
 	corpseFire,
+	dustCloud,
+	poisonCloud,
+	steamCloud,
+	boonPersephone,
+	boonPyro,
+	boonJames,
+	boonStratos,
+	boonCharnel,
+	boonTransform,
+	boonHealing,
 }
 
 enum ParticleKind{
@@ -1436,8 +1446,10 @@ final class SacParticle(B){
 				return false;
 			case blood:
 				return true;
-			case bloodDrop,gibCloud,corpseFire:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
 				return false; // has its own motion, see updateParticles
+			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
+				return true;
 			case locustBlood,locustDebris:
 				return false;
 			case heart:
@@ -1447,6 +1459,10 @@ final class SacParticle(B){
 			case tornadoDirt,tornadoCasting:
 				return false;
 		}
+	}
+	@property float fallAcceleration(){
+		if(!gravity) return 0.0f;
+		return ParticleType.boonPersephone<=type&&type<=ParticleType.boonHealing?9.81f:15.0f;
 	}
 	@property ParticleKind kind(){
 		final switch(type) with(ParticleType){
@@ -1470,8 +1486,10 @@ final class SacParticle(B){
 				return ParticleKind.relative;
 			case hoverBlood,blood,locustBlood,locustDebris:
 				return ParticleKind.standard;
-			case bloodDrop,gibCloud,corpseFire:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
 				return ParticleKind.decaying;
+			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
+				return ParticleKind.standard;
 			case heart,bouncingHeart:
 				return ParticleKind.standard;
 			case tornadoDirt:
@@ -1845,6 +1863,28 @@ final class SacParticle(B){
 				texture=B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Misc.FLDR/txtr.FLDR/pkup.TXTR"));
 				meshes=makeSpriteMeshes!B(4,4,width,height);
 				break;
+			// clouds and sparks of spells cast by triggers
+			case dustCloud,poisonCloud,steamCloud:
+				width=height=1.0f; // particle scale is the full width of the sprite
+				this.energy=1.0f;
+				texture=B.makeTexture(loadTXTR(type==dustCloud?"extracted/main/MAIN.WAD!/bits.FLDR/dirt.TXTR":type==poisonCloud?"extracted/main/MAIN.WAD!/bits.FLDR/pois.TXTR":"extracted/charlie/Bloo.WAD!/Pers.FLDR/tex_ZERO_.FLDR/stem.TXTR"));
+				meshes=makeSpriteMeshes!B(4,4,width,height);
+				break;
+			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
+				width=height=1.0f; // particle scale is the full width of the sprite
+				string file;
+				switch(type){
+					case boonPersephone: this.energy=5.0f; file="extracted/charlie/Bloo.WAD!/Pers.FLDR/tex_ZERO_.FLDR/cstl.TXTR"; break;
+					case boonPyro: this.energy=15.0f; file="extracted/charlie/Bloo.WAD!/Pyro.FLDR/txtr.FLDR/cstp.TXTR"; break;
+					case boonJames: this.energy=2.0f; file="extracted/charlie/Bloo.WAD!/Jame.FLDR/tex_ZERO_.FLDR/cstj.TXTR"; break;
+					case boonStratos: this.energy=2.0f; file="extracted/charlie/Bloo.WAD!/Stra.FLDR/txtr.FLDR/csts.TXTR"; break;
+					case boonCharnel: this.energy=-0.5f; file="extracted/main/MAIN.WAD!/bits.FLDR/firy.TXTR"; break; // (as castCharnel)
+					case boonTransform: this.energy=-0.5f; file="extracted/charlie/Bloo.WAD!/Misc.FLDR/txtr.FLDR/xfrm.TXTR"; break;
+					default: this.energy=5.0f; file="extracted/charlie/Bloo.WAD!/Pers.FLDR/tex_ZERO_.FLDR/prbw.TXTR"; break;
+				}
+				texture=B.makeTexture(loadTXTR(file));
+				meshes=makeSpriteMeshes!B(4,4,width,height);
+				break;
 			case bloodDrop,gibCloud:
 				width=height=1.0f; // particle scale is the full width of the sprite
 				this.energy=8.0f;
@@ -1993,7 +2033,9 @@ final class SacParticle(B){
 				return 1.0f;
 			case locustBlood,locustDebris:
 				return min(1.0f,(lifetime/(0.5f*numFrames)));
-			case bloodDrop,gibCloud,corpseFire:
+			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
+				return 1.0f;
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
 				return 1.0f; // decaying particles fade with their lifetime, see renderer
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.5f*numFrames))^^2);
@@ -2053,7 +2095,9 @@ final class SacParticle(B){
 				return 1.0f;
 			case swarmHit,scarabHit,slime:
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
-			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire:
+			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing: // (each one shrinks linearly to 0.25 to 0.5 of its size)
+				return 0.375f+0.625f*min(1.0f,lifetime/(1.5f*updateFPS));
+			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud:
 				return 1.0f;
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.75f*numFrames)));

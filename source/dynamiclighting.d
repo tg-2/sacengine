@@ -278,7 +278,7 @@ struct DynamicLighting {
             transientLight(e.position,orange,1.0f-t,75,0);
         }
         foreach (ref e; effects.explosionCastings.data)
-            foreach (ref orb; e.effects) if (orb.scale > 0)
+            foreach (ref orb; e.effects[0..e.count]) if (orb.scale > 0)
                 transientLight(orb.position,yellow,sqrt(orb.scale),25);
         void vortexLight(ref RedVortex v) {
             transientLight(v.position,Vector3f(1,0,0),v.scale,50);

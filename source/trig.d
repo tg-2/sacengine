@@ -359,7 +359,7 @@ string nttToString(int ntt){ // wtf.
 abstract class TrigNtt{ mixin TrigMixin; }
 class TrigCreature:TrigNtt{
 	uint id;
-	bool isId2=false; // ?
+	bool isId2=false; // the id of any object, also of a wizard or a building (original: 0x478010)
 	this(uint id,bool isId2){ this.id=id; this.isId2=isId2; }
 	static string nttToString(int ntt){
 		if(auto r=.nttToString(ntt)) return r;
@@ -400,7 +400,8 @@ class TrigMarkerAtHeight: TrigLocation{
 }
 class TrigAtNtt: TrigLocation{
 	TrigNtt ntt;
-	this(TrigNtt ntt){ this.ntt=ntt; }
+	bool isStructure;
+	this(TrigNtt ntt,bool isStructure){ this.ntt=ntt; this.isStructure=isStructure; }
 	override string toString(){ return text(ntt); }
 	mixin TrigMixin;
 }
@@ -1917,7 +1918,7 @@ TrigLocation parseTrigLocation(ref ubyte[] data){
 			auto height=parseTrigInteger(data);
 			return new TrigMarkerAtHeight(id,height);
 		case LocationType.structure,LocationType.creature:
-			return new TrigAtNtt(parseTrigNtt(data));
+			return new TrigAtNtt(parseTrigNtt(data),locType==LocationType.structure);
 		default:
 			enforce(0, text("unknown location type: ",locType));
 			assert(0);
@@ -2964,7 +2965,8 @@ string parseCString(ref ubyte[] data){
 	auto end=data.length;
 	foreach(i;0..data.length) if(data[i]==0){ end=i; break; }
 	enforce(end<data.length,"unterminated string in trigger data");
-	auto r=cast(string)data[0..end];
+	import text_: parseText;
+	auto r=parseText(data[0..end]); // (variable names and objectives are shown, localized versions use a Windows code page)
 	data=data[end+1..$];
 	return r;
 }

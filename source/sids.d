@@ -42,6 +42,16 @@ struct Side{
 }
 static assert(Side.sizeof==20);
 
+// the side of the player in a single player game, -1 if there is none (original: 0x457764): the first one that is the first
+// multiplayer side or no multiplayer side but marked for a single player (some campaign maps also mark another multiplayer side)
+int singlePlayerSide(scope const(Side)[] sides){
+	foreach(ref side;sides) with(PlayerAssignment){
+		auto multiplayer=side.assignment&multiplayerMask;
+		if(multiplayer?multiplayer==1:!!(side.assignment&singleplayerSide)) return cast(int)side.id;
+	}
+	return -1;
+}
+
 Side[] parseSids(ubyte[] data){
 	enforce(data.length>=4);
 	auto numSides=*cast(uint*)data[0..4].ptr;

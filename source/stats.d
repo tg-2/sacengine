@@ -84,6 +84,10 @@ struct Effects{
 	int numHighlights=0;
 	float ghostPhase=0.0f;
 	float ghostValue=0.0f;
+	bool ghost=false; // ghost effect cast by a trigger (creatures with the ghost passive always have it)
+	// states set by triggers (original: +0x238 bits 0x20, 0x40)
+	bool walking=false;
+	bool collectsRedSouls=false;
 	float[numInterpolatedStats] statOffsets=0.0f; // current stat - base stat, see InterpolatedStat
 	float lightningChargeRamp=0.0f; // original keeps the ramp when the charge runs out, resets it only on discharge
 	@property bool slimed(){ return numSlimes!=0; }
