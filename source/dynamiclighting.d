@@ -479,7 +479,9 @@ struct DynamicLighting {
             }
             foreach (ref portal; effects.buildingPortals.data)
                 if (portal.building == building.id && portal.fade > 0)
-                    transientLight(pos+rotate(facingQuaternion(building.facing),building.sacBuilding.victimPosition),white,portal.fade,20);
+                    // original (0x43f174): only for buildings with a flame position (the statues, not the gates)
+                    if (building.sacBuilding.flamePosition != Vector3f(0,0,0))
+                        transientLight(pos+rotate(facingQuaternion(building.facing),building.sacBuilding.flamePosition),white,portal.fade,20);
             if ((*building).isManafount) {
                 pos = st.staticObjectReadById!((ref o,j) => o.center(j), () => Vector3f.init)(building.componentIds[0]);
                 emitPersistent([cast(long)LightKind.fountain,1L,id,0L,0L],pos+Vector3f(0,0,0.75f),blue,1,50);

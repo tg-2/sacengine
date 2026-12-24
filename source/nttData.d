@@ -1245,6 +1245,17 @@ enum SpellTag:char[4]{
 	healingShower="tum@",
 	phoenixShield="rifl",
 	ghost="tsg@",
+	// buildings (BldgComponent.spell):
+	portal="trop",
+	gatePortal="hcra",
+	miniVolcano="clvm",
+	pyrodraulicDynamo="nydp",
+	magnifryer="yrfm",
+	magnifryerBracket="brfm",
+	megalith="ptMM",
+	megalithStrut="tsMM",
+	pusWart="wsup",
+
 	// ranged attacks:
 	brainiacShoot="bsba",
 	shrikeShoot="absh",
