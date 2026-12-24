@@ -168,6 +168,9 @@ struct Options{
 	bool autoStart=false; // host: start once all slots are occupied (otherwise with the Start button in the lobby)
 	bool lobby=false; // local game: set up the game in the lobby (otherwise it starts right away)
 	string joinIP="";
+	string server=""; // dedicated server for Internet in the multiplayer menu: address or address:port (in the ZeroTier network, if there is one)
+	string playerKey="player-key"; // file with the key of the player, which is its account on dedicated servers (created if it does not exist)
+	string serverKeys="server-keys"; // file with the known keys of dedicated servers (a server must have the same key as at the first connection)
 	bool testLag=false;
 	bool testRenderDelay=false;
 	bool advertiseGame=true;

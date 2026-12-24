@@ -784,6 +784,8 @@ class Lobby(B){
 		return true;
 	}
 
+	import internet: ServerLogin;
+	ServerLogin serverLogin; // (with a ticket: a game of a dedicated server instead of the address joinIP)
 	// does not block, can be called each frame until it returns true
 	bool tryConnect(ref Options options)in{
 		assert(state==LobbyState.initialized);
@@ -804,7 +806,9 @@ class Lobby(B){
 			if(now<nextJoinAttempt) return false;
 			nextJoinAttempt=now+joinRetryInterval;
 			if(!network) createNetwork(options);
-			auto result=network.joinGame(options.joinIP,listeningPort,options.settings,useZerotier);
+			auto result=serverLogin.ticket.length?
+				network.joinGame(serverLogin.host,serverLogin.port,options.settings,serverLogin.useZerotier,&serverLogin):
+				network.joinGame(options.joinIP,listeningPort,options.settings,useZerotier);
 			if(result) state=LobbyState.connected;
 			return result;
 		}

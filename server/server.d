@@ -1,0 +1,977 @@
+// copyright © tg
+// distributed under the terms of the agplv3 license
+// https://www.gnu.org/licenses/agpl-3.0.txt
+
+// Dedicated server for the Internet mode: accounts, nicknames, roles, chat rooms, list of games and a relay for each game (see
+// relay.d). It does not simulate the games, one of the players hosts each of them.
+// The connections are encrypted (secure.d), an account is the public key of a player. The messages are explained in internet.d.
+// The owner administrates the server in its console or, as a player with the role operator, with the same commands in the chat.
+
+import internet, network, relay, secure, util: Array;
+import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json, std.format: format;
+import std.string: strip, startsWith, indexOf;
+import std.datetime: Clock;
+import core.time, core.thread;
+static import std.uni, std.path, std.file;
+
+struct Options{
+	ushort port=serverPort;
+	string name="SacEngine server";
+	string folder="server-data"; // (accounts, rooms, bans, key of the server)
+	string[] operators; // (nicknames or keys)
+	bool newAccounts=true; // (false: only players who already have an account, others need /account add)
+	int maxGames=64, maxPlayers=512;
+	ulong zerotierNetwork=0;
+	string zerotierIdentity="zerotier-identity-server";
+}
+
+enum operatorRole="operator", moderatorRole="moderator"; // (other roles only open private rooms)
+enum defaultRoom="Lobby";
+
+final class Account{
+	string key, nickname;
+	string[] roles;
+	long mutedUntil=0; // (Unix time)
+	long created=0, seen=0;
+	bool hasRole(string role){ return roles.canFind(role); }
+	bool isOperator(){ return hasRole(operatorRole); }
+	bool isModerator(){ return isOperator||hasRole(moderatorRole); }
+}
+final class Room{
+	string name, topic;
+	string[] roles; // (who can see and enter the room, empty: everyone)
+	bool openTo(Account account){ return !roles.length||account.isOperator||roles.any!(role=>account.hasRole(role)); }
+}
+struct Ban{
+	string nickname, reason;
+	long until; // (Unix time, 0: forever)
+}
+
+struct RateLimit{ // (a few at once, then so many per second)
+	float burst, perSecond, available;
+	MonoTime last;
+	this(float burst,float perSecond){
+		this.burst=available=burst;
+		this.perSecond=perSecond;
+		last=MonoTime.currTime;
+	}
+	bool take(){
+		auto time=MonoTime.currTime;
+		available=min(burst,available+perSecond*(time-last).total!"msecs"/1000.0f);
+		last=time;
+		if(available<1.0f) return false;
+		available-=1.0f;
+		return true;
+	}
+}
+
+final class Game{
+	int id;
+	string name, password, commit;
+	RelayGame relay;
+	Account[int] members; // (by the number of the player on the relay)
+	string map="", state="lobby";
+	int players=1, slots=0;
+	MonoTime created;
+	Account host(){ return relay.hasHost?members.get(relay.host.id,null):null; }
+}
+struct Ticket{
+	Account account;
+	Game game;
+	MonoTime until;
+}
+
+final class Session{ // a player who is connected
+	SecureConnection connection;
+	string address; // (only kept while the player is connected, and for bans until the server is restarted)
+	Account account; // (null: has not logged in yet)
+	Room room;
+	string commit;
+	MonoTime opened, received;
+	RateLimit messages, chat;
+	string byeReason;
+	bool closing=false;
+	this(SecureConnection connection,string address){
+		this.connection=connection;
+		this.address=address;
+		opened=received=MonoTime.currTime;
+		messages=RateLimit(60,15);
+		chat=RateLimit(6,0.8f);
+	}
+	void send(scope const(char[])[] texts...){ sendMessage(connection,texts); }
+	void notice(scope const(char)[] text){ send("chat","",text); }
+	void bye(string reason){
+		if(closing) return;
+		if(connection.established) send("bye",reason);
+		closing=true;
+	}
+}
+
+long now(){ return Clock.currTime.toUnixTime; }
+string folded(const(char)[] name){ return std.uni.toLower(name).idup; } // (nicknames only differ if this differs)
+void log(T...)(T args){
+	auto time=Clock.currTime;
+	writef("%04d-%02d-%02d %02d:%02d:%02d ",time.year,cast(int)time.month,time.day,time.hour,time.minute,time.second);
+	writeln(args);
+	stdout.flush();
+}
+// text of a player, without line breaks and other control characters
+string cleaned(const(char)[] text,size_t maxLength){
+	auto result=appender!string;
+	foreach(dchar c;text){
+		if(std.uni.isControl(c)||std.uni.isFormat(c)||c=='\u2028'||c=='\u2029') c=' ';
+		if(result.data.length+4>maxLength) break;
+		result~=c;
+	}
+	return result.data.strip;
+}
+// words separated by spaces, "..." is one word
+string[] words(string text){
+	string[] result;
+	for(;;){
+		text=text.strip;
+		if(!text.length) return result;
+		auto quoted=text[0]=='"';
+		if(quoted) text=text[1..$];
+		auto end=text.indexOf(quoted?'"':' ');
+		if(end==-1) end=text.length;
+		result~=text[0..end];
+		text=text[min($,end+1)..$];
+	}
+}
+
+final class Server{
+	Options options;
+	KeyPair keys;
+	Listener listener;
+	Account[string] accounts; // (by key)
+	Account[string] byNickname; // (by folded nickname)
+	Room[] rooms;
+	Ban[string] bans; // (by key)
+	long[string] bannedAddresses; // (until, not saved)
+	string[] bannedNicknames; // (folded, with * and ?)
+	string messageOfTheDay;
+	Session[] sessions;
+	Game[] games;
+	int nextGame=1;
+	Ticket[string] tickets;
+	bool changed=false, listsChanged=false; // (to be saved, to be sent)
+	MonoTime lastSaved, lastSent, lastPing;
+
+	this(Options options){
+		this.options=options;
+		if(!std.file.exists(options.folder)) std.file.mkdirRecurse(options.folder);
+		keys=KeyPair.fromFile(std.path.buildPath(options.folder,"server-key"));
+		load();
+		if(!rooms.length){
+			auto room=new Room();
+			room.name=defaultRoom;
+			rooms~=room;
+			changed=true;
+		}
+		foreach(who;options.operators){
+			auto account=findAccount(who);
+			if(!account&&who.length==64) account=addAccount(keyToText(*[keyFromText(who)].ptr),"operator");
+			enforce(account,text("there is no account ",who," (nickname or key)"));
+			if(!account.isOperator){
+				account.roles~=operatorRole;
+				changed=true;
+			}
+		}
+		save();
+		if(options.zerotierNetwork){
+			import zerotier: ZerotierConnector;
+			ZerotierConnector zerotier;
+			zerotier.identityFolder=options.zerotierIdentity;
+			zerotier.netId=options.zerotierNetwork;
+			while(!zerotier.step()) Thread.sleep(50.msecs);
+		}
+		listener.make(!!options.zerotierNetwork,options.port);
+	}
+
+	// saved data
+
+	string dataFile(){ return std.path.buildPath(options.folder,"server.json"); }
+	void load(){
+		if(!std.file.exists(dataFile)) return;
+		auto data=parseJSON(std.file.readText(dataFile));
+		static string[] texts(JSONValue values){ return values.array.map!(value=>value.str).array; }
+		foreach(value;data["accounts"].array){
+			auto account=new Account();
+			account.key=value["key"].str;
+			account.nickname=value["nickname"].str;
+			account.roles=texts(value["roles"]);
+			account.mutedUntil=value["mutedUntil"].integer;
+			account.created=value["created"].integer;
+			account.seen=value["seen"].integer;
+			accounts[account.key]=account;
+			byNickname[folded(account.nickname)]=account;
+		}
+		foreach(value;data["rooms"].array){
+			auto room=new Room();
+			room.name=value["name"].str;
+			room.topic=value["topic"].str;
+			room.roles=texts(value["roles"]);
+			rooms~=room;
+		}
+		foreach(value;data["bans"].array) bans[value["key"].str]=Ban(value["nickname"].str,value["reason"].str,value["until"].integer);
+		bannedNicknames=texts(data["bannedNicknames"]);
+		messageOfTheDay=data["messageOfTheDay"].str;
+	}
+	void save(){
+		if(!changed) return;
+		JSONValue[] accountValues, roomValues, banValues;
+		foreach(account;accounts.byValue.array.sort!((a,b)=>a.created<b.created||a.created==b.created&&a.key<b.key))
+			accountValues~=JSONValue(["key": JSONValue(account.key), "nickname": JSONValue(account.nickname), "roles": JSONValue(account.roles),
+			                          "mutedUntil": JSONValue(account.mutedUntil), "created": JSONValue(account.created), "seen": JSONValue(account.seen)]);
+		foreach(room;rooms) roomValues~=JSONValue(["name": JSONValue(room.name), "topic": JSONValue(room.topic), "roles": JSONValue(room.roles)]);
+		foreach(key,ref ban;bans)
+			banValues~=JSONValue(["key": JSONValue(key), "nickname": JSONValue(ban.nickname), "reason": JSONValue(ban.reason), "until": JSONValue(ban.until)]);
+		auto data=JSONValue(["accounts": JSONValue(accountValues), "rooms": JSONValue(roomValues), "bans": JSONValue(banValues),
+		                     "bannedNicknames": JSONValue(bannedNicknames), "messageOfTheDay": JSONValue(messageOfTheDay)]);
+		std.file.write(dataFile~".new",data.toPrettyString);
+		std.file.rename(dataFile~".new",dataFile); // (the old file stays intact if something goes wrong)
+		changed=false;
+	}
+
+	// accounts
+
+	Account findAccount(const(char)[] who){ // nickname or key
+		if(auto account=folded(who) in byNickname) return *account;
+		if(auto account=folded(who) in accounts) return *account;
+		return null;
+	}
+	Session sessionOf(Account account){
+		foreach(session;sessions) if(session.account is account&&!session.closing) return session;
+		return null;
+	}
+	Game gameOf(Account account){
+		foreach(game;games) if(game.members.byValue.any!(member=>member is account)) return game;
+		return null;
+	}
+	bool nicknameBanned(string nickname){
+		return bannedNicknames.any!(pattern=>std.path.globMatch(folded(nickname),pattern));
+	}
+	// why nobody can have this nickname, null: it is free
+	string nicknameProblem(string nickname,Account account){
+		if(!nickname.length) return "a nickname cannot be empty";
+		if(nickname.length>maxNicknameLength) return text("a nickname can have at most ",maxNicknameLength," bytes");
+		if(cleaned(nickname,size_t.max)!=nickname||nickname.canFind("  ")||nickname.canFind('"')||nickname.startsWith("/")) return "a nickname cannot contain these characters";
+		if(nickname.length==64) return "a nickname cannot look like a key";
+		if(nicknameBanned(nickname)) return "this nickname is not allowed";
+		if(auto other=folded(nickname) in byNickname) if(*other !is account) return "this nickname is taken";
+		return null;
+	}
+	Account addAccount(string key,string nickname){
+		auto wanted=cleaned(nickname,maxNicknameLength+1).replace("\"","").strip;
+		while(wanted.startsWith("/")) wanted=wanted[1..$].strip;
+		if(!wanted.length||nicknameBanned(wanted)) wanted="Player";
+		auto free=wanted;
+		for(int i=2;nicknameProblem(free,null);i++) free=text(cleaned(wanted,maxNicknameLength-4),i);
+		auto account=new Account();
+		account.key=key;
+		account.nickname=free;
+		account.created=account.seen=now();
+		accounts[key]=account;
+		byNickname[folded(free)]=account;
+		changed=true;
+		return account;
+	}
+	void rename(Account account,string nickname){
+		auto old=account.nickname;
+		byNickname.remove(folded(old));
+		account.nickname=nickname;
+		byNickname[folded(nickname)]=account;
+		changed=listsChanged=true;
+		log(old," is now ",nickname);
+		if(auto session=sessionOf(account)){
+			session.send("nickname",nickname);
+			if(session.room) tellRoom(session.room,text(old," is now ",nickname,"."));
+		}
+	}
+	void removeAccount(Account account,string reason){
+		disconnect(account,reason);
+		accounts.remove(account.key);
+		byNickname.remove(folded(account.nickname));
+		foreach(code;tickets.keys) if(tickets[code].account is account) tickets.remove(code);
+		changed=true;
+	}
+	void disconnect(Account account,string reason){ // from the server and from games
+		if(auto session=sessionOf(account)) session.bye(reason);
+		foreach(game;games) foreach(id,member;game.members) if(member is account){
+			if(game.relay.hasHost&&game.relay.host.id==id) game.relay.host.connection.close();
+			else foreach(ref peer;game.relay.peers.data) if(peer.id==id) peer.connection.close();
+		}
+	}
+	string banReason(string key){ // (null: not banned)
+		auto ban=key in bans;
+		if(!ban) return null;
+		if(ban.until&&ban.until<=now()){
+			bans.remove(key);
+			changed=true;
+			return null;
+		}
+		return text("You are banned from this server",ban.reason.length?text(" (",ban.reason,")"):"",".");
+	}
+
+	// rooms
+
+	Room findRoom(string name){
+		foreach(room;rooms) if(folded(room.name)==folded(name)) return room;
+		return null;
+	}
+	void tellRoom(Room room,string text,string kind="chat",string nickname=""){
+		foreach(session;sessions) if(session.room is room&&!session.closing) session.send(kind,nickname,text);
+	}
+	void enterRoom(Session session,Room room){
+		if(session.room is room) return;
+		auto old=session.room;
+		session.room=null;
+		if(old) tellRoom(old,text(session.account.nickname," has left the room."));
+		tellRoom(room,text(session.account.nickname," has entered the room."));
+		session.room=room;
+		session.send("room",room.name,room.topic);
+		listsChanged=true;
+	}
+	void leaveClosedRooms(){ // (after rooms or roles have changed)
+		foreach(session;sessions)
+			if(session.room&&(!rooms.canFind!"a is b"(session.room)||!session.room.openTo(session.account))) enterRoom(session,rooms[0]);
+		listsChanged=true;
+	}
+
+	// games
+
+	bool refused(Session session,string reason,string text){
+		session.send("refused",reason,text);
+		return false;
+	}
+	void giveTicket(Session session,Game game){
+		Key code;
+		randomBytes(code[]);
+		auto ticket=keyToText(code);
+		tickets[ticket]=Ticket(session.account,game,MonoTime.currTime+30.seconds);
+		session.send("play",game.id.to!string,ticket);
+	}
+	void createGame(Session session,string name,string password){
+		name=cleaned(name,maxGameNameLength);
+		if(!name.length) name=text(cleaned(session.account.nickname,maxGameNameLength-10),"'s game");
+		if(games.length>=options.maxGames){ refused(session,"other","There are too many games on this server."); return; }
+		if(games.any!(game=>folded(game.name)==folded(name))){ refused(session,"other","There is already a game with this name."); return; }
+		foreach(code;tickets.keys) if(tickets[code].account is session.account) tickets.remove(code); // (and the game that it was for, see step)
+		auto game=new Game();
+		game.id=nextGame++;
+		game.name=name;
+		game.password=password;
+		game.commit=session.commit;
+		game.created=MonoTime.currTime;
+		game.relay.name=text("game ",game.id,": ");
+		game.relay.onLeft=(int id){
+			game.members.remove(id);
+			listsChanged=true;
+		};
+		games~=game;
+		log(session.account.nickname," creates game ",game.id,": ",name);
+		giveTicket(session,game);
+	}
+	void joinGame(Session session,string id,string password){
+		Game game=null;
+		foreach(candidate;games) if(candidate.id.to!string==id) game=candidate;
+		if(!game||!game.relay.hasHost){ refused(session,"gone","This game does not exist anymore."); return; }
+		if(game.commit!=session.commit){ refused(session,"version","This game has a different version."); return; }
+		if(game.password.length&&password!=game.password&&!session.account.isOperator){ refused(session,"password","Wrong password."); return; }
+		giveTicket(session,game);
+	}
+	bool play(Session session,string code){ // the first message was a ticket: from now on the connection belongs to the game
+		auto ticket=code in tickets;
+		if(!ticket||ticket.account.key!=keyToText(session.connection.remoteKey)||!games.canFind!"a is b"(ticket.game)) return false;
+		auto account=ticket.account;
+		auto game=ticket.game;
+		tickets.remove(code);
+		session.connection.rawDataLimit=1<<16; // (the relayed data comes in smaller parts)
+		session.connection.remainingDataLimit=1<<28;
+		auto id=game.relay.connected(session.connection);
+		game.members[id]=account;
+		log(account.nickname," is in game ",game.id);
+		listsChanged=true;
+		return true;
+	}
+
+	// messages of the players
+
+	void login(Session session,string[] message){
+		enforce(message.length>=4,"bad login");
+		if(message[1]!=text(serverProtocol)){
+			session.bye("This server needs another version of SacEngine.");
+			return;
+		}
+		auto key=keyToText(session.connection.remoteKey);
+		if(auto reason=banReason(key)){ session.bye(reason); return; }
+		auto account=accounts.get(key,null);
+		if(!account){
+			if(!options.newAccounts){
+				session.bye(text("This server does not accept new accounts. Your key is ",key));
+				return;
+			}
+			account=addAccount(key,message[3]);
+			log("new account: ",account.nickname," (",key,")");
+		}
+		if(auto other=sessionOf(account)) other.bye("You have connected from another place.");
+		else log(account.nickname," is online");
+		session.account=account;
+		session.commit=message[2];
+		account.seen=now();
+		changed=true;
+		session.send("welcome",account.nickname,options.name,messageOfTheDay);
+		enterRoom(session,rooms[0]);
+	}
+	bool mayChat(Session session){
+		if(session.account.mutedUntil>now()){
+			session.notice("You are muted.");
+			return false;
+		}
+		if(!session.chat.take()){
+			session.notice("You are writing too fast.");
+			return false;
+		}
+		return true;
+	}
+	void whisper(Session session,string nickname,string text){
+		if(!mayChat(session)) return;
+		auto account=findAccount(nickname);
+		auto other=account?sessionOf(account):null;
+		if(!other){
+			session.notice(.text(nickname," is not online."));
+			return;
+		}
+		text=cleaned(text,maxChatLength);
+		if(!text.length) return;
+		other.send("whisper",session.account.nickname,text);
+		session.send("whispered",account.nickname,text);
+	}
+	void chat(Session session,string text){
+		if(text.startsWith("/")){
+			auto output(string line){ session.notice(line); }
+			command(text[1..$],session,&output);
+			return;
+		}
+		text=cleaned(text,maxChatLength);
+		if(!text.length||!mayChat(session)) return;
+		tellRoom(session.room,text,"chat",session.account.nickname);
+	}
+	void received(Session session,string[] message){
+		if(!session.account){
+			enforce(message[0]=="login","not logged in");
+			login(session,message);
+			return;
+		}
+		string argument(size_t i){ return i<message.length?message[i]:""; }
+		switch(message[0]){
+			case "chat": chat(session,argument(1)); break;
+			case "whisper": whisper(session,argument(1),argument(2)); break;
+			case "room":
+				auto room=findRoom(argument(1));
+				if(room&&room.openTo(session.account)) enterRoom(session,room);
+				else session.notice("There is no such room.");
+				break;
+			case "create": createGame(session,argument(1),argument(2)); break;
+			case "join": joinGame(session,argument(1),argument(2)); break;
+			case "game":
+				foreach(game;games) if(game.host is session.account){
+					static int number(string text){
+						try return clamp(text.to!int,0,playerLimit);
+						catch(ConvException) return 0;
+					}
+					game.map=cleaned(argument(1),256);
+					game.players=number(argument(2));
+					game.slots=number(argument(3));
+					game.state=argument(4)=="playing"?"playing":"lobby";
+					listsChanged=true;
+				}
+				break;
+			default: break;
+		}
+	}
+
+	// commands: of a player in the chat, or in the console (session: null)
+
+	void command(string line,Session session,scope void delegate(string) output){
+		auto arguments=words(line);
+		if(!arguments.length) return;
+		auto name=folded(arguments[0]);
+		arguments=arguments[1..$];
+		auto account=session?session.account:null;
+		bool isOperator=!account||account.isOperator, isModerator=!account||account.isModerator;
+		string rest(size_t i){ return arguments.length>i?arguments[i..$].join(" "):""; }
+		bool needs(size_t number,string usage){
+			if(arguments.length>=number) return false;
+			output(text("Usage: /",usage));
+			return true;
+		}
+		Account target(string who){
+			auto result=findAccount(who);
+			if(!result) output(text("There is no player ",who,"."));
+			return result;
+		}
+		bool protected_(Account other){ // (moderators cannot act against each other)
+			if(isOperator||!other.isModerator) return false;
+			output("Only operators can do this.");
+			return true;
+		}
+		void done(string what){
+			output(what);
+			if(account) log(account.nickname,": /",line);
+		}
+		switch(name){
+			case "help":
+				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key");
+				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans");
+				if(isOperator){
+					output("Operators: /rename PLAYER NAME, /bannick PATTERN, /unbannick PATTERN, /role add|remove PLAYER ROLE, /roles, /announce TEXT, /motd TEXT");
+					output("/room add NAME [TOPIC], /room remove NAME, /room topic NAME TEXT, /room roles NAME [ROLE...] (nobody else can see the room)");
+					output("/account PLAYER, /account add KEY NAME, /account remove PLAYER, /account recover PLAYER NEWPLAYER (gives the nickname and the roles to another account), /closegame NUMBER, /games");
+				}
+				output("Names with spaces need quotes: \"like this\".");
+				return;
+			case "nick","me","w","whisper","join","key":
+				if(!session){
+					output("Only for players.");
+					return;
+				}
+				switch(name){
+					case "nick":
+						auto wanted=cleaned(rest(0),size_t.max);
+						if(auto problem=nicknameProblem(wanted,account)) output(text("Not possible: ",problem,"."));
+						else if(session.chat.take()) rename(account,wanted);
+						break;
+					case "me":
+						auto text=cleaned(rest(0),maxChatLength);
+						if(text.length&&mayChat(session)) tellRoom(session.room,text,"action",account.nickname);
+						break;
+					case "w","whisper":
+						if(!needs(2,"w PLAYER TEXT")) whisper(session,arguments[0],rest(1));
+						break;
+					case "join":
+						auto room=findRoom(rest(0));
+						if(room&&room.openTo(account)) enterRoom(session,room);
+						else output("There is no such room.");
+						break;
+					case "key": output(text("Your key is ",account.key)); break;
+					default: assert(0);
+				}
+				return;
+			case "rooms":
+				foreach(room;rooms) if(!account||room.openTo(account))
+					output(text(room.name," (",numPlayers(room),")",room.roles.length?text(" [",room.roles.join(", "),"]"):"",room.topic.length?text(": ",room.topic):""));
+				return;
+			default: break;
+		}
+		if(isModerator) switch(name){
+			case "kick":
+				if(needs(1,"kick PLAYER [REASON]")) return;
+				if(auto other=target(arguments[0])) if(!protected_(other)){
+					disconnect(other,text("You were kicked",rest(1).length?text(" (",rest(1),")"):"","."));
+					done(text(other.nickname," was kicked."));
+				}
+				return;
+			case "mute","unmute":
+				if(needs(1,name~" PLAYER")) return;
+				if(auto other=target(arguments[0])) if(!protected_(other)){
+					int minutes=10;
+					if(arguments.length>1) try minutes=clamp(arguments[1].to!int,1,60*24*365); catch(ConvException){}
+					other.mutedUntil=name=="mute"?now()+60L*minutes:0;
+					changed=true;
+					done(name=="mute"?text(other.nickname," is muted for ",minutes," minutes."):text(other.nickname," is not muted anymore."));
+				}
+				return;
+			case "ban","tempban":
+				bool temporary=name=="tempban";
+				if(needs(temporary?2:1,temporary?"tempban PLAYER HOURS [REASON]":"ban PLAYER [REASON]")) return;
+				long until=0;
+				if(temporary) try until=now()+3600L*clamp(arguments[1].to!int,1,24*365); catch(ConvException){
+					output("Usage: /tempban PLAYER HOURS [REASON]");
+					return;
+				}
+				if(auto other=target(arguments[0])) if(!protected_(other)&&other !is account){
+					bans[other.key]=Ban(other.nickname,rest(temporary?2:1),until);
+					if(auto online=sessionOf(other)) if(online.address.length) bannedAddresses[online.address]=now()+3600L*24; // (new keys are free)
+					disconnect(other,banReason(other.key));
+					changed=true;
+					done(text(other.nickname," is banned."));
+				}
+				return;
+			case "unban":
+				if(needs(1,"unban PLAYER")) return;
+				foreach(key;bans.keys) if(key==folded(arguments[0])||folded(bans[key].nickname)==folded(arguments[0])){
+					bans.remove(key);
+					bannedAddresses=null;
+					changed=true;
+					done(text(arguments[0]," is not banned anymore."));
+					return;
+				}
+				output(text(arguments[0]," is not banned."));
+				return;
+			case "bans":
+				foreach(key;bans.keys) if(banReason(key).length)
+					output(text(bans[key].nickname,bans[key].until?text(" (",(bans[key].until-now()+3599)/3600," hours)"):"",bans[key].reason.length?text(": ",bans[key].reason):""));
+				if(!bans.length) output("Nobody is banned.");
+				return;
+			default: break;
+		}
+		if(isOperator) switch(name){
+			case "rename":
+				if(needs(2,"rename PLAYER NAME")) return;
+				if(auto other=target(arguments[0])){
+					if(auto problem=nicknameProblem(rest(1),other)) output(text("Not possible: ",problem,"."));
+					else{
+						rename(other,rest(1));
+						done("Renamed.");
+					}
+				}
+				return;
+			case "bannick","unbannick":
+				if(!arguments.length){
+					output(bannedNicknames.length?bannedNicknames.join(", "):"No nicknames are banned.");
+					return;
+				}
+				auto pattern=folded(rest(0));
+				bannedNicknames=bannedNicknames.filter!(other=>other!=pattern).array;
+				if(name=="bannick"){
+					bannedNicknames~=pattern;
+					foreach(other;accounts.values) if(!other.isModerator&&std.path.globMatch(folded(other.nickname),pattern)){
+						string free;
+						int i=1;
+						do free=text("Player",i++); while(nicknameProblem(free,null));
+						rename(other,free);
+					}
+				}
+				changed=true;
+				done(name=="bannick"?"Nobody can have such a nickname now.":"Such nicknames are allowed again.");
+				return;
+			case "role":
+				if(needs(3,"role add|remove PLAYER ROLE")) return;
+				if(auto other=target(arguments[1])){
+					auto role=folded(cleaned(rest(2),32));
+					if(!role.length) return;
+					bool had=other.hasRole(role);
+					if(arguments[0]=="add"){ if(!had) other.roles~=role; }
+					else if(arguments[0]=="remove") other.roles=other.roles.filter!(r=>r!=role).array;
+					else{ needs(size_t.max,"role add|remove PLAYER ROLE"); return; }
+					changed=true;
+					leaveClosedRooms();
+					done(text(other.nickname,": ",other.roles.length?other.roles.join(", "):"no roles"));
+				}
+				return;
+			case "roles":
+				foreach(other;accounts.byValue.array.sort!((a,b)=>a.nickname<b.nickname)) if(other.roles.length) output(text(other.nickname,": ",other.roles.join(", ")));
+				return;
+			case "announce":
+				if(needs(1,"announce TEXT")) return;
+				auto announcement=cleaned(rest(0),maxChatLength);
+				foreach(other;sessions) if(other.account&&!other.closing) other.notice(announcement);
+				if(!session) done("Sent.");
+				return;
+			case "motd":
+				messageOfTheDay=cleaned(rest(0),maxChatLength);
+				changed=true;
+				done("Changed.");
+				return;
+			case "room":
+				if(needs(2,"room add|remove|topic|roles NAME ...")) return;
+				auto room=findRoom(arguments[1]);
+				if(arguments[0]=="add"){
+					auto roomName=cleaned(arguments[1],maxNicknameLength);
+					if(room||!roomName.length){ output("There is already a room with this name."); return; }
+					room=new Room();
+					room.name=roomName;
+					room.topic=cleaned(rest(2),maxChatLength);
+					rooms~=room;
+				}else if(!room){
+					output("There is no such room.");
+					return;
+				}else if(arguments[0]=="remove"){
+					if(room is rooms[0]){ output("Everyone starts in this room, it cannot be removed."); return; }
+					rooms=rooms.filter!(other=>other !is room).array;
+				}else if(arguments[0]=="topic"){
+					room.topic=cleaned(rest(2),maxChatLength);
+					foreach(other;sessions) if(other.room is room&&!other.closing) other.send("room",room.name,room.topic);
+				}else if(arguments[0]=="roles"){
+					if(room is rooms[0]){ output("Everyone starts in this room, it cannot be private."); return; }
+					room.roles=arguments[2..$].map!(role=>folded(role)).array;
+				}else{
+					needs(size_t.max,"room add|remove|topic|roles NAME ...");
+					return;
+				}
+				changed=true;
+				leaveClosedRooms();
+				done("Changed.");
+				return;
+			case "account":
+				if(needs(1,"account [add|remove|recover] PLAYER ...")) return;
+				switch(arguments[0]){
+					case "add":
+						if(needs(3,"account add KEY NAME")) return;
+						Key key;
+						try key=keyFromText(arguments[1]);
+						catch(Exception e){ output(e.msg); return; }
+						if(keyToText(key) in accounts) output("This key already has an account.");
+						else done(text("The nickname is ",addAccount(keyToText(key),rest(2)).nickname,"."));
+						return;
+					case "remove":
+						if(needs(2,"account remove PLAYER")) return;
+						if(auto other=target(arguments[1])) if(other !is account){
+							removeAccount(other,"Your account was removed.");
+							done(text("The account ",other.nickname," was removed."));
+						}
+						return;
+					case "recover":
+						if(needs(3,"account recover PLAYER NEWPLAYER")) return;
+						auto old=target(arguments[1]), replacement=target(arguments[2]);
+						if(!old||!replacement||old is replacement) return;
+						auto nickname=old.nickname;
+						foreach(role;old.roles) if(!replacement.hasRole(role)) replacement.roles~=role;
+						replacement.created=min(old.created,replacement.created);
+						removeAccount(old,"Your account has another key now.");
+						rename(replacement,nickname);
+						leaveClosedRooms();
+						done(text(nickname," has the key ",replacement.key," now."));
+						return;
+					default:
+						if(auto other=target(rest(0))){
+							auto game=gameOf(other);
+							output(text(other.nickname,": ",sessionOf(other)?"online":"offline",game?text(", in ",game.name):"",other.roles.length?text(", ",other.roles.join(", ")):"",", key ",other.key));
+						}
+						return;
+				}
+			case "games":
+				foreach(game;games) output(text(game.id,": ",game.name,", ",game.state,", ",game.map,", ",game.members.byValue.map!(member=>member.nickname).join(", ")));
+				if(!games.length) output("There are no games.");
+				return;
+			case "closegame":
+				foreach(game;games) if(rest(0)==text(game.id)){
+					closeGame(game);
+					done("Closed.");
+					return;
+				}
+				output("There is no such game.");
+				return;
+			default: break;
+		}
+		output("Unknown command, see /help.");
+	}
+
+	// lists
+
+	size_t numPlayers(Room room){ return sessions.count!(session=>session.room is room&&!session.closing); }
+	void sendLists(){
+		listsChanged=false;
+		string[] gameList=["games"];
+		foreach(game;games) if(game.relay.hasHost){
+			auto host=game.host;
+			gameList~=[game.id.to!string,game.name,game.map,host?host.nickname:"",game.players.to!string,game.slots.to!string,game.state,game.password.length?"1":"",game.commit,
+			            game.members.byValue.map!(member=>member.nickname).join("\n")];
+		}
+		string[][] playerLists;
+		foreach(room;rooms){
+			string[] list=["players"];
+			foreach(session;sessions) if(session.room is room&&!session.closing){
+				auto game=gameOf(session.account);
+				list~=[session.account.nickname,game?game.name:""];
+			}
+			playerLists~=list;
+		}
+		foreach(session;sessions) if(session.account&&!session.closing){
+			string[] roomList=["rooms"];
+			foreach(room;rooms) if(room.openTo(session.account)) roomList~=[room.name,room.topic,numPlayers(room).to!string];
+			session.send(roomList);
+			foreach(i,room;rooms) if(session.room is room) session.send(playerLists[i]);
+			session.send(gameList);
+		}
+	}
+
+	// connections
+
+	enum loginTimeout=10.seconds, timeout=180.seconds, pingDelay=10.seconds; // (players do not answer while they load a map)
+	enum maxWaiting=64, maxPerAddress=64;
+	void accept(){
+		for(;;){
+			auto connection=cast(ConnectionImpl)listener.accept();
+			if(!connection) return;
+			connection.waitOnClose=false;
+			string address="";
+			if(auto tcp=cast(TCPConnection)connection){
+				try address=tcp.tcpSocket.remoteAddress.toAddrString;
+				catch(Exception){}
+			}
+			if(sessions.length>=options.maxPlayers||sessions.count!(session=>!session.account)>=maxWaiting||
+			   address.length&&(sessions.count!(session=>session.address==address)>=maxPerAddress||bannedAddresses.get(address,0)>now())){
+				connection.close();
+				continue;
+			}
+			auto secure=new SecureConnection(connection,keys,true);
+			secure.waitOnClose=false;
+			secure.rawDataLimit=maxServerMessage;
+			secure.remainingDataLimit=1<<22;
+			sessions~=new Session(secure,address);
+		}
+	}
+	// returns false once the connection is not one of a player who is logged in or about to do so
+	bool stepSession(Session session){
+		auto time=MonoTime.currTime;
+		auto connection=session.connection;
+		for(int i=0;i<64&&!session.closing&&connection.ready;i++){
+			auto packet=connection.receive();
+			session.received=time;
+			string[] message;
+			if(isHeaderType(packet.type)) connection.receiveRaw((scope ubyte[] data){ if(packet.type==PacketType.serverMessage) message=readMessage(data); });
+			else if(packet.type==PacketType.ping) connection.send(Packet.ack(packet.pingId));
+			else if(packet.type==PacketType.disconnect) return false;
+			if(!message.length) continue;
+			if(!session.account&&message[0]=="play"){
+				if(play(session,message.length>1?message[1]:"")) return false; // (the connection stays open)
+				session.bye("This game cannot be joined anymore.");
+				break;
+			}
+			if(!session.messages.take()){
+				session.bye("Too many messages.");
+				break;
+			}
+			received(session,message);
+		}
+		if(session.closing||!connection.alive||time-session.received>=timeout||!session.account&&time-session.opened>=loginTimeout){
+			connection.close();
+			return false;
+		}
+		return true;
+	}
+	void stepSessions(){
+		for(size_t i=0;i<sessions.length;){
+			auto session=sessions[i];
+			bool stays=false;
+			try stays=stepSession(session);
+			catch(Exception e){
+				log(session.account?session.account.nickname:"a new connection",": ",e.msg);
+				session.connection.close();
+			}
+			if(stays){
+				i++;
+				continue;
+			}
+			sessions=sessions[0..i]~sessions[i+1..$];
+			if(session.account){
+				if(!sessionOf(session.account)) log(session.account.nickname," is offline");
+				session.account.seen=now();
+				changed=listsChanged=true;
+				if(session.room) tellRoom(session.room,text(session.account.nickname," has left the room."));
+			}
+		}
+	}
+	void closeGame(Game game){
+		if(game.relay.hasHost) game.relay.host.connection.close();
+		foreach(ref peer;game.relay.peers.data) peer.connection.close();
+		game.members=null;
+		games=games.filter!(other=>other !is game).array;
+		foreach(code;tickets.keys) if(tickets[code].game is game) tickets.remove(code);
+		listsChanged=true;
+		log("game ",game.id," is over");
+	}
+	void stepGames(){
+		foreach(game;games.dup){
+			try{
+				game.relay.step();
+				if(!game.relay.hasHost&&!tickets.byValue.any!((ref ticket)=>ticket.game is game)) closeGame(game); // (nobody hosts it or will do so)
+			}catch(Exception e){
+				log("game ",game.id,": ",e.msg);
+				closeGame(game);
+			}
+		}
+	}
+	void step(){
+		accept();
+		stepSessions();
+		stepGames();
+		auto time=MonoTime.currTime;
+		foreach(code;tickets.keys) if(tickets[code].until<=time) tickets.remove(code);
+		if(time-lastPing>=pingDelay){
+			lastPing=time;
+			foreach(session;sessions) if(session.account&&!session.closing) session.connection.send(Packet.ping((time-MonoTime.zero).total!"hnsecs"));
+		}
+		if(listsChanged&&time-lastSent>=250.msecs){
+			lastSent=time;
+			sendLists();
+		}
+		if(changed&&time-lastSaved>=1.seconds){
+			lastSaved=time;
+			try save();
+			catch(Exception e) log("cannot save: ",e.msg);
+		}
+	}
+}
+
+// commands that the owner types
+final class Console: Thread{
+	private string[] lines;
+	this(){
+		super(&read);
+		isDaemon=true;
+	}
+	private void read(){
+		foreach(line;stdin.byLineCopy) synchronized(this) lines~=line;
+	}
+	string[] take(){
+		synchronized(this){
+			auto result=lines;
+			lines=null;
+			return result;
+		}
+	}
+}
+
+int main(string[] args){
+	import std.getopt;
+	Options options;
+	try{
+		string zerotierNetwork;
+		auto help=getopt(args,config.bundling,
+			"port","port to listen on (9117)",&options.port,
+			"name","name of the server",&options.name,
+			"data","folder for the accounts, rooms, bans and the key of the server (server-data)",&options.folder,
+			"operator","player who becomes operator (nickname or key, can be repeated)",&options.operators,
+			"new-accounts","whether new players can connect (true)",&options.newAccounts,
+			"max-games","(64)",&options.maxGames,
+			"max-players","(512)",&options.maxPlayers,
+			"zerotier-network","also listen in this ZeroTier network",&zerotierNetwork,
+			"zerotier-identity","folder for the ZeroTier identity (zerotier-identity-server)",&options.zerotierIdentity);
+		if(help.helpWanted){
+			defaultGetoptPrinter("SacEngine server. Commands can be typed while it runs, see /help.",help.options);
+			return 0;
+		}
+		if(zerotierNetwork.length) options.zerotierNetwork=zerotierNetwork.to!ulong(16);
+	}catch(Exception e){
+		stderr.writeln(e.msg);
+		return 1;
+	}
+	Server server;
+	try server=new Server(options);
+	catch(Exception e){
+		stderr.writeln(e.msg);
+		return 1;
+	}
+	log(options.name,", waiting for players on port ",options.port);
+	log("key of the server: ",keyToText(server.keys.publicKey));
+	auto console=new Console();
+	console.start();
+	for(;;){
+		foreach(line;console.take()){
+			line=line.strip;
+			if(line.startsWith("/")) line=line[1..$];
+			if(line=="quit"||line=="exit"){
+				server.save();
+				return 0;
+			}
+			try server.command(line,null,(string text){ writeln(text); stdout.flush(); });
+			catch(Exception e) writeln(e.msg);
+		}
+		server.step();
+		Thread.sleep(1.msecs);
+	}
+}
