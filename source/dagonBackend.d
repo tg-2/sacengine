@@ -24,6 +24,7 @@ import menutunnel : MenuTunnelRenderer;
 import ritualcloud : RitualCloudBackend;
 import weatherbackend : WeatherBackend;
 import engineoptions;
+import flashlimiter : FlashLimiter;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
 import wiz: SavedWiz;
@@ -564,7 +565,11 @@ final class SacScene: Scene{
 		antiAliasing.enabled=options.enableAntialiasing;
 		gammaFilter=New!GammaFilter(assetManager);
 		addFilter(gammaFilter);
+		flashLimiter=New!FlashLimiter(assetManager);
+		flashLimiter.rc3d=&rc3d;
+		addFilter(flashLimiter); // (last, for the colors on the screen)
 		updateGamma();
+		updateFlashLimiter();
 
 		//view = New!Freeview(eventManager, assetManager);
 		auto eCamera=createEntity3D();
@@ -2502,6 +2507,7 @@ final class SacScene: Scene{
 				case "~glw": element.checked=options.enableGlow; break;
 				case "~sao": element.checked=options.enableSSAO; break;
 				case "~mpb": element.checked=options.enableMapBottom; break;
+				case "~rfl": element.checked=options.reduceFlashing; break;
 				case "~lbm": element.checked=options.lobbyMusic; break;
 				case "~lbt": element.checked=options.lobbyTunnel; break;
 				case "~ffl": setElementText(*element,formFilterText(options.formFilter)); break;
@@ -2595,6 +2601,7 @@ final class SacScene: Scene{
 				case "~glw": options.enableGlow=element.checked; glow.enabled=options.enableGlow; break;
 				case "~sao": options.enableSSAO=element.checked; ssao.enabled=options.enableSSAO; break;
 				case "~mpb": options.enableMapBottom=element.checked; if(state) state.current.map.setMapBottom(options.enableMapBottom); break;
+				case "~rfl": options.reduceFlashing=element.checked; updateFlashLimiter(); break;
 				case "~lbm": options.lobbyMusic=element.checked; break;
 				case "~lbt": options.lobbyTunnel=element.checked; break;
 				case "~ffl":
@@ -6116,6 +6123,12 @@ final class SacScene: Scene{
 		restartGameCallback();
 	}
 
+	FlashLimiter flashLimiter;
+	void updateFlashLimiter(){
+		if(!flashLimiter||flashLimiter.enabled==options.reduceFlashing) return;
+		flashLimiter.enabled=options.reduceFlashing;
+		flashLimiter.reset();
+	}
 	GammaFilter gammaFilter;
 	enum defaultGamma=1.3f; // (the original's default, as the image without correction)
 	// apply the graphics settings that the Options screens change (Defaults)
@@ -6124,6 +6137,7 @@ final class SacScene: Scene{
 		if(state) renderer.setFog(options.enableFog);
 		WorldTexture.filter=options.textureFilter;
 		updateGamma();
+		updateFlashLimiter();
 		// (Engine Options)
 		updateProjection(); // (--scale: by onViewUpdate)
 		renderer.setFreetypeFonts(options.freetypeFonts);
@@ -6172,6 +6186,7 @@ final class SacScene: Scene{
 	}
 	override void onUpdate(Duration dt){
 		if(gammaFilter) gammaFilter.inputBuffer=null; // (the filter before it can change, e.g. antialiasing; it is set again when it renders)
+		if(flashLimiter) flashLimiter.inputBuffer=null;
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
 		frameprof.beginLogicFrame();
