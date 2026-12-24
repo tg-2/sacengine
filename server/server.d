@@ -99,7 +99,7 @@ final class Session{ // a player who is connected
 		chat=RateLimit(6,0.8f);
 	}
 	void send(scope const(char[])[] texts...){ sendMessage(connection,texts); }
-	void notice(scope const(char)[] text){ send("chat","",text); }
+	void notice(scope const(char)[] text){ send("notice",text); }
 	void bye(string reason){
 		if(closing) return;
 		if(connection.established) send("bye",reason);
@@ -155,7 +155,7 @@ final class Server{
 	Game[] games;
 	int nextGame=1;
 	Ticket[string] tickets;
-	bool changed=false, listsChanged=false; // (to be saved, to be sent)
+	bool changed=false, listsChanged=false; // (server.json has to be saved, the lists have to be sent)
 	MonoTime lastSaved, lastSent, lastPing;
 
 	this(Options options){
@@ -175,7 +175,7 @@ final class Server{
 			enforce(account,text("there is no account ",who," (nickname or key)"));
 			if(!account.isOperator){
 				account.roles~=operatorRole;
-				changed=true;
+				changedAccounts[account.key]=true;
 			}
 		}
 		save();
@@ -189,49 +189,91 @@ final class Server{
 		listener.make(!!options.zerotierNetwork,options.port);
 	}
 
-	// saved data
+	// saved data: each file is one record, and only the records that have changed are written
+	//   server.json                      rooms, banned nicknames, message of the day
+	//   players/KK/KEY/account.json      everything about one player is in a folder (KK: the first two digits of the key)
+	//   players/KK/KEY/ban.json          (stays if the account is removed)
 
 	string dataFile(){ return std.path.buildPath(options.folder,"server.json"); }
+	string playersFolder(){ return std.path.buildPath(options.folder,"players"); }
+	string playerFile(string key,string name){ return std.path.buildPath(playersFolder,key[0..2],key,name); }
+	bool[string] changedAccounts, changedBans; // (by key)
+	static void write(string file,JSONValue[string] data){
+		std.file.mkdirRecurse(std.path.dirName(file));
+		std.file.write(file~".new",JSONValue(data).toPrettyString);
+		std.file.rename(file~".new",file); // (the old file stays intact if something goes wrong)
+	}
+	static JSONValue read(string file){
+		try return parseJSON(std.file.readText(file));
+		catch(Exception e) throw new Exception(text("cannot read ",file,": ",e.msg));
+	}
+	static string[] texts(JSONValue values){ return values.array.map!(value=>value.str).array; }
 	void load(){
-		if(!std.file.exists(dataFile)) return;
-		auto data=parseJSON(std.file.readText(dataFile));
-		static string[] texts(JSONValue values){ return values.array.map!(value=>value.str).array; }
-		foreach(value;data["accounts"].array){
+		if(std.file.exists(dataFile)){
+			auto data=read(dataFile);
+			foreach(value;data["rooms"].array){
+				auto room=new Room();
+				room.name=value["name"].str;
+				room.topic=value["topic"].str;
+				room.roles=texts(value["roles"]);
+				rooms~=room;
+			}
+			bannedNicknames=texts(data["bannedNicknames"]);
+			messageOfTheDay=data["messageOfTheDay"].str;
+		}
+		if(!std.file.exists(playersFolder)) return;
+		foreach(group;std.file.dirEntries(playersFolder,std.file.SpanMode.shallow)) if(group.isDir)
+			foreach(folder;std.file.dirEntries(group.name,std.file.SpanMode.shallow)) if(folder.isDir) loadPlayer(std.path.baseName(folder.name));
+	}
+	void loadPlayer(string key){
+		if(key.length!=64) return;
+		auto accountFile=playerFile(key,"account.json"), banFile=playerFile(key,"ban.json");
+		if(std.file.exists(accountFile)){
+			auto value=read(accountFile);
 			auto account=new Account();
-			account.key=value["key"].str;
+			account.key=key;
 			account.nickname=value["nickname"].str;
 			account.roles=texts(value["roles"]);
 			account.mutedUntil=value["mutedUntil"].integer;
 			account.created=value["created"].integer;
 			account.seen=value["seen"].integer;
-			accounts[account.key]=account;
+			accounts[key]=account;
+			for(int i=1;folded(account.nickname) in byNickname;i++){ // (the server was stopped while it was saving)
+				account.nickname=text("Player",i);
+				changedAccounts[key]=true;
+			}
 			byNickname[folded(account.nickname)]=account;
 		}
-		foreach(value;data["rooms"].array){
-			auto room=new Room();
-			room.name=value["name"].str;
-			room.topic=value["topic"].str;
-			room.roles=texts(value["roles"]);
-			rooms~=room;
+		if(std.file.exists(banFile)){
+			auto value=read(banFile);
+			bans[key]=Ban(value["nickname"].str,value["reason"].str,value["until"].integer);
 		}
-		foreach(value;data["bans"].array) bans[value["key"].str]=Ban(value["nickname"].str,value["reason"].str,value["until"].integer);
-		bannedNicknames=texts(data["bannedNicknames"]);
-		messageOfTheDay=data["messageOfTheDay"].str;
 	}
 	void save(){
-		if(!changed) return;
-		JSONValue[] accountValues, roomValues, banValues;
-		foreach(account;accounts.byValue.array.sort!((a,b)=>a.created<b.created||a.created==b.created&&a.key<b.key))
-			accountValues~=JSONValue(["key": JSONValue(account.key), "nickname": JSONValue(account.nickname), "roles": JSONValue(account.roles),
-			                          "mutedUntil": JSONValue(account.mutedUntil), "created": JSONValue(account.created), "seen": JSONValue(account.seen)]);
-		foreach(room;rooms) roomValues~=JSONValue(["name": JSONValue(room.name), "topic": JSONValue(room.topic), "roles": JSONValue(room.roles)]);
-		foreach(key,ref ban;bans)
-			banValues~=JSONValue(["key": JSONValue(key), "nickname": JSONValue(ban.nickname), "reason": JSONValue(ban.reason), "until": JSONValue(ban.until)]);
-		auto data=JSONValue(["accounts": JSONValue(accountValues), "rooms": JSONValue(roomValues), "bans": JSONValue(banValues),
-		                     "bannedNicknames": JSONValue(bannedNicknames), "messageOfTheDay": JSONValue(messageOfTheDay)]);
-		std.file.write(dataFile~".new",data.toPrettyString);
-		std.file.rename(dataFile~".new",dataFile); // (the old file stays intact if something goes wrong)
-		changed=false;
+		if(changed){
+			JSONValue[] roomValues;
+			foreach(room;rooms) roomValues~=JSONValue(["name": JSONValue(room.name), "topic": JSONValue(room.topic), "roles": JSONValue(room.roles)]);
+			write(dataFile,["rooms": JSONValue(roomValues), "bannedNicknames": JSONValue(bannedNicknames), "messageOfTheDay": JSONValue(messageOfTheDay)]);
+			changed=false;
+		}
+		static void remove(string file){ if(std.file.exists(file)) std.file.remove(file); }
+		// (replaced accounts are removed first: no two files with the same nickname)
+		foreach(key;changedAccounts.keys) if(key !in accounts){
+			remove(playerFile(key,"account.json"));
+			changedAccounts.remove(key);
+		}
+		foreach(key;changedAccounts.keys){
+			auto account=accounts[key];
+			write(playerFile(key,"account.json"),["nickname": JSONValue(account.nickname), "roles": JSONValue(account.roles), "mutedUntil": JSONValue(account.mutedUntil),
+			                                      "created": JSONValue(account.created), "seen": JSONValue(account.seen)]);
+			changedAccounts.remove(key);
+		}
+		foreach(key;changedBans.keys){
+			auto file=playerFile(key,"ban.json");
+			if(auto ban=key in bans) write(file,["nickname": JSONValue(ban.nickname), "reason": JSONValue(ban.reason), "until": JSONValue(ban.until)]);
+			else remove(file);
+			changedBans.remove(key);
+		}
 	}
 
 	// accounts
@@ -274,7 +316,7 @@ final class Server{
 		account.created=account.seen=now();
 		accounts[key]=account;
 		byNickname[folded(free)]=account;
-		changed=true;
+		changedAccounts[key]=true;
 		return account;
 	}
 	void rename(Account account,string nickname){
@@ -282,7 +324,7 @@ final class Server{
 		byNickname.remove(folded(old));
 		account.nickname=nickname;
 		byNickname[folded(nickname)]=account;
-		changed=listsChanged=true;
+		changedAccounts[account.key]=listsChanged=true;
 		log(old," is now ",nickname);
 		if(auto session=sessionOf(account)){
 			session.send("nickname",nickname);
@@ -294,7 +336,7 @@ final class Server{
 		accounts.remove(account.key);
 		byNickname.remove(folded(account.nickname));
 		foreach(code;tickets.keys) if(tickets[code].account is account) tickets.remove(code);
-		changed=true;
+		changedAccounts[account.key]=true;
 	}
 	void disconnect(Account account,string reason){ // from the server and from games
 		if(auto session=sessionOf(account)) session.bye(reason);
@@ -308,7 +350,7 @@ final class Server{
 		if(!ban) return null;
 		if(ban.until&&ban.until<=now()){
 			bans.remove(key);
-			changed=true;
+			changedBans[key]=true;
 			return null;
 		}
 		return text("You are banned from this server",ban.reason.length?text(" (",ban.reason,")"):"",".");
@@ -420,7 +462,7 @@ final class Server{
 		session.account=account;
 		session.commit=message[2];
 		account.seen=now();
-		changed=true;
+		changedAccounts[key]=true;
 		session.send("welcome",account.nickname,options.name,messageOfTheDay);
 		enterRoom(session,rooms[0]);
 	}
@@ -447,6 +489,21 @@ final class Server{
 		if(!text.length) return;
 		other.send("whisper",session.account.nickname,text);
 		session.send("whispered",account.nickname,text);
+	}
+	// "NICKNAME TEXT", without quotes the longest nickname that fits
+	void whisper(Session session,string line){
+		line=line.strip;
+		string nickname, message;
+		if(line.startsWith("\"")){
+			auto parts=line[1..$].findSplit("\"");
+			nickname=parts[0];
+			message=parts[2];
+		}else foreach(i,char c;line) if(c==' '&&(!nickname.length||folded(line[0..i]) in byNickname)){
+			nickname=line[0..i];
+			message=line[i+1..$];
+		}
+		if(!nickname.length||!message.strip.length) session.notice("Usage: /w PLAYER TEXT");
+		else whisper(session,nickname,message);
 	}
 	void chat(Session session,string text){
 		if(text.startsWith("/")){
@@ -532,7 +589,7 @@ final class Server{
 				}
 				output("Names with spaces need quotes: \"like this\".");
 				return;
-			case "nick","me","w","whisper","join","key":
+			case "nick","me","w","whisper","msg","join","key":
 				if(!session){
 					output("Only for players.");
 					return;
@@ -547,9 +604,7 @@ final class Server{
 						auto text=cleaned(rest(0),maxChatLength);
 						if(text.length&&mayChat(session)) tellRoom(session.room,text,"action",account.nickname);
 						break;
-					case "w","whisper":
-						if(!needs(2,"w PLAYER TEXT")) whisper(session,arguments[0],rest(1));
-						break;
+					case "w","whisper","msg": whisper(session,line.strip.findSplit(" ")[2]); break;
 					case "join":
 						auto room=findRoom(rest(0));
 						if(room&&room.openTo(account)) enterRoom(session,room);
@@ -579,7 +634,7 @@ final class Server{
 					int minutes=10;
 					if(arguments.length>1) try minutes=clamp(arguments[1].to!int,1,60*24*365); catch(ConvException){}
 					other.mutedUntil=name=="mute"?now()+60L*minutes:0;
-					changed=true;
+					changedAccounts[other.key]=true;
 					done(name=="mute"?text(other.nickname," is muted for ",minutes," minutes."):text(other.nickname," is not muted anymore."));
 				}
 				return;
@@ -595,7 +650,7 @@ final class Server{
 					bans[other.key]=Ban(other.nickname,rest(temporary?2:1),until);
 					if(auto online=sessionOf(other)) if(online.address.length) bannedAddresses[online.address]=now()+3600L*24; // (new keys are free)
 					disconnect(other,banReason(other.key));
-					changed=true;
+					changedBans[other.key]=true;
 					done(text(other.nickname," is banned."));
 				}
 				return;
@@ -604,7 +659,7 @@ final class Server{
 				foreach(key;bans.keys) if(key==folded(arguments[0])||folded(bans[key].nickname)==folded(arguments[0])){
 					bans.remove(key);
 					bannedAddresses=null;
-					changed=true;
+					changedBans[key]=true;
 					done(text(arguments[0]," is not banned anymore."));
 					return;
 				}
@@ -656,7 +711,7 @@ final class Server{
 					if(arguments[0]=="add"){ if(!had) other.roles~=role; }
 					else if(arguments[0]=="remove") other.roles=other.roles.filter!(r=>r!=role).array;
 					else{ needs(size_t.max,"role add|remove PLAYER ROLE"); return; }
-					changed=true;
+					changedAccounts[other.key]=true;
 					leaveClosedRooms();
 					done(text(other.nickname,": ",other.roles.length?other.roles.join(", "):"no roles"));
 				}
@@ -860,7 +915,8 @@ final class Server{
 			if(session.account){
 				if(!sessionOf(session.account)) log(session.account.nickname," is offline");
 				session.account.seen=now();
-				changed=listsChanged=true;
+				if(session.account.key in accounts) changedAccounts[session.account.key]=true;
+				listsChanged=true;
 				if(session.room) tellRoom(session.room,text(session.account.nickname," has left the room."));
 			}
 		}
@@ -899,7 +955,7 @@ final class Server{
 			lastSent=time;
 			sendLists();
 		}
-		if(changed&&time-lastSaved>=1.seconds){
+		if((changed||changedAccounts.length||changedBans.length)&&time-lastSaved>=1.seconds){
 			lastSaved=time;
 			try save();
 			catch(Exception e) log("cannot save: ",e.msg);

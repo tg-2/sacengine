@@ -6282,7 +6282,10 @@ struct Renderer(B){
 		auto sacForm=form.sacForm;
 		if(!sacForm.tag.among("ybol","YPSG")) return; // (lobby, Internet)
 		foreach(ref sacElement;sacForm.sacElements)
-			if(sacElement.id=="tahc") renderLobbyChatLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,info,rc);
+			if(sacElement.id=="tahc"){
+				auto titleHeight=lobbyChatTitleHeight(sacForm.tag);
+				renderLobbyChatLines(sacForm,sacElement.offset+Vector2f(0.0f,titleHeight),sacElement.size-Vector2f(0.0f,titleHeight),info.lobbyChat.data,info,rc);
+			}
 		if(sacForm.tag=="ybol") renderLobbyConfiguration(sacForm,info,rc);
 	}
 	// texts of menu textboxes that are set by the program: lines centered below the title of the textbox
@@ -6376,6 +6379,7 @@ struct Renderer(B){
 		}
 	}
 	enum lobbyTextBorder=8.0f, lobbyTextScrollbarWidth=16.0f, lobbyConfigurationTitleHeight=8.0f;
+	static float lobbyChatTitleHeight(char[4] formTag){ return formTag=="YPSG"?lobbyConfigurationTitleHeight:0.0f; } // (in the lobby, the chat has no title)
 	// the highlight of a line is centered on its letters
 	static float lobbyHighlightShift(SacFont!B font){ return 0.5f*(font.textTop+font.textBottom-font.lineHeight); }
 	// game configuration: lines centered, the selected one highlighted in blue

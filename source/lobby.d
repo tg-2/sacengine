@@ -1529,7 +1529,7 @@ class Lobby(B){
 		return null;
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
-	// the others ask for it), and "/whisper", "/msg" (to one player only, as in the original's internet chat),
+	// the others ask for it), and "/whisper", "/msg", "/w" (to one player only, as in the original's internet chat),
 	// the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	Array!char proposal; // (host: the last proposal of another player)
@@ -1560,7 +1560,8 @@ class Lobby(B){
 			}
 			return true;
 		}
-		if(isCommand("/whisper","/msg")){
+		if(isCommand("/whisper","/msg","/w")){
+			if(B.internetWhisper(rest)) return false; // (to any player on the server, not only in this lobby)
 			auto slot=humanSlotNamed(rest,false);
 			if(slot==-1){
 				B.lobbyChat("There is no other player whose name ",rest.length?"starts the message.":"is given.");
