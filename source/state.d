@@ -8969,6 +8969,7 @@ enum ObjectType{
 
 struct ObjectManager(B){
 	Array!Id ids;
+	@property int numIds(){ return cast(int)ids.length; } // number of ids given so far (ids are never reused)
 	Objects!(B,RenderMode.opaque) opaqueObjects;
 	Objects!(B,RenderMode.transparent) transparentObjects;
 	Array!SoundEvent soundEvents; // sounds of the game state, sorted by id (see addSoundEvent)
@@ -16463,7 +16464,12 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureStats.effects.oiled) return;
 	if(!object.creatureAI.isOnAIQueue) object.creatureAI.isOnAIQueue=state.pushToAIQueue(object.side,object.id);
 	if(state.frontOfAIQueue(object.side,object.id))
-		markVisibleNTTs(object.side,object.position,object.relativeHitbox[1].z,object.creatureState.facing,object.creatureAI.alertness,object.sacObject.sightRange,object.sacObject.sightFov,state);
+	{
+		auto sightRange=object.sacObject.sightRange;
+		// original (0x4953a0): wizards and guardians of sides with a computer controller see as far as 3620 (still limited by field of view and terrain)
+		if((object.isWizard||object.isGuardian)&&state.sideType(object.side)==SideType.shinyBot) sightRange=3620.0f;
+		markVisibleNTTs(object.side,object.position,object.relativeHitbox[1].z,object.creatureState.facing,object.creatureAI.alertness,sightRange,object.sacObject.sightFov,state);
+	}
 	if(object.creatureState.mode.isShooting){
 		if(!object.shoot(object.rangedAttack,object.creatureAI.targetId,state))
 			object.creatureAI.targetId=0;
@@ -16517,7 +16523,12 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 			if(targetId&&targetPosition is Vector3f.init)
 				state.buildingById!((ref b,state){ targetPosition=b.position(state); targetRadius=b.boundingRadius(state); },(){})(targetId,state);
 			if(targetPosition !is Vector3f.init){
-				if(!object.retreatTowards(targetPosition,targetRadius+retreatDistance,state))
+				if(object.creatureAI.order.command==CommandType.capture){
+					// original: order 5 "guard object" (0x493eb4), without a leash
+					if(object.patrolAroundObject(targetPosition,state)) break;
+					if(!object.moveWithinRange(targetPosition,targetRadius+retreatDistance,state)&&!object.stop(float.init,state))
+						object.unqueueOrder(state);
+				}else if(!object.retreatTowards(targetPosition,targetRadius+retreatDistance,state))
 					object.unqueueOrder(state);
 			}else object.clearOrder(state);
 			break;
