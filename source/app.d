@@ -5,6 +5,7 @@
 import options;
 import dagonBackend;
 import ntts:God;
+import bots.shiny:SideType;
 import state:randomSpells,defaultSpells;
 import recording_:loadRecording;
 import lobby:Lobby,LobbyState;
@@ -91,6 +92,9 @@ string[] parseList(string s){
 God parseGod(string s){
 	s=toLower(s);
 	return s=="random"?randomGod:to!God(s);
+}
+SideType parseBotType(string s){
+	return to!SideType(toLower(s)~"Bot");
 }
 string[] importSettings(R)(R settings){
 	return expandSettings(settings.map!stripComment.map!strip.filter!(l=>l.length!=0).array);
@@ -317,6 +321,13 @@ int applySettings(string[] args,ref Options options){
 				options.botGods=parseList(opt["--bot-gods=".length..$]).map!parseGod.array;
 			}catch(Exception e){
 				stderr.writefln!"error: unknown god in '%s'"(opt["--bot-gods=".length..$]);
+				return 1;
+			}
+		}else if(opt.startsWith("--bot-types=")){ // shiny (the original ai), warlord
+			try{
+				options.botTypes=parseList(opt["--bot-types=".length..$]).map!parseBotType.array;
+			}catch(Exception e){
+				stderr.writefln!"error: unknown bot type in '%s'"(opt["--bot-types=".length..$]);
 				return 1;
 			}
 		}else if(opt.startsWith("--bot-names=")){

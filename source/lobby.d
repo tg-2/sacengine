@@ -1,7 +1,7 @@
 import options:GameMode,Options,Settings,randomGod;
 import sids, sacmap, state, controller, network, recording_;
 import ntts:God,NTTs,parseNTTs;
-import bots.shiny:SideType;
+import bots.shiny:SideType,isBot;
 import util;
 import loading: loadingPhase, loadingStep, loadingStatus;
 import std.string, std.range, std.algorithm, std.stdio;
@@ -42,6 +42,7 @@ struct LobbySlot{
 	bool notReady=false; // human: the player switched to "not ready"
 	int download=-1; // human: percentage of the map that has arrived while the player gets it from the host (-1: not getting it)
 	float damageFactor=1.0f; // computer
+	SideType botType=SideType.shinyBot; // computer: which ai
 	bool playing()const{ return type==LobbySlotType.computer||type==LobbySlotType.human&&!observer; }
 }
 enum LobbyActionType{
@@ -49,7 +50,7 @@ enum LobbyActionType{
 	nextTeam,
 	toggleReady,
 	takeSlot, // move to an open slot, or swap slots with a computer player (host: also with another player)
-	nextSlotType, // host: open, computer player, closed (slots of the game), or open, closed (the last slot, for observers)
+	nextSlotType, // host: open, computer player (Shiny, then Warlord), closed (slots of the game), or open, closed (the last slot, for observers)
 	boot, // the host removes a player from the game
 	chat,
 	emote, // chat commands :, /me, /em: "name text"
@@ -325,7 +326,10 @@ struct LobbyData{
 				auto slot=&slots[action.slot];
 				with(LobbySlotType) final switch(slot.type){
 					case open: *slot=LobbySlot(action.slot<gameSlots&&!locked(action.slot)?computer:closed); break;
-					case computer: *slot=LobbySlot(closed); break;
+					case computer:
+						if(slot.botType==SideType.shinyBot) slot.botType=SideType.warlordBot; // (keeps its name, god and team)
+						else *slot=LobbySlot(closed);
+						break;
 					case closed: *slot=LobbySlot(open); break;
 					case human: break;
 				}
@@ -559,7 +563,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	foreach(i,side;options.sides)
 		if(i<sides.length) sides[i]=options.gameMode==GameMode.scenario?sides_.scenarioSide(side):sides_.multiplayerSide(side);
 	auto altarSides=.altarSides(map.ntts);
-	void placeWizard(int slot,ref Settings settings,God god,bool computer){
+	void placeWizard(int slot,ref Settings settings,God god,bool computer,SideType botType=SideType.shinyBot){
 		import std.random: uniform;
 		auto side=sides[slot];
 		if(options.gameMode!=GameMode.scenario&&!(0<=side&&side<32&&altarSides&1<<side))
@@ -597,7 +601,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		assert(gameInit.slots[slot]==GameInit!B.Slot(-1));
 		int wizardIndex=cast(int)gameInit.wizards.length;
 		gameInit.slots[slot]=GameInit!B.Slot(wizardIndex);
-		gameInit.slots[slot].sideType=computer?SideType.shinyBot:SideType.human;
+		gameInit.slots[slot].sideType=computer?botType:SideType.human;
 		gameInit.wizards~=GameInit!B.Wizard(to!WizardTag(tag),name,side,level,souls,experience,minLevel,maxLevel,xpRate,spellbook);
 	}
 	foreach(i,ref slot;slots){
@@ -611,7 +615,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			auto botSettings=options.settings;
 			botSettings.name=slot.name.length?slot.name.data.idup:randomWizardName(); // (once, when the game starts)
 			botSettings.wizard=cast(char[4])wizards[uniform!"[)"(0,$)];
-			placeWizard(to!int(i),botSettings,slot.god==God.none?randomGod:slot.god,true);
+			placeWizard(to!int(i),botSettings,slot.god==God.none?randomGod:slot.god,true,slot.botType);
 		}
 	}
 	auto damageFactors=1.0f.repeat(numSlots).array;
@@ -879,7 +883,7 @@ class Lobby(B){
 				final switch(toContinue.gameInit.slots[i].sideType) with(SideType){
 					case neutral: return false;
 					case human: return true;
-					case shinyBot: return false;
+					case shinyBot,warlordBot: return false;
 				}
 			}
 			SlotData toSlotData(int i){
@@ -1250,7 +1254,7 @@ class Lobby(B){
 				auto occupiedSlots=network.numReadyPlayers;
 				if(network.players[network.host].wantsToControlState)
 					occupiedSlots+=1;
-				occupiedSlots+=gameInit.slots.count!(slot=>slot.sideType==SideType.shinyBot);
+				occupiedSlots+=gameInit.slots.count!(slot=>slot.sideType.isBot);
 				if(occupiedSlots>=options.numSlots&&network.clientsReadyToLoad()){
 					network.acceptingNewConnections=false;
 					//network.stopListening();
@@ -1414,6 +1418,7 @@ class Lobby(B){
 			if(k<options.botGods.length&&options.botGods[k]!=God.none) slot.god=options.botGods[k];
 			if(k<options.botTeams.length) slot.team=options.botTeams[k];
 			if(k<options.botDamageFactors.length) slot.damageFactor=options.botDamageFactors[k];
+			if(options.botTypes.length) slot.botType=options.botTypes[min(k,$-1)]; // (the last type is for all further computer players)
 			data.slots[botSlot]=slot;
 		}
 		data.applyRules();
