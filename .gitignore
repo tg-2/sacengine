@@ -29,6 +29,12 @@ server-data
 player-key*
 server-keys
 
+# ignore sacbot files
+
+sacbot
+bot/.dub
+bot-data
+
 # ignore sacrifice files
 data
 maps
