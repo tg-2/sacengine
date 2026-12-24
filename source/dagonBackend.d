@@ -1128,13 +1128,14 @@ final class SacScene: Scene{
 	bool formTargetValid(){
 		return mouse.target.type!=TargetType.formElement||mouse.target.formIndex<forms.length&&mouse.target.elementIndex<forms[mouse.target.formIndex].elements.length;
 	}
-	// the host left before the game started, or booted this player: window of the original (form hqut or boot), its button quits
+	// the host left before the game started, booted this player, or its connection was lost: window of the original (form hqut, boot or
+	// drop), its button quits
 	bool hostQuitFormOpen=false;
-	void showLobbyClosed(bool booted){
+	void showLobbyClosed(LobbyClosed reason){
 		if(hostQuitFormOpen) return;
 		closeLobbyForm();
 		forms.length=0;
-		forms~=sacFormInstance!DagonBackend(booted?"toob":"tuqh");
+		forms~=sacFormInstance!DagonBackend(reason==LobbyClosed.booted?"toob":reason==LobbyClosed.dropped?"pord":"tuqh");
 		hostQuitFormOpen=true;
 		enableMenu();
 	}
@@ -1507,10 +1508,11 @@ final class SacScene: Scene{
 		import std.math: round;
 		if(auto list=openFormList) list.scroll=cast(int)round(knobPosition*list.scrollMax);
 	}
-	// (each time the form is opened) the current map is chosen and scrolled to; without one, the first map for the number
-	// of players of the game is scrolled to and chosen
+	// (each time the form is opened, or the map was changed by a chat command) the maps are listed again, as there may be new ones, the
+	// current map is chosen and scrolled to; without one, the first map for the number of players of the game is scrolled to and chosen
 	void selectCurrentGameSettingsMap(){
 		import std.path: baseName, stripExtension;
+		listGameSettingsMaps();
 		auto wanted=wantedMapPlayers(*lobbyView.data,options);
 		int current=-1, first=-1;
 		auto list=&info.gameSettingsMaps;
@@ -1581,7 +1583,6 @@ final class SacScene: Scene{
 	void openGameSettingsForm(){
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
-		if(!info.gameSettingsMaps.entries.length) listGameSettingsMaps();
 		selectCurrentGameSettingsMap();
 		if("lpeR" !in formTexts){ // (not in the WADs)
 			(cast(string[char[4]])formTexts)["lpeR"]="Save replay";
@@ -6682,7 +6683,7 @@ static:
 		scene.canRestartGame=canRestart;
 		scene.restartGameCallback=restart;
 	}
-	void showLobbyClosed(bool booted){ scene.showLobbyClosed(booted); }
+	void showLobbyClosed(LobbyClosed reason){ scene.showLobbyClosed(reason); }
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
 	void startCampaign(SavedWiz saved){ scene.startCampaign(saved); } // (from the main menu, closes it)

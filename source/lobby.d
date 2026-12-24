@@ -727,6 +727,14 @@ enum LobbyState{
 	readyToStart,
 }
 
+// why a player is out of the lobby before the game has started (see showLobbyClosed)
+enum LobbyClosed{
+	no,
+	hostQuit,
+	booted, // by the host
+	dropped, // the connection of this player was lost
+}
+
 class Lobby(B){
 	LobbyState state;
 	this(){}
@@ -1176,16 +1184,21 @@ class Lobby(B){
 		return true;
 	}
 
-	bool booted=false;
+	LobbyClosed closed; // (why this player is out of the lobby)
 	bool update(ref Options options)in{
 		with(LobbyState)
 		assert(state.among(offline,connected,synched,commitHashReady,waitingForClients,readyToLoad));
 	}do{
 		//writeln(state," ",network.players.map!((ref p)=>p.status));
-		if(network&&!isHost&&network.me!=-1&&network.players[network.me].status==PlayerStatus.dropped) booted=true; // (by the host)
-		if(network&&(!isHost||network.relayLost)&&(booted||network.hostDropped)){ // (before the game has started)
+		if(network&&closed==LobbyClosed.no&&(!isHost||network.relayLost)){ // (before the game has started)
+			bool dropped=!isHost&&network.me!=-1&&network.players[network.me].status==PlayerStatus.dropped; // (by the host)
+			if(dropped&&network.players[network.me].kicked) closed=LobbyClosed.booted;
+			else if(dropped||network.connectionLost||network.relayLost) closed=LobbyClosed.dropped;
+			else if(network.hostDropped) closed=LobbyClosed.hostQuit;
+		}
+		if(closed!=LobbyClosed.no){
 			B.hideLobby();
-			B.showLobbyClosed(booted);
+			B.showLobbyClosed(closed);
 			return false;
 		}
 		if(network){
@@ -1622,16 +1635,16 @@ class Lobby(B){
 			}
 			action=LobbyAction(LobbyActionType.chat,-1,move(proposal));
 			proposal=Array!char.init;
-			auto accepted=Array!char(action.text.data);
-			if(settingCommand(action)!=1) return false;
+			Array!char accepted;
+			if(settingCommand(action,accepted)!=1) return false;
 			say(playerName(me,options)," accepts ",accepted.data,".");
 			return true;
 		}
-		auto original=Array!char(action.text.data);
-		final switch(settingCommand(action)){
+		Array!char effective;
+		final switch(settingCommand(action,effective)){
 			case 0: break;
 			case 1:
-				if(action.type==LobbyActionType.setSettings) say(playerName(me,options)," sets ",original.data,"."); // (the others see what changed)
+				if(action.type==LobbyActionType.setSettings) say(playerName(me,options)," sets ",effective.data,"."); // (the others see what changed)
 				return true;
 			case -1: return false;
 		}
@@ -1645,7 +1658,8 @@ class Lobby(B){
 	// "/xp x" (experience rate), "/aidamage x", "/friendlydamage x", "/gibchance x", and switches (no argument: the other value), the other
 	// players propose the command to the host instead (the command is checked here, the map only by the host)
 	// returns 0: not a setting command, 1: action to send, -1: not sent (the line saying why is shown)
-	int settingCommand(ref LobbyAction action){
+	// effective: the command with the value that the setting really gets, which is limited to its range (for the chat and proposals)
+	int settingCommand(ref LobbyAction action,ref Array!char effective){
 		import std.uni: icmp, toLower;
 		auto text=action.text.data;
 		auto command=text.findSplit(" ");
@@ -1654,8 +1668,9 @@ class Lobby(B){
 			foreach(name;names) if(icmp(command[0],name)==0) return true;
 			return false;
 		}
+		effective.assign(text);
 		int propose(){
-			action=LobbyAction(LobbyActionType.propose,-1,Array!char(text));
+			action=LobbyAction(LobbyActionType.propose,-1,Array!char(effective.data));
 			return 1;
 		}
 		if(isCommand("/map")){
@@ -1761,6 +1776,33 @@ class Lobby(B){
 			else if(isCommand("/friendlydamage")) settings.friendlyDamageFactor=value;
 			else settings.gibChance=value;
 		}else return 0;
+		settings=data.settings.changedTo(settings);
+		effective.assign(command[0]);
+		void put(scope const(char)[] text){ foreach(char c;text) effective~=c; }
+		void putNumber(T)(T value){
+			import std.format: sformat;
+			char[32] buffer;
+			static if(is(T==int)) put(sformat(buffer[]," %d",value));
+			else put(sformat(buffer[]," %g",value));
+		}
+		if(flag) put(*flag?" on":" off"); // (none of the switches is limited)
+		else if(isCommand("/mode")){
+			final switch(settings.gameMode) with(GameMode){
+				case scenario: break; // (see above)
+				case skirmish: put(" skirmish"); break;
+				case slaughter: put(" slaughter"); break;
+				case domination: put(" domination"); break;
+				case soulHarvest: put(" harvest"); break;
+			}
+			if(settings.gameMode!=GameMode.skirmish) putNumber(settings.gameModeParam);
+		}else if(isCommand("/souls")) putNumber(settings.souls);
+		else if(isCommand("/level")) putNumber(settings.level);
+		else if(isCommand("/minlevel")) putNumber(settings.minLevel);
+		else if(isCommand("/maxlevel")) putNumber(settings.maxLevel);
+		else if(isCommand("/xp")) putNumber(settings.xpRate);
+		else if(isCommand("/aidamage")) putNumber(settings.botDamageFactor);
+		else if(isCommand("/friendlydamage")) putNumber(settings.friendlyDamageFactor);
+		else if(isCommand("/gibchance")) putNumber(settings.gibChance);
 		if(!isHost) return propose();
 		action=LobbyAction(LobbyActionType.setSettings);
 		action.settings=settings;
