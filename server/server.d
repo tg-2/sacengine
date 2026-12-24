@@ -12,7 +12,7 @@ import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json, s
 import std.string: strip, startsWith, indexOf;
 import std.datetime: Clock;
 import core.time, core.thread;
-static import std.uni, std.path, std.file;
+static import std.uni, std.ascii, std.path, std.file;
 
 struct Options{
 	ushort port=serverPort;
@@ -39,12 +39,14 @@ final class Account{
 	string[] roles;
 	long mutedUntil=0; // (Unix time)
 	long created=0, seen=0;
+	string discord; // (id of the linked Discord account, empty: none. See Server.discordAccount)
 	string informed; // (which privacy note the player was told about, see Server.inform)
 	RateLimit reports;
 	this(){ reports=RateLimit(3,1.0f/300); }
 	bool hasRole(string role){ return roles.canFind(role); }
 	bool isOperator(){ return hasRole(operatorRole); }
 	bool isModerator(){ return isOperator||hasRole(moderatorRole); }
+	bool recoverable(){ return !isModerator&&!hasRole(bridgeRole); } // (with Discord. The others need an operator)
 }
 struct Line{ // (of the chat)
 	long time;
@@ -186,6 +188,12 @@ struct DiscordUser{ // (someone who writes on Discord)
 	long mutedUntil=0;
 }
 
+struct DiscordCode{ // (a player gets it with /link or /recover, and types it on Discord)
+	Account account;
+	bool recover;
+	MonoTime until;
+}
+
 struct Ticket{
 	Account account;
 	Game game;
@@ -202,7 +210,7 @@ final class Session{ // a player who is connected
 	RateLimit messages, chat;
 	Replay download; // (that the player gets)
 	History whispers; // (that the player has received)
-	bool bridge=false, bridgesChat=false, bridgesReports=false; // (Discord bot, see Server.bridged)
+	bool bridge=false, bridgesChat=false, bridgesReports=false, bridgesAccounts=false; // (Discord bot, see Server.bridged)
 	bool closing=false;
 	this(SecureConnection connection,string address){
 		this.connection=connection;
@@ -412,6 +420,7 @@ final class Server{
 			account.created=value["created"].integer;
 			account.seen=value["seen"].integer;
 			if(auto informed="informed" in value) account.informed=informed.str;
+			if(auto discord="discord" in value) account.discord=discord.str;
 			accounts[key]=account;
 			for(int i=1;folded(account.nickname) in byNickname;i++){ // (the server was stopped while it was saving)
 				account.nickname=text("Player",i);
@@ -444,7 +453,7 @@ final class Server{
 		foreach(key;changedAccounts.keys){
 			auto account=accounts[key];
 			write(playerFile(key,"account.json"),["nickname": JSONValue(account.nickname), "roles": JSONValue(account.roles), "mutedUntil": JSONValue(account.mutedUntil),
-			                                      "created": JSONValue(account.created), "seen": JSONValue(account.seen), "informed": JSONValue(account.informed)]);
+			                                      "created": JSONValue(account.created), "seen": JSONValue(account.seen), "informed": JSONValue(account.informed), "discord": JSONValue(account.discord)]);
 			changedAccounts.remove(key);
 		}
 		foreach(key;changedBans.keys){
@@ -515,7 +524,29 @@ final class Server{
 		accounts.remove(account.key);
 		byNickname.remove(folded(account.nickname));
 		foreach(code;tickets.keys) if(tickets[code].account is account) tickets.remove(code);
+		foreach(code;discordCodes.keys) if(discordCodes[code].account is account) discordCodes.remove(code);
 		changedAccounts[account.key]=true;
+	}
+	// the player has another key now: the new account gets everything of the old one, which is removed
+	void moveAccount(Account old,Account replacement){
+		auto nickname=old.nickname;
+		foreach(role;old.roles) if(!replacement.hasRole(role)) replacement.roles~=role;
+		replacement.created=min(old.created,replacement.created);
+		replacement.mutedUntil=max(old.mutedUntil,replacement.mutedUntil);
+		if(old.discord.length) replacement.discord=old.discord;
+		foreach(replay;replays) if(replay.keys.canFind(old.key)){
+			foreach(ref key;replay.keys) if(key==old.key) key=replacement.key;
+			if(replay.owner==old.key) replay.owner=replacement.key;
+			replay.save();
+		}
+		foreach(report;reports) if(old.key==report.reporterKey||old.key==report.reportedKey){
+			if(report.reporterKey==old.key) report.reporterKey=replacement.key;
+			if(report.reportedKey==old.key) report.reportedKey=replacement.key;
+			Server.write(reportFile(report),report.data);
+		}
+		removeAccount(old,"Your account has another key now.");
+		rename(replacement,nickname);
+		leaveClosedRooms();
 	}
 	void disconnect(Account account,string reason){ // from the server and from games
 		if(auto session=sessionOf(account)) session.bye(reason);
@@ -656,14 +687,15 @@ final class Server{
 	bool eraseAccount(Account account){
 		if(gameOf(account)||replays.any!(replay=>replay.running&&replay.keys.canFind(account.key))) return false;
 		foreach(replay;replays){
-			auto i=replay.keys.countUntil(account.key);
-			if(i==-1) continue;
-			auto nickname=replay.nicknames[i];
-			replay.erase~=nickname;
-			replay.keys[i]="";
-			replay.nicknames[i]="Deleted player";
+			if(!replay.keys.canFind(account.key)) continue;
+			foreach(i,ref key;replay.keys) if(key==account.key){ // (twice if the account was moved to a key that was in this game too)
+				auto nickname=replay.nicknames[i];
+				replay.erase~=nickname;
+				key="";
+				replay.nicknames[i]="Deleted player";
+				if(folded(replay.name).canFind(folded(nickname))) replay.name="Game";
+			}
 			if(replay.owner==account.key) replay.owner="";
-			if(folded(replay.name).canFind(folded(nickname))) replay.name="Game";
 			replay.save();
 		}
 		foreach(room;rooms) room.history.remove(account.key);
@@ -781,6 +813,7 @@ final class Server{
 			session.bridge=true;
 			session.bridgesChat=argument(2)=="1";
 			session.bridgesReports=argument(3)=="1";
+			session.bridgesAccounts=argument(4)=="1";
 			session.chat=RateLimit(20,5);
 			session.send("bridge","started");
 			if(session.bridgesReports){
@@ -789,9 +822,11 @@ final class Server{
 			}
 			if(!wasBridged&&bridged(session.room)) tellRoom(session.room,bridgedText);
 			listsChanged=true;
+		}else if(argument(1)=="account"&&bridging(session)&&session.bridgesAccounts){
+			discordAccount(session,argument(2),argument(3),cleaned(argument(4),maxDiscordNameLength),argument(5),argument(6));
 		}else if(argument(1)=="say"&&bridging(session)&&session.bridgesChat&&session.room){
 			auto id=argument(2), name=cleaned(argument(3),maxDiscordNameLength).replace("\"","").strip, said=cleaned(argument(4),maxChatLength);
-			if(!id.length||id.length>20||!id.all!(c=>'0'<=c&&c<='9')||!said.length) return;
+			if(!isDiscordId(id)||!said.length) return;
 			auto user=DiscordUser(id,name.length?name:"Someone");
 			foreach(known;discordUsers) if(known.id==id) user.mutedUntil=known.mutedUntil;
 			discordUsers=discordUsers.filter!(known=>known.id!=id).array~user;
@@ -804,6 +839,7 @@ final class Server{
 			foreach(other;sessions) if(other.room is session.room&&!other.closing&&!other.bridge) other.send("chat",user.name~discordSuffix,said);
 		}
 	}
+	static bool isDiscordId(string id){ return id.length&&id.length<=20&&id.all!(c=>'0'<=c&&c<='9'); }
 	bool isDiscordName(string who){ return folded(who).endsWith(folded(discordSuffix)); }
 	// moderators: /mute "NAME (Discord)" (kicking and banning is possible on Discord)
 	void muteDiscordUser(string who,int minutes,scope void delegate(string) done,scope void delegate(string) output){ // (0: not muted anymore)
@@ -814,6 +850,87 @@ final class Server{
 			return;
 		}
 		output(text("Nobody with the name ",who," has written something."));
+	}
+
+	// accounts can be linked with Discord, so that a player who has lost the key gets the account back: the player types /link (or later
+	// /recover, with the new key) here, gets a code and types it on Discord. The bot sends it with the id of who has typed it
+
+	DiscordCode[string] discordCodes;
+	RateLimit[string] discordAttempts; // (by id)
+	enum discordCodeTime=10.minutes;
+	void giveDiscordCode(Session session,bool recover){
+		auto account=session.account;
+		if(!sessions.any!(other=>other.bridgesAccounts&&bridging(other))){ session.notice("This is not possible at the moment, the server is not connected with Discord."); return; }
+		if(!account.recoverable){ session.notice("This is not possible for operators and moderators. If they lose their key, another operator has to help."); return; }
+		if(account.discord.length){
+			session.notice(recover?"This account is linked with Discord itself, and would be lost. If you want this: first /unlink, then /recover.":"Your account is already linked with Discord (/unlink removes the link).");
+			return;
+		}
+		auto time=MonoTime.currTime;
+		foreach(code;discordCodes.keys) if(discordCodes[code].account is account||discordCodes[code].until<=time) discordCodes.remove(code);
+		enum letters="ACDEFGHJKMNPQRTWXY3479"; // (without those that look alike in the font of the game, e.g. V and Y)
+		ubyte[8] bytes;
+		string code;
+		do{
+			randomBytes(bytes[]);
+			code=bytes[].map!(b=>letters[b%$]).array.idup;
+		}while(code in discordCodes);
+		discordCodes[code]=DiscordCode(account,recover,time+discordCodeTime);
+		session.notice("Type this on Discord in the next 10 minutes:");
+		session.notice(text(recover?"/recover ":"/link ",code[0..4],"-",code[4..8]));
+		session.notice(recover?"Then you get the account that is linked with your Discord account. The one that you have now is lost.":"Do not give this code to anyone: whoever types it on Discord can take your account.");
+	}
+	void unlinkDiscord(Account account,scope void delegate(string) done,scope void delegate(string) output){
+		if(!account.discord.length){ output("There is no link with Discord."); return; }
+		account.discord=null;
+		changedAccounts[account.key]=true;
+		done("The link with Discord was removed.");
+	}
+	void discordAccount(Session bot,string request,string id,string name,string command,string code){
+		void answer(string result,string text){ bot.send("account",request,result,text,code); }
+		if(!isDiscordId(id)) return;
+		if(discordAttempts.length>1000) foreach(key;discordAttempts.keys) if(MonoTime.currTime-discordAttempts[key].last>=10.minutes) discordAttempts.remove(key);
+		auto attempts=id in discordAttempts;
+		if(!attempts){
+			discordAttempts[id]=RateLimit(6,1.0f/60);
+			attempts=id in discordAttempts;
+		}
+		if(!attempts.take()){ answer("refused","Too many attempts, try again in a few minutes."); return; }
+		code=code.filter!(c=>std.ascii.isAlphaNum(c)).map!(c=>cast(char)std.ascii.toUpper(c)).array.idup;
+		bool recover=command!="link";
+		auto entry=code in discordCodes;
+		if(!entry||entry.until<=MonoTime.currTime||entry.recover!=recover){
+			answer("refused",text("This code is not valid (anymore). Type ",recover?"/recover":"/link"," in the Internet chat of the game to get a new one."));
+			return;
+		}
+		attempts.available+=1.0f; // (only wrong codes count)
+		auto account=entry.account;
+		Account linked=null;
+		foreach(other;accounts) if(other.discord==id) linked=other;
+		if(!account.recoverable||account.discord.length){ answer("refused","This is not possible for this account."); return; }
+		if(!recover){
+			if(linked){ answer("refused",text("Your Discord account is already linked with the player \"",linked.nickname,"\". Type /unlink there first. If you have lost the key of this player: type /recover in the game.")); return; }
+			discordCodes.remove(code);
+			account.discord=id;
+			changedAccounts[account.key]=true;
+			log(account.nickname," is linked with Discord");
+			if(auto session=sessionOf(account)) session.notice(text("Your account is linked with the Discord account ",name," now. If this is not yours: /unlink"));
+			answer("done",text("Your Discord account is linked with the player \"",account.nickname,"\" now. If you lose your key: connect with a new one, and type /recover in the game."));
+			return;
+		}
+		if(!linked){ answer("refused","No player is linked with your Discord account. Ask an operator of the server for help."); return; }
+		if(!linked.recoverable){ answer("refused","This is not possible for operators and moderators. Ask another operator for help."); return; }
+		if(banReason(linked.key).length){ answer("refused",text("The player \"",linked.nickname,"\" is banned.")); return; }
+		if(command!="confirm"){
+			answer("confirm",text("Does \"",account.nickname,"\", who has just typed /recover in the game, get the account \"",linked.nickname,"\"? The old key loses it. Only confirm this if it was you: whoever has given you this code gets your account."));
+			return;
+		}
+		auto old=account.nickname, nickname=linked.nickname;
+		moveAccount(linked,account);
+		discordCodes.remove(code);
+		log(nickname," has the key ",account.key," now (recovered with Discord by ",old,")");
+		if(auto session=sessionOf(account)) session.notice(text("You have your account back, ",nickname,"."));
+		answer("done",text("The player \"",nickname,"\" has the new key now."));
 	}
 
 	// reports: players tell the moderators about someone
@@ -942,6 +1059,7 @@ final class Server{
 	void privacy(scope void delegate(string) output){
 		output("Saved: your key, nickname and roles, the time of your first and last visit, mutes, bans, reports, and recordings of games if nobody declines.");
 		output(text("Not saved: your address and the chat. If somebody reports a player, the last messages are saved with the report, until ",options.reportDays," days after it was closed."));
+		output("If you use /link: also the id of your Discord account, until you use /unlink. Only the operators can see it.");
 		output("The operators can delete your account.");
 		if(options.contact.length) output("Contact: "~options.contact);
 		if(options.privacy.length) output("More: "~options.privacy);
@@ -1108,17 +1226,24 @@ final class Server{
 		switch(name){
 			case "help":
 				output("/nick NAME, /me TEXT, /w PLAYER TEXT, /rooms, /join ROOM, /key, /report PLAYER REASON, /privacy");
+				output("If you lose your key: /link connects your account with Discord, /recover gets it back with a new key, /unlink");
 				output("Recordings: /replays [PLAYER], /replay NUMBER (get it), /publish NUMBER, /unpublish NUMBER (whether everyone can get it)");
 				if(isModerator) output("People on Discord: /mute \"NAME (Discord)\" [MINUTES], /unmute \"NAME (Discord)\"");
 				if(isModerator) output("Moderators: /kick PLAYER [REASON], /mute PLAYER [MINUTES] [REASON], /unmute PLAYER, /ban PLAYER [REASON], /tempban PLAYER HOURS [REASON], /unban PLAYER, /bans, /reports [NUMBER], /closereport NUMBER [RESULT] (the player who has reported it sees the result)");
 				if(isOperator){
 					output("Operators: /rename PLAYER NAME, /bannick PATTERN, /unbannick PATTERN, /role add|remove PLAYER ROLE, /roles, /announce TEXT, /motd TEXT");
 					output("/room add NAME [TOPIC], /room remove NAME, /room topic NAME TEXT, /room roles NAME [ROLE...] (nobody else can see the room)");
-					output("/account PLAYER, /account add KEY NAME, /account remove PLAYER, /account erase PLAYER (also from the recordings), /account recover PLAYER NEWPLAYER (gives the nickname and the roles to another account), /closegame NUMBER, /games");
+					output("/account PLAYER, /account add KEY NAME, /account remove PLAYER, /account erase PLAYER (also from the recordings), /account recover PLAYER NEWPLAYER (gives everything of this account to another one), /account unlink PLAYER (from Discord), /closegame NUMBER, /games");
 				}
 				output("Names with spaces need quotes: \"like this\".");
 				return;
 			case "privacy": privacy(output); return;
+			case "link","recover":
+				if(session) giveDiscordCode(session,name=="recover");
+				return;
+			case "unlink":
+				if(account) unlinkDiscord(account,&done,output);
+				return;
 			case "replays":
 				auto matching=replays.filter!(replay=>(!account||replay.openTo(account))&&std.file.exists(replay.dataFile)&&
 					(!arguments.length||replay.nicknames.any!(nickname=>folded(nickname)==folded(rest(0))))).array;
@@ -1341,7 +1466,7 @@ final class Server{
 				done("Changed.");
 				return;
 			case "account":
-				if(needs(1,"account [add|remove|erase|recover] PLAYER ...")) return;
+				if(needs(1,"account [add|remove|erase|recover|unlink] PLAYER ...")) return;
 				switch(arguments[0]){
 					case "add":
 						if(needs(3,"account add KEY NAME")) return;
@@ -1369,18 +1494,17 @@ final class Server{
 						if(needs(3,"account recover PLAYER NEWPLAYER")) return;
 						auto old=target(arguments[1]), replacement=target(arguments[2]);
 						if(!old||!replacement||old is replacement) return;
-						auto nickname=old.nickname;
-						foreach(role;old.roles) if(!replacement.hasRole(role)) replacement.roles~=role;
-						replacement.created=min(old.created,replacement.created);
-						removeAccount(old,"Your account has another key now.");
-						rename(replacement,nickname);
-						leaveClosedRooms();
-						done(text(nickname," has the key ",replacement.key," now."));
+						moveAccount(old,replacement);
+						done(text(replacement.nickname," has the key ",replacement.key," now."));
+						return;
+					case "unlink":
+						if(needs(2,"account unlink PLAYER")) return;
+						if(auto other=target(rest(1))) unlinkDiscord(other,&done,output);
 						return;
 					default:
 						if(auto other=target(rest(0))){
 							auto game=gameOf(other);
-							output(text(other.nickname,": ",sessionOf(other)?"online":"offline",game?text(", in ",game.name):"",other.roles.length?text(", ",other.roles.join(", ")):"",", key ",other.key));
+							output(text(other.nickname,": ",sessionOf(other)?"online":"offline",game?text(", in ",game.name):"",other.roles.length?text(", ",other.roles.join(", ")):"",other.discord.length?text(", Discord id ",other.discord):"",", key ",other.key));
 						}
 						return;
 				}

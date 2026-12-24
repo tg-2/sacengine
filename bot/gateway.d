@@ -2,7 +2,7 @@
 // distributed under the terms of the agplv3 license
 // https://www.gnu.org/licenses/agpl-3.0.txt
 
-// The gateway of Discord: a connection that stays open, over which Discord tells the bot about new messages.
+// The gateway of Discord: a connection that stays open, over which Discord tells the bot about new messages and commands.
 // If it is interrupted, the session is resumed, so that Discord sends what was missed.
 
 import websocket;
@@ -14,6 +14,8 @@ final class Gateway{
 	private string delegate() findUrl; // (null: not possible now)
 	private void delegate(string text) log;
 	void delegate(ref JSONValue message) onMessage; // (new message in any channel that the bot can read)
+	void delegate(ref JSONValue interaction) onInteraction; // (someone uses a command or a button of the bot)
+	string application; // (id of the bot's application, known once it is connected)
 	bool failed=false; // (it makes no sense to try again: token or settings are wrong)
 	bool online=false;
 	private WebSocket socket;
@@ -24,9 +26,12 @@ final class Gateway{
 	private Duration heartbeat;
 	private MonoTime nextHeartbeat;
 	private bool acknowledged;
-	enum intents=1<<9|1<<15; // (messages in channels, their content)
+	private bool messages, interactions; // (what the bot needs. Interactions do not need a permission)
+	private int intents(){ return messages?1<<9|1<<15:0; } // (messages in channels, their content)
 
-	this(string token,string caFile,string activity,string delegate() findUrl,void delegate(string text) log){
+	this(string token,string caFile,string activity,bool messages,bool interactions,string delegate() findUrl,void delegate(string text) log){
+		this.messages=messages;
+		this.interactions=interactions;
 		this.token=token;
 		this.caFile=caFile;
 		this.activity=activity;
@@ -78,7 +83,8 @@ final class Gateway{
 		log("connection to Discord: "~socket.error);
 		socket=null;
 		if(code==4014||code==4013){
-			failed=true;
+			failed=!interactions||!messages;
+			messages=false;
 			log("Enable \"Message Content Intent\" for the bot (Discord developer portal, page \"Bot\") and start it again. Until then, the chat is not connected.");
 		}else if(code==4004||4010<=code&&code<=4012) failed=true;
 		else if(code.among(1000,1001,4003,4007,4009)) session=null;
@@ -129,6 +135,7 @@ final class Gateway{
 			case "READY":
 				session=data["session_id"].str;
 				resumeUrl=data["resume_gateway_url"].str;
+				if(auto field="application" in data) application=(*field)["id"].str;
 				online=true;
 				log("connected to Discord");
 				break;
@@ -138,6 +145,10 @@ final class Gateway{
 				break;
 			case "MESSAGE_CREATE":
 				if(onMessage) onMessage(data);
+				break;
+			case "INTERACTION_CREATE":
+				if(onInteraction) try onInteraction(data);
+				catch(Exception e) log("bad command from Discord: "~e.msg); // (the connection is still fine)
 				break;
 			default: break;
 		}

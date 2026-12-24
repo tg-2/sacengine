@@ -17,9 +17,12 @@
 //   replay, start, game id                 (from the host of a game: it shall be recorded, all players agree)
 //   replay, number, first, end, data       (from the host of a recorded game: the frames from first to end, see replay.d. data: base64)
 //   part, number, offset                   (the next part of a recording that the player gets)
-//   bridge, start, chat, reports           (from the Discord bot, who needs the role "bridge". chat: 1 if it connects the room with Discord,
-//                                          reports: 1 if it wants to get them)
+//   bridge, start, chat, reports, accounts (from the Discord bot, who needs the role "bridge". chat: 1 if it connects the room with Discord,
+//                                          reports: 1 if it wants to get them, accounts: 1 if players can link their accounts)
 //   bridge, say, id, name, text            (from the Discord bot: what someone writes on Discord, id: who it is)
+//   bridge, account, request, id, name, command, code
+//                                          (from the Discord bot: someone types a code that a player has got. command: link, recover,
+//                                          confirm (after recover). request: is repeated in the answer)
 //   play, ticket                           (first message of the connection for a game)
 // server, on the connection for a game:
 //   nickname, number, nickname             (to the host, before the guest with this number is announced, see relay.d)
@@ -45,6 +48,7 @@
 //   report, number, state, time, nickname, reported, reason, messages, closed by, result
 //                                          (to the Discord bot: what a player has reported. state: open, closed. time: Unix time)
 //   reports, (number)...                   (to the Discord bot: all that exist, the others were removed)
+//   account, request, result, text, code   (to the Discord bot: answer to someone on Discord. result: done, refused, confirm (the bot asks for it))
 //   refused, reason, text                  (create or join. reason: version, password, gone, full, other)
 //   bye, text                              (the server closes the connection)
 
