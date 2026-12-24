@@ -4,6 +4,7 @@
 
 import dlib.math;
 import std.algorithm: sort, swap, among, min, max;
+import std.math: isNaN;
 import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
@@ -59,12 +60,13 @@ final class AudioBackend(B){
 	auto currentTheme=Theme.none;
 	auto nextTheme=Theme.none;
 	auto themeAfter=Theme.none;
-	// gains of music and sounds, and of speech of triggers: while such a speech plays, everything else is quieter
+	// gains of music and sounds, and of speech: while a speech of a trigger or of the advisor plays, everything else is quieter
 	float musicGain;
 	float soundGain;
 	float speechGain;
 	float baseMusicGain;
 	float duckGain=1.0f;
+	float musicDuckGain=1.0f; // follows duckGain² (updateMusicDuckGain)
 	float themeGain=1.0f;
 	enum _3dSoundVolumeMultiplier=1.0f;
 	this(float volume,float musicVolume,float soundVolume){
@@ -115,7 +117,7 @@ final class AudioBackend(B){
 		applyVolume();
 	}
 	private void applyVolume(){
-		musicGain=duckGain*baseMusicGain;
+		musicGain=musicDuckGain*baseMusicGain;
 		soundGain=duckGain*speechGain;
 		if(currentTheme!=Theme.none) themes[currentTheme].source.gain=(nextTheme!=currentTheme?themeGain:1.0f)*musicGain;
 		foreach(ref sound;sounds0.data) sound.source.gain=soundGain*sound.gain;
@@ -123,17 +125,32 @@ final class AudioBackend(B){
 		foreach(ref sound;endedEventSounds.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;sounds3.data) sound.source.gain=soundGain*sound.gain;
 		foreach(ref sound;triggerSounds.data) sound.source.gain=sound.kind==0?speechGain:soundGain;
-		dialogSource.gain=soundGain;
+		dialogSource.gain=dialogGain;
 		if(hasLoadingSample) loadingSampleSource.gain=speechGain;
 		if(hasHistorySample) historySampleSource.gain=speechGain;
 	}
-	// original: 0x45c6b0 (speech of creatures) and 0x473910 (other speakers), Sound.dll 0x12004cb0, 0x12004b80
+	enum advisorDuckGain=0.5f;
+	private bool advisorSpeaking(){ return currentDialogSound.priority>=DialogPriority.advisorAnnoy; }
+	// (what lowers the other sounds is not lowered by itself, original: Sound.dll 0x12004bdf)
+	private float dialogGain(){ return advisorSpeaking?speechGain*min(duckGain/advisorDuckGain,1.0f):soundGain; }
+	// original: 0x45c6b0 (speech of creatures), 0x473910 (other speakers) and 0x461011 (advisor), Sound.dll 0x12004cb0, 0x12004b80
+	// (the responses of creatures to commands do not lower the other sounds)
 	private void updateDuckGain(ObjectState!B state){
 		float gain=1.0f;
+		if(state&&advisorSpeaking&&!finished(dialogSource)) gain=advisorDuckGain;
 		if(state) foreach(ref sound;triggerSounds.data)
 			if(sound.kind==0&&!finished(sound.source)) gain=min(gain,sound.attached?0.3f:0.5f);
 		if(gain==duckGain) return;
 		duckGain=gain;
+		applyVolume();
+	}
+	// original: the music goes to duckGain² with a speed of 1/0.25s, and back with 1/2s (Sound.dll 0x12005460, 0x120053a0)
+	private void updateMusicDuckGain(Duration dt){
+		auto target=duckGain*duckGain;
+		if(musicDuckGain==target) return;
+		auto time=dt.total!"hnsecs"*1e-7f;
+		if(musicDuckGain>target) musicDuckGain=max(target,musicDuckGain-time/0.25f);
+		else musicDuckGain=min(target,musicDuckGain+time/2.0f);
 		applyVolume();
 	}
 	// gain of a sound relative to the sound volume: as in the original (volume·127, at most 127), a sound is never louder than full volume
@@ -164,6 +181,7 @@ final class AudioBackend(B){
 		foreach(ref sound;eventSounds.data) if(sound.started) pauseOrResume(sound.source,paused); // (not started yet: reconcileEventSounds)
 		foreach(ref sound;endedEventSounds.data) pauseOrResume(sound.source,paused);
 		foreach(ref sound;sounds3.data) if(!sound.source.isInitial) pauseOrResume(sound.source,paused);
+		foreach(ref loop;fadingSounds3.data) pauseOrResume(loop.sound.source,paused);
 		if(paused||currentDialogSound!=DialogSound.init) pauseOrResume(dialogSource,paused);
 	}
 	// a sound that has ended (not one that is paused or has not started yet)
@@ -217,6 +235,7 @@ final class AudioBackend(B){
 	}
 	void updateTheme(Duration dt){
 		releaseFinishedSounds0(); // (sounds of the menus, also outside of a game)
+		updateMusicDuckGain(dt);
 		if(nextTheme!=currentTheme){
 			if(currentTheme==Theme.none){
 				currentTheme=nextTheme;
@@ -542,8 +561,40 @@ final class AudioBackend(B){
 		float gain=1.0f;
 		float distanceScale=1.0f;
 		bool far=false; // beyond the maximum distance: stopped (as in the original, Sound.dll 0x12002ee2)
+		Vector3f position; // (world space, not a number before the first update)
 	}
 	Array!LoopSound sounds3;
+	// looping sounds of buildings that are gone or inactive fade out over 1 s where they were (original: Sound.dll 0x12002460)
+	struct FadingLoop{
+		LoopSound sound;
+		float fade=1.0f;
+	}
+	Array!FadingLoop fadingSounds3;
+	private void fadeOutLoop(ref LoopSound sound){
+		if(!sound.source.valid) return;
+		if(sound.far||sound.source.isInitial||finished(sound.source)||isNaN(sound.position.x)) sound.source.release(); // (not heard)
+		else fadingSounds3~=FadingLoop(sound);
+	}
+	private void releaseFadingLoops(){
+		foreach(ref loop;fadingSounds3.data) loop.sound.source.release();
+		fadingSounds3.length=0;
+	}
+	private void updateFadingLoops(Duration dt,Matrix4f viewMatrix){
+		if(gamePaused) return;
+		for(int i=0;i<fadingSounds3.length;){
+			auto loop=&fadingSounds3.data[i];
+			loop.fade-=dt.total!"hnsecs"*1e-7f;
+			if(loop.fade<=0.0f){
+				loop.sound.source.release();
+				swap(fadingSounds3[i],fadingSounds3[$-1]);
+				fadingSounds3.length=fadingSounds3.length-1;
+				continue;
+			}
+			loop.sound.source.gain=soundGain*loop.sound.gain*loop.fade;
+			loop.sound.source.position=loop.sound.position*viewMatrix;
+			i++;
+		}
+	}
 	void loopSoundAt(BufferWithDuration buffer,int id,float gain=1.0f){
 		gain=soundGainFactor(gain);
 		auto source=makeSource3D(buffer,gain);
@@ -568,10 +619,10 @@ final class AudioBackend(B){
 		oldSounds3.length=0;
 		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
 		triggerSounds.length=0;
-		updateDuckGain(null);
 		while(!dialogQueue.empty) dialogQueue.popBack();
 		dialogSource.stop();
 		currentDialogSound=DialogSound.init;
+		updateDuckGain(null);
 		stopLoadingSample();
 		stopHistorySample();
 		gamePaused=triggerSamplesPaused=false;
@@ -582,6 +633,7 @@ final class AudioBackend(B){
 		sounds3.length=0;
 	}
 	void releaseEventSounds(){
+		releaseFadingLoops();
 		foreach(ref sound;eventSounds.data) sound.source.release();
 		eventSounds.length=0;
 		foreach(ref sound;endedEventSounds.data) sound.source.release();
@@ -590,7 +642,7 @@ final class AudioBackend(B){
 	void stopSoundsAt(int id){ // looping sounds (the other sounds of the object are sound events)
 		for(int i=0;i<sounds3.length;){
 			if(sounds3[i].id==id){
-				sounds3[i].source.release();
+				fadeOutLoop(sounds3[i]);
 				swap(sounds3[i],sounds3[$-1]);
 				sounds3.length=sounds3.length-1;
 				continue;
@@ -627,34 +679,34 @@ final class AudioBackend(B){
 		state.eachStatic!updateLoopingSound(this,state);
 		foreach(i;0..oldSounds3.length)
 			if(oldSounds3[i].source.id!=0)
-				oldSounds3[i].source.release();
+				fadeOutLoop(oldSounds3[i]);
 	}
 
 	void updateSounds(Duration dt,Matrix4f viewMatrix,ObjectState!B state,int renderSide){
 		reconcileTriggerSounds(state,renderSide);
-		updateDuckGain(state);
 		if(!gamePaused&&!dialogSource.isPlaying){
 			currentDialogSound=DialogSound.init;
 			if(!dialogQueue.empty){
 				currentDialogSound=dialogQueue.removeFront();
 				auto sound=currentDialogSound.sound;
 				auto buffer=getBuffer(sound);
-				dialogSource.gain=soundGain;
+				dialogSource.gain=dialogGain;
 				dialogSource.buffer=buffer;
 				dialogSource.play();
 			}
 		}
+		updateDuckGain(state);
 		releaseFinishedSounds0();
 		reconcileEventSounds(viewMatrix,state,renderSide);
 		for(int i=0;i<sounds3.length;){
 			if(!state.targetTypeFromId(sounds3[i].id).among(TargetType.creature,TargetType.building)){
+				fadeOutLoop(sounds3[i]);
 				swap(sounds3[i],sounds3[$-1]);
-				sounds3[$-1].source.stop();
-				sounds3[$-1].source.release();
 				sounds3.length=sounds3.length-1;
 				continue;
 			}
-			auto position=state.objectById!((obj)=>obj.center)(sounds3[i].id)*viewMatrix;
+			sounds3[i].position=state.objectById!((obj)=>obj.center)(sounds3[i].id);
+			auto position=sounds3[i].position*viewMatrix;
 			sounds3[i].source.position=position;
 			// as in the original (Sound.dll 0x12002ee2, 0x12002680): a looping sound stops beyond the maximum distance + 5
 			// and starts again from the beginning closer than the maximum distance - 5
@@ -667,6 +719,7 @@ final class AudioBackend(B){
 				sounds3[i].source.play();
 			i++;
 		}
+		updateFadingLoops(dt,viewMatrix);
 	}
 	enum loopHysteresis=5.0f;
 
