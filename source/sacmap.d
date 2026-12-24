@@ -32,11 +32,12 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 	string trigName;
 	string tvarName,mbojName;
 	string[] tvarFolderNames;
+	string[char[4]] missionFilenames;
 	uint crc32;
 	if(isScpFilename(filename)){
 		import wadmanager;
 		if(!wadManager) wadManager=new WadManager();
-		static void handle(ubyte[] data,string name,string* levlName,string* enviName,string* hmapName,string* tmapName,string* lmapName,string* sidsName,string* nttsName,string* trigName,string* tvarName,string* mbojName,string[]* tvarFolderNames,uint* crc32,ubyte[]* mapData){
+		static void handle(ubyte[] data,string name,string* levlName,string* enviName,string* hmapName,string* tmapName,string* lmapName,string* sidsName,string* nttsName,string* trigName,string* tvarName,string* mbojName,string[]* tvarFolderNames,string[char[4]]* missionFilenames,uint* crc32,ubyte[]* mapData){
 			if(name.endsWith(".LEVL")){
 				if(*levlName) stderr.writeln("warning: multiple level specifications in scp file");
 				else *levlName=name;
@@ -68,12 +69,19 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 				auto content=data;
 				try (*tvarFolderNames)~=parseCString(content);
 				catch(Exception e) stderr.writeln("warning: failed to parse trigger variable name (",e.msg,")");
+			}else if(name.endsWith(".TEXT")&&(name.canFind("/FILE.FLDR/")||name.canFind(`\FILE.FLDR\`))){
+				import std.string: strip;
+				auto content=data;
+				auto base=name[$-"0000.TEXT".length..$-".TEXT".length];
+				char[4] tag=[base[3],base[2],base[1],base[0]];
+				try (*missionFilenames)[tag]=parseCString(content).strip;
+				catch(Exception e) stderr.writeln("warning: failed to parse mission file name (",e.msg,")");
 			}else if(name.endsWith(".MOBJ")){
 				if(*mbojName) stderr.writeln("warning: multiple objective specifications in scp file");
 				else *mbojName=name;
 			}
 		}
-		static void handleData(ubyte[] data,string* levlName,string* enviName,string* hmapName,string* tmapName,string* lmapName,string* sidsName,string* nttsName,string* trigName,string* tvarName,string* mbojName,string[]* tvarFolderNames,uint* crc32,ubyte[]* mapData){
+		static void handleData(ubyte[] data,string* levlName,string* enviName,string* hmapName,string* tmapName,string* lmapName,string* sidsName,string* nttsName,string* trigName,string* tvarName,string* mbojName,string[]* tvarFolderNames,string[char[4]]* missionFilenames,uint* crc32,ubyte[]* mapData){
 			import std.digest.crc;
 			auto result=digest!CRC32(data);
 			static assert(result.sizeof==uint.sizeof);
@@ -81,7 +89,7 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 			if(mapData) *mapData=data;
 		}
 		static int curMapNum=0; // TODO: needed?
-		wadManager.indexWAD!(handle,handleData,false)(filename,text("`_map",curMapNum++),&levlName,&enviName,&hmapName,&tmapName,&lmapName,&sidsName,&nttsName,&trigName,&tvarName,&mbojName,&tvarFolderNames,&crc32,mapData);
+		wadManager.indexWAD!(handle,handleData,false)(filename,text("`_map",curMapNum++),&levlName,&enviName,&hmapName,&tmapName,&lmapName,&sidsName,&nttsName,&trigName,&tvarName,&mbojName,&tvarFolderNames,&missionFilenames,&crc32,mapData);
 		enforce(levlName!="","No level specification in scp file");
 		enforce(enviName!="","No environment specification in scp file");
 		enforce(hmapName!="","No height map in scp file");
@@ -131,6 +139,7 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 	if(tvarName!="") try trig.variableNames=loadTVAR(tvarName);
 	catch(Exception e){ stderr.writeln("warning: failed to parse trigger variables (",e.msg,")"); }
 	if(trig.variableNames.length==0&&tvarFolderNames.length) trig.variableNames=tvarFolderNames;
+	trig.filenames=missionFilenames;
 	if(mbojName!="") try trig.objectives=loadMBOJ(mbojName);
 	catch(Exception e){ stderr.writeln("warning: failed to parse mission objectives (",e.msg,")"); }
 	loadingStep(2,4);

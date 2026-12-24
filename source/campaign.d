@@ -1,0 +1,238 @@
+// copyright © tg
+// distributed under the terms of the gplv3 license
+// https://www.gnu.org/licenses/gpl-3.0.txt
+
+// progress of a campaign, as in Sacrifice.exe (campaign game type: vtable 0x4c12e0)
+//
+// A saved wizard is at a level of the campaign (cmp.d). The level starts with its DEFAULT mission, that is when the wizard is
+// saved (0x49ee20). In the ethereal realm the triggers choose one of the other missions of the level ("Set next mission") and end
+// the map ("End mission": what happened there does not count, the wizard stays as before). After a mission without a chosen next
+// mission, the next level starts. A victory changes the wizard (level, stats with boons, spells) and its campaign variables, a
+// defeat does not.
+module campaign;
+
+import std.exception, std.string, std.conv: text, to;
+import std.path: buildPath, baseName, stripExtension, extension;
+import cmp, wiz;
+import ntts: God;
+
+enum MissionResult{ // (values of the original)
+	restart=-2,
+	ended=-1, // "End mission"
+	defeat=0,
+	victory=1,
+}
+
+// names of all campaigns: maps/Campaign/*.txt, *.cmp (0x49e290)
+string[] campaignNames(){
+	import std.file: dirEntries, SpanMode, isDir;
+	import std.algorithm: canFind, sort;
+	string[] result;
+	auto folder=findPath("maps","Campaign");
+	if(!folder||!isDir(folder)) return null;
+	try foreach(entry;dirEntries(folder,SpanMode.shallow)){
+		if(!isDescription(entry.name.extension)) continue;
+		auto name=entry.name.baseName.stripExtension;
+		if(!result.canFind!((a,b)=>!compareNoCase(a,b))(name)) result~=name;
+	}catch(Exception e){}
+	result.sort!((a,b)=>compareNoCase(a,b)<0);
+	return result;
+}
+private bool isDescription(const(char)[] extension){ return !compareNoCase(extension,".cmp")||!compareNoCase(extension,".txt"); }
+// the name as in the file system
+string campaignFileName(const(char)[] name){
+	foreach(existing;campaignNames()) if(!compareNoCase(existing,name)) return existing;
+	return name.idup;
+}
+// a file .cmp is preferred over .txt (0x49ed90)
+Campaign loadCampaignNamed(const(char)[] name){
+	foreach(ext;[".cmp",".txt"]) if(auto file=findPath("maps","Campaign",(name~ext).idup)) return loadCampaign(file);
+	throw new Exception(text("campaign ",name," not found in maps/Campaign"));
+}
+
+final class CampaignSession{
+	string name; // file name of the campaign without extension
+	Campaign campaign;
+	SavedWiz saved;
+	Wiz atStart; // before the current mission: what a defeat goes back to
+	Wiz atMission; // at the start of the current mission, raised to its level
+	string mission=null; // map of the current mission
+
+	this(string name,SavedWiz saved){
+		this.name=name;
+		this.campaign=loadCampaignNamed(name);
+		this.saved=saved;
+	}
+
+	string missionMap(const(char)[] filename){ // null: does not exist
+		if(!filename.length) return null;
+		if(!filename.extension.length) filename~=".scp";
+		foreach(ref c;filename.dup) if(c=='/'||c=='\\') return null;
+		return findPath("maps","Campaign",name,filename.idup);
+	}
+	// start of a level of the campaign: the wizard is saved, returns the map or null if this was the last level (0x49ee20)
+	string startLevel(){
+		auto level=campaign.findLevel(saved.wiz.campaignLevel);
+		if(level==-1||!campaign.levels[level].missions[CampaignChoice.default_].length) return null;
+		saved.wiz.campaignLevel=level;
+		save();
+		mission=missionMap(campaign.levels[level].missions[CampaignChoice.default_]);
+		enforce(mission.length,text("mission ",campaign.levels[level].missions[CampaignChoice.default_]," of the campaign ",name," not found"));
+		return mission;
+	}
+	void save(){
+		import std.stdio: stderr;
+		try saveWiz(saved);
+		catch(Exception e) stderr.writeln("error writing ",saved.filename,": ",e.msg);
+	}
+
+	// The map was loaded and the game is about to start (0x49e960, 0x457750). randomGod: for a wizard that has not worked for any god yet
+	void startMission(God god,int startLevel,lazy God randomGod){
+		atStart=saved.wiz;
+		saved.wiz.enterMission(god<=God.max?god:God.none,startLevel,randomGod);
+		atMission=saved.wiz;
+	}
+	void restartMission(){ saved.wiz=atMission; } // (Restart in the defeat form: the same game again)
+
+	// result of the mission (0x49ea00): after a victory finished is what became of the wizard (its level is that of the game)
+	void endMission(MissionResult result,lazy Wiz finished){
+		saved.wiz=result==MissionResult.victory?finished:atStart;
+	}
+	// next map after endMission (0x49ef20, 0x49ea70), null: end of the campaign
+	string nextMission(int choice,const(char)[] filename){
+		auto level=saved.wiz.campaignLevel;
+		if(0<=choice&&choice<=CampaignChoice.max&&0<=level&&level<numCampaignLevels)
+			filename=campaign.levels[level].missions[choice]; // (0x49ee90)
+		if(auto map=missionMap(filename)) return mission=map;
+		saved.wiz.campaignLevel+=1;
+		return startLevel();
+	}
+}
+
+// Mithras and Marduk can only be chosen in custom games once the campaign was won in the two different ways (0x49fff0), other
+// wizards always. (The variable BeatCampaign is 1 or 2 after the last mission.)
+bool wizardAvailable(char[4] tag){
+	int needed=tag=="1ewc"?1:tag=="2awc"?2:0;
+	if(!needed) return true;
+	foreach(name;campaignNames()) foreach(ref saved;savedWizards(name))
+		if(saved.wiz.getVariable("BeatCampaign")==needed) return true;
+	return false;
+}
+
+import state, sacmap, sacspell, nttData, stats;
+import sids: singlePlayerSide;
+
+// the game initialization of a mission (single player: the wizard of the first slot is the saved one)
+void initCampaignGame(B)(CampaignSession session,SacMap!B map,ref GameInit!B gameInit){
+	import std.random: uniform;
+	import std.algorithm: min, max, countUntil;
+	auto startLevel=to!int(map.levl.singleStartLevel);
+	session.startMission(map.levl.singleAssociatedGod,startLevel,cast(God)uniform!"[]"(1,5));
+	auto side=singlePlayerSide(map.sids);
+	auto index=gameInit.wizards.countUntil!(wizard=>wizard.side==side);
+	enforce(side!=-1&&index!=-1,"campaign: the map has no side for the player");
+	auto wiz=&session.saved.wiz;
+	with(gameInit.wizards[index]){
+		tag=to!WizardTag(wiz.tag);
+		name=displayName(wiz.name);
+		souls=to!int(map.levl.singleSouls);
+		level=wiz.level;
+		experience=wiz.experience;
+		minLevel=min(startLevel,wiz.level);
+		maxLevel=max(min(9,to!int(map.levl.singleMaxLevel)),wiz.level); // (a wizard above the level of the map stays as it is)
+		spellbook=typeof(spellbook).init;
+		void addSpell(int level,char[4] tag){
+			if(tag !in spels&&tag !in cre8s&&tag !in strcs) return;
+			spellbook.addSpell(level,SacSpell!B.get(tag));
+		}
+		foreach(tag;wiz.spells) addSpell(0,tag);
+		Wiz later=*wiz; // (what it learns when it reaches another level in the game)
+		while(later.level<maxLevel){
+			auto known=later.numSpells;
+			later.levelUp();
+			foreach(tag;later.spells[known..$]) addSpell(later.level,tag);
+		}
+	}
+	gameInit.campaign.active=true;
+	foreach(i,stat;wiz.stats) gameInit.campaign.stats[i]=stat;
+	gameInit.campaign.maxMana=wiz.maxMana;
+	gameInit.campaign.variables=null;
+	foreach(ref variable;wiz.variables) gameInit.campaign.variables~=GameInit!B.CampaignVariable(variable.name.idup,variable.value);
+}
+
+// at the start of the game: stats with boons, and the campaign variables (called from state.initGame)
+// wizardId: the wizard of the player (a map can have other wizards on the same side, e.g. CR01)
+void initCampaignMission(B)(ref GameInit!B gameInit,int wizardId,ObjectState!B state){
+	import trig_state: initializeTriggers;
+	state.movingObjectById!((ref obj,campaign){
+		foreach(stat;__traits(allMembers,WizStat)) setWizStat(obj.creatureStats,__traits(getMember,WizStat,stat),campaign.stats[__traits(getMember,WizStat,stat)]);
+		obj.creatureStats.health=obj.creatureStats.maxHealth;
+		obj.creatureStats.mana=obj.creatureStats.maxMana=campaign.maxMana;
+	},(){})(wizardId,&gameInit.campaign);
+	initializeTriggers(state.trig,state);
+	state.trig.campaign=true;
+	auto triggers=state.triggers;
+	foreach(i,name;triggers.campaignVariables){
+		if(name is null) continue;
+		foreach(ref variable;gameInit.campaign.variables)
+			if(!compareNoCase(variable.name,name)) state.trig.variableValues[triggers.variableOffsets[i]]=variable.value;
+	}
+}
+
+// the saved wizard after the game (0x44fee0, 0x4a04d0), and its campaign variables (0x47d9d0)
+Wiz finishedWizard(B)(CampaignSession session,int wizardId,ObjectState!B state){
+	import std.algorithm: min, max;
+	auto result=session.saved.wiz;
+	if(auto wizard=state.getWizard(wizardId)){
+		auto difference=wizard.level-result.level;
+		while(result.level<wizard.level) result.levelUp();
+		result.level=wizard.level;
+		result.experience=max(0,min(cast(int)wizard.experience,xpForLevel[wizard.level+1]-1));
+		result.kills+=wizard.wizardStatistics.foesKilled;
+		result.gibs+=wizard.wizardStatistics.foesGibbed;
+		auto stats=session.saved.wiz.stats;
+		state.movingObjectById!((ref obj,stats,result){
+			foreach(stat;__traits(allMembers,WizStat)) getWizStat(obj.creatureStats,__traits(getMember,WizStat,stat),(*stats)[__traits(getMember,WizStat,stat)]);
+			result.maxMana=statToRetailUnits(obj.creatureStats.maxMana,1.0f);
+		},(){})(wizard.id,&stats,&result);
+		stats[WizStat.meleeAccuracy]+=50*difference; // (level ups in the game do not change these two in sacengine)
+		stats[WizStat.meleeEvasion]+=50*difference;
+		stats[WizStat.god]=0<=result.level&&result.level<result.gods.length?result.gods[result.level]:0;
+		result.stats=stats;
+		result.unknown0=session.saved.wiz.unknown0+18*difference;
+	}
+	foreach(i,name;state.triggers.campaignVariables)
+		if(name !is null) result.setVariable(name,state.trig.variableValues[state.triggers.variableOffsets[i]]);
+	return result;
+}
+
+// base stats in the units of the game data
+private import trig_state: statToRetailUnits;
+private void wizStat(alias access)(ref CreatureStats stats,WizStat stat){
+	// stat of the creature, its unit, offset of the current value from the base value
+	ref float[numInterpolatedStats] offsets(){ return stats.effects.statOffsets; }
+	final switch(stat) with(WizStat){
+		case meleeAccuracy: return access(stats.meleeAccuracy,1.0f,offsets[InterpolatedStat.meleeAccuracy]);
+		case meleeEvasion: return access(stats.meleeEvasion,1.0f,offsets[InterpolatedStat.meleeEvasion]);
+		case runningSpeed: return access(stats.runningSpeed,1e2f,offsets[InterpolatedStat.runningSpeed]);
+		case flyingSpeed: return access(stats.flyingSpeed,1e2f,offsets[InterpolatedStat.flyingSpeed]);
+		case health: return access(stats.maxHealth,1.0f,0.0f);
+		case regeneration: return access(stats.regeneration,60.0f,offsets[InterpolatedStat.regeneration]);
+		case drain: return access(stats.drain,1e3f,offsets[InterpolatedStat.drain]);
+		case rangedAccuracy: return access(stats.rangedAccuracy,1.0f,offsets[InterpolatedStat.rangedAccuracy]);
+		case meleeResistance: return access(stats.meleeResistance,1e3f,offsets[InterpolatedStat.meleeResistance]);
+		case directSpellResistance: return access(stats.directSpellResistance,1e3f,offsets[InterpolatedStat.directSpellResistance]);
+		case splashSpellResistance: return access(stats.splashSpellResistance,1e3f,offsets[InterpolatedStat.splashSpellResistance]);
+		case directRangedResistance: return access(stats.directRangedResistance,1e3f,offsets[InterpolatedStat.directRangedResistance]);
+		case splashRangedResistance: return access(stats.splashRangedResistance,1e3f,offsets[InterpolatedStat.splashRangedResistance]);
+		case aggressiveness, god, manaGainFactor: return; // (not among the stats of a creature in sacengine)
+	}
+}
+private void setWizStat(ref CreatureStats stats,WizStat stat,int value){
+	static void set(ref float current,float factor,float offset,int value){ current=value/factor+offset; }
+	wizStat!((ref current,factor,offset)=>set(current,factor,offset,value))(stats,stat);
+}
+private void getWizStat(ref CreatureStats stats,WizStat stat,ref short value){
+	auto result=&value;
+	wizStat!((ref current,factor,offset){ *result=cast(short)statToRetailUnits(current-offset,factor); })(stats,stat);
+}

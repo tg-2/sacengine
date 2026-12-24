@@ -32,6 +32,7 @@ server-keys
 # ignore sacrifice files
 data
 maps
+saves
 data-orig
 maps-orig
 fonts

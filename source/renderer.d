@@ -204,11 +204,20 @@ struct RenderInfo(B){
 	FormList gameSettingsMaps; // game settings form (cgam): maps that the host can choose (element spam)
 	FormList scenarios; // scenario screen of the main menu (form g_1p, element spam)
 	FormList audioDevices; // Options: OpenAL devices (form prvf, element vrps)
+	FormList savedWizards; // saved wizards of a campaign (form rost, element rost)
+	FormList campaigns; // campaigns (form ccmp, element camp)
+	Array!char savedWizardInfo; // (form rost, textbox cinf)
+	int savedWizardInfoScroll=0, savedWizardInfoScrollMax=0; // (limited and set by the renderer)
+	char[4] wizardPreview=0; // wizard shown in the canvas swiz of the forms rost and newc (0: none)
+	string wizardPreviewName, wizardPreviewTypeName; // (the name is not shown if it is null)
+	float wizardPreviewTurn=0.0f, wizardPreviewTilt=0.0f; // (turned with the mouse)
 	FormList* formList(char[4] tag)return{ // (list shown in this form, null: none)
 		switch(tag){
 			case "magc": return &gameSettingsMaps;
 			case "p1_g": return &scenarios;
 			case "fvrp": return &audioDevices;
+			case "tsor": return &savedWizards;
+			case "pmcc": return &campaigns;
 			default: return null;
 		}
 	}
@@ -6396,6 +6405,8 @@ struct Renderer(B){
 		if(sacForm.tag.among("iojG","ncSG")) renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining, connecting to a server
 		if(sacForm.tag=="fniG") renderTextBoxLines(sacForm,"tslp",info.internetGamePlayers.data,info,rc); // Internet: players of a game
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
+		if(sacForm.tag=="tsor") renderTextBoxLines(sacForm,"fnic",info.savedWizardInfo.data,info,rc,&info.savedWizardInfoScroll,&info.savedWizardInfoScrollMax); // saved wizard
+		if(sacForm.tag=="tsor"||sacForm.tag=="cwen") renderWizardPreview(sacForm,info,rc);
 		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives
 			static immutable char[4][6] objectiveIds=["1jbo","2jbo","3jbo","4jbo","5jbo","6jbo"];
@@ -6453,7 +6464,71 @@ struct Renderer(B){
 		}
 		return null;
 	}
-	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc){
+	import plasma: Plasma;
+	Plasma wizardPlasma;
+	long wizardPlasmaTick=0;
+	import dlib.image: SuperImage;
+	SuperImage wizardPlasmaImage=null;
+	B.Texture wizardPlasmaTexture=null;
+	// the wizard of the forms rost and newc in the canvas swiz (Sacrifice.exe 0x4a4340): the view has an angle of 30 degrees, the
+	// distance is such that the model takes up a fixed part of the picture; its names are written over it
+	void renderWizardPreview(SacForm!B sacForm,ref RenderInfo!B info,B.RenderContext rc){
+		if(info.wizardPreview=="\0\0\0\0") return;
+		import ntts: Wizard;
+		import animations: AnimationState;
+		Vector2f elementOffset;
+		auto element=findFormElement(sacForm,"ziws",elementOffset);
+		if(!element) return;
+		enum border=8.0f; // (frame of the canvas)
+		auto scaling=defaultFormScaling(sacForm,info);
+		auto position=Vector2f(0.5f*(info.width-scaling*sacForm.width),0.5f*(info.height-scaling*sacForm.height))+scaling*(elementOffset+Vector2f(border,border));
+		auto size=scaling*(element.size-2.0f*Vector2f(border,border));
+		auto sacObject=SacObject!B.getSAXS!Wizard(info.wizardPreview);
+		auto animationState=AnimationState.stance1;
+		auto time=MonoTime.currTime.ticks*1.0/MonoTime.ticksPerSecond;
+		auto frame=cast(int)(cast(long)(time*animFPS)%max(1,sacObject.numFrames(animationState)));
+		auto hitbox=sacObject.hitbox(Quaternionf.identity(),1.0f,animationState,0);
+		auto extent=hitbox[1]-hitbox[0];
+		auto distance=max(extent.x,extent.z)/(0.8f*tan(pi!float/6.0f))+hitbox[1].y;
+		auto center=Vector3f(0.5f*(hitbox[0].x+hitbox[1].x),0.0f,0.5f*(hitbox[0].z+hitbox[1].z));
+		auto direction=rotate(rotationQuaternion(Axis.x,info.wizardPreviewTilt),Vector3f(0.0f,1.0f,0.0f)); // (the model looks along y)
+		// background
+		if(!wizardPlasma.initialized) wizardPlasma.initialize();
+		auto tick=cast(long)(time*60.0);
+		wizardPlasma.advance(cast(int)min(max(tick-wizardPlasmaTick,0),60));
+		wizardPlasmaTick=tick;
+		if(!wizardPlasmaImage){
+			import dlib.image;
+			wizardPlasmaImage=new Image!(PixelFormat.RGBA8)(Plasma.imageSize,Plasma.imageSize);
+			wizardPlasmaTexture=B.makeInterfaceTexture(wizardPlasmaImage);
+			wizardPlasmaTexture.useMipmapFiltering=false;
+		}
+		wizardPlasma.draw(wizardPlasmaImage.data);
+		B.updateTexture(wizardPlasmaTexture);
+		B.colorHUDMaterialBackend.bind(null,rc);
+		B.colorHUDMaterialBackend.bindDiffuse(wizardPlasmaTexture);
+		B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
+		B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(position.x,position.y,0.0f),Quaternionf.identity(),Vector3f(size.x,size.y,0.0f),rc);
+		quad.render(rc);
+		B.colorHUDMaterialBackend.unbind(null,rc);
+		B.renderModelPreview(sacObject,sacObject.getRenderFrame(animationState,frame,true),facingQuaternion(info.wizardPreviewTurn),center,center+distance*direction,
+		                     30.0f,position,size,Vector2f(info.width,info.height),rc);
+		void text(string name,float bottom){ // (centered, above the bottom of the canvas)
+			auto font=formSacFont!B(FormFont.largeTitle);
+			auto width=font.getSize(name,FormatSettings()).x;
+			import std.math: round;
+			FormatSettings settings={flowType:FlowType.left,scale:scaling};
+			bindFont(font,rc);
+			setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+			drawText(font,name,round(position.x+0.5f*(size.x-scaling*width)),round(position.y+size.y-scaling*bottom),settings,info,rc);
+			unbindFont(font,rc);
+		}
+		if(info.wizardPreviewName !is null&&info.wizardPreviewName!=info.wizardPreviewTypeName){
+			text(info.wizardPreviewName,48.0f);
+			text("("~info.wizardPreviewTypeName~")",32.0f);
+		}else text(`"`~info.wizardPreviewTypeName~`"`,32.0f);
+	}
+	void renderTextBoxLines(SacForm!B sacForm,char[4] elementId,const(char)[] text,ref RenderInfo!B info,B.RenderContext rc,int* scroll=null,int* scrollMax=null){
 		if(!text.length) return;
 		Vector2f elementOffset;
 		if(auto found=findFormElement(sacForm,elementId,elementOffset)){
@@ -6467,7 +6542,12 @@ struct Renderer(B){
 			FormatSettings settings={flowType:FlowType.left,scale:scaling};
 			bindFont(font,rc);
 			setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
-			lobbyConfigurationLines(text,size,0,(int index,int first,int rows,const(char)[] line){
+			if(scroll){ // (with a scrollbar)
+				size.x-=lobbyTextScrollbarWidth;
+				*scrollMax=max(0,lobbyConfigurationLines(text,size,0,null)-maxRows);
+				*scroll=min(max(*scroll,0),*scrollMax);
+			}
+			lobbyConfigurationLines(text,size,scroll?*scroll:0,(int index,int first,int rows,const(char)[] line){
 				int row=first;
 				wrapLines(font,line,size.x,(const(char)[] part){
 					scope(exit) row++;
@@ -6644,10 +6724,10 @@ struct Renderer(B){
 	}
 	// game settings form: the maps that the host can choose, in the textbox spam (below its title, as the game configuration)
 	// textboxes that show the list of maps (game settings, scenario screen), or another list in the same way (Options: OpenAL devices)
-	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"; }
+	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"||id=="tsor"||id=="pmac"; }
 	static bool gameSettingsMapBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
 		foreach(ref sacElement;sacForm.sacElements){
-			if(!isListElement(sacElement.id)) continue;
+			if(sacElement.type==ElementType.form||!isListElement(sacElement.id)) continue; // (the form rost has the same id as its list)
 			position=sacElement.offset+Vector2f(lobbyTextBorder,lobbyConfigurationTitleHeight+lobbyTextBorder);
 			size=sacElement.size-Vector2f(2.0f*lobbyTextBorder+lobbyTextScrollbarWidth,lobbyConfigurationTitleHeight+2.0f*lobbyTextBorder);
 			return true;

@@ -25,11 +25,19 @@ import ritualcloud : RitualCloudBackend;
 import engineoptions;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
+import wiz: SavedWiz;
+import campaign: MissionResult;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
 	bool delegate(string map) startScenario; // a map of the scenario screen (maps/Scenario), returns whether it starts
+	// campaign, see campaign.d
+	bool delegate(SavedWiz saved) startCampaign; // starts the level at which the wizard is, returns whether it starts
+	bool delegate() startCampaignMission; // the mission found by campaignNext
+	bool delegate() campaignActive;
+	void delegate(MissionResult result) campaignResult; // the mission is over (the state of the game is still available)
+	bool delegate(int choice,string filename) campaignNext; // looks for the next mission, false: end of the campaign
 	// multiplayer: the lobby (without a map), returns whether it starts
 	bool delegate() startLocalGame; // local game (computer players)
 	bool delegate() hostGame; // TCP/IP: create a game
@@ -1509,6 +1517,7 @@ final class SacScene: Scene{
 		playMenuActionSound(); // (as the original)
 		list.selection=map;
 		if(scenarioFormOpen) scenarioMapClicked(map);
+		else if(rosterFormOpen) rosterWizardClicked(map);
 	}
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
 		auto list=openFormList;
@@ -1925,13 +1934,13 @@ final class SacScene: Scene{
 		auto form=sacFormInstance!DagonBackend(tag);
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "pmcs","ctsc": element.enabled=false; break; // campaign, custom campaign: TODO
+				case "pmcs","ctsc": element.enabled=anyCampaign(element.id=="pmcs"?"Sacrifice":null); break; // campaign, custom campaign
 				case "!NAL": element.enabled=false; break; // LAN game (IPX): not supported
 				case "teni": element.enabled=mainMenuActions.connectInternet!is null; break; // Internet: a dedicated server
 				default: break;
 			}
 		}
-		if(tag=="ylp1") form.activeIndex=1; // (the default, campaign, is disabled: first tutorial instead)
+		if(tag=="ylp1"&&!anyCampaign("Sacrifice")) form.activeIndex=1; // (the default, campaign, is disabled: first tutorial instead)
 		if(tag=="ipct"){
 			foreach(ref element;form.elements.data) // (the address that was tried last)
 				if(element.id=="__pi") setElementText(element,mainMenuJoinAddress);
@@ -1939,6 +1948,12 @@ final class SacScene: Scene{
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
+	}
+	static bool anyCampaign(string name){ // (null: any)
+		import campaign: campaignNames;
+		import cmp: compareNoCase;
+		foreach(existing;campaignNames()) if(name is null||!compareNoCase(existing,name)) return true;
+		return false;
 	}
 	string mainMenuJoinAddress=null;
 	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){
@@ -1968,8 +1983,14 @@ final class SacScene: Scene{
 			internetElementClicked(form,id);
 			return;
 		}
+		if(campaignElementClicked(form,id)) return;
 		switch(id){
 			case "teni": connectInternet(); break; // Internet
+			case "pmcs": // campaign
+				import campaign: campaignFileName;
+				openRosterForm(campaignFileName("Sacrifice"));
+				break;
+			case "ctsc": openCampaignList(); break; // custom campaign
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
 			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
@@ -2025,8 +2046,24 @@ final class SacScene: Scene{
 			DagonBackend.app.exit();
 			return;
 		}
+		bool nextMission=false;
+		if(campaignContinues){ // (after a victory or "End mission")
+			campaignContinues=false;
+			if(state&&campaignActive){
+				auto triggers=state.current.triggers, trig=&state.current.trig;
+				nextMission=mainMenuActions.campaignNext(trig.nextMission,triggers.trig.filenames.get(trig.nextMissionFilename,null));
+				mainMenuReturnTo="ltit";
+			}
+		}
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		resetGame();
+		if(nextMission){
+			if(audio){
+				audio.stopTheme();
+				audio.switchTheme(Theme.none);
+			}
+			if(mainMenuActions.startCampaignMission()) return;
+		}
 		openMainMenu(mainMenuActions,true);
 		openMainMenuReturnScreen();
 		if(startFailedPending){ // (see startFailed: the error is shown over the screen that started the game)
@@ -2052,6 +2089,43 @@ final class SacScene: Scene{
 		startFailedDetail=detail;
 		leaveGame();
 	}
+	// campaign (single player): the results of the mission are stored when the victory/defeat form opens (Sacrifice.exe 0x450f70),
+	// after a victory OK continues with the next mission; "End mission" continues right away, without a form
+	bool campaignContinues=false;
+	@property bool campaignActive(){
+		return mainMenuActions.campaignActive&&mainMenuActions.campaignActive()&&state&&state.current.trig.campaign;
+	}
+	void startCampaign(SavedWiz saved){
+		auto actions=mainMenuActions;
+		mainMenuReturnTo="ltit";
+		closeMainMenu();
+		if(!actions.startCampaign(saved)) openMainMenu(actions,true);
+	}
+	void updateCampaign(){
+		if(gameEnded||!campaignActive) return;
+		updateCampaignTest();
+		if(!state.current.trig.missionEnded) return;
+		gameEnded=true;
+		mainMenuActions.campaignResult(MissionResult.ended);
+		campaignContinues=true;
+		screenFade=1.0f; // (until the loading screen)
+		leaveGame();
+	}
+	// --test-campaign=god,...: wins every mission after a few seconds, in the ethereal realm one god after the other is chosen
+	int testCampaignChoice=0;
+	void updateCampaignTest(){
+		if(!options.testCampaign.length||state.current.frame<5*updateFPS) return;
+		auto choices=["none","persephone","pyro","james","stratos","charnel"];
+		import std.path: baseName;
+		import std.uni: toLower;
+		auto map=state.current.map.path.baseName;
+		bool ethereal=map.length>2&&map[1..3].toLower=="et";
+		if(ethereal){
+			state.current.trig.nextMission=cast(int)choices.countUntil(options.testCampaign[testCampaignChoice++%$].toLower);
+			state.current.trig.missionEnded=true;
+		}else if(map.length>2&&map[1..3].toLower.among("pr","in","cr")) state.current.trig.missionEnded=true;
+		else state.current.victory(controller.controlledSide);
+	}
 	// the scene without a game, as at the start (the music continues, see openMainMenu)
 	void resetGame(){
 		forms.length=0;
@@ -2060,6 +2134,7 @@ final class SacScene: Scene{
 		endFormOpen=false;
 		endFormAction=0;
 		gameEnded=false;
+		campaignContinues=false;
 		screenFade=info.screenFade=0.0f;
 		setListenerGain(1.0f);
 		hostQuitFormOpen=false;
@@ -3434,7 +3509,321 @@ final class SacScene: Scene{
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
-	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen; }
+	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen; }
+
+	// saved wizards of a campaign (Sacrifice.exe: form rost 0x4a5020, new and edit: form newc 0x4a4a90, delete: form delc 0x4a4fc0,
+	// custom campaigns: form ccmp 0x4a5550)
+	string rosterCampaign; // file name of the campaign
+	SavedWiz[] rosterWizards; // (same order as info.savedWizards)
+	string rosterLastWizard; // file of the wizard that was chosen last
+	int rosterShown=-2; // (selection for which the information and the picture were made)
+	char[4][] newWizardTypes; // the wizards that can be chosen (form newc)
+	int newWizardType=0;
+	int editedWizard=-1; // (form newc: a wizard of rosterWizards is edited, -1: new one)
+	int lastClickedWizard=-1;
+	MonoTime lastClickedWizardTime;
+	bool rosterFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="tsor"; }
+	bool newWizardFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="cwen"; }
+	bool campaignListFormOpen(){ return mainMenuOpen&&forms.length==2&&forms[1].sacForm.tag=="pmcc"; }
+	static void setFormListLines(ref FormList list,scope string[] lines){
+		list.lines.length=0;
+		foreach(i,line;lines){
+			if(i) list.lines~='\n';
+			foreach(char c;line) list.lines~=c;
+		}
+	}
+	void openCampaignList(){ // custom campaign
+		import campaign: campaignNames, loadCampaignNamed;
+		openMainMenuDialog("pmcc");
+		auto list=&info.campaigns;
+		list.entries=null;
+		string[] titles;
+		foreach(name;campaignNames()){
+			try{
+				auto title=loadCampaignNamed(name).title;
+				titles~=title.length?title:name;
+				list.entries~=name;
+			}catch(Exception e) stderr.writeln("error reading the campaign ",name,": ",e.msg);
+		}
+		setFormListLines(*list,titles);
+		list.scroll=0;
+		list.selection=list.entries.length?0:-1;
+		foreach(i,ref element;forms[$-1].elements.data){
+			if(element.id=="pmac") forms[$-1].activeIndex=to!int(i);
+			if(element.id=="__ko") element.enabled=list.entries.length!=0;
+		}
+	}
+	void openRosterForm(string campaign,string selected=null){
+		import wiz: savedWizards, displayName;
+		rosterCampaign=campaign;
+		rosterWizards=savedWizards(campaign);
+		if(!selected.length) selected=rosterLastWizard;
+		auto list=&info.savedWizards;
+		list.entries=null;
+		list.scroll=0;
+		list.selection=rosterWizards.length?0:-1;
+		string[] names;
+		foreach(i,ref saved;rosterWizards){
+			list.entries~=saved.filename;
+			names~=displayName(saved.wiz.name);
+			if(saved.filename==selected) list.selection=list.scroll=to!int(i);
+		}
+		setFormListLines(*list,names);
+		rememberMenuFocus();
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("tsor");
+		bool any=rosterWizards.length!=0;
+		foreach(i,ref element;form.elements.data){
+			if(element.id==(any?"tsor":"rhcn")) form.activeIndex=to!int(i);
+			if(element.id.among("rhcs","rhce","rhcd")) element.enabled=any;
+		}
+		forms~=.move(form);
+		formsReplaced();
+		rosterShown=-2;
+		info.wizardPreviewTurn=info.wizardPreviewTilt=0.0f;
+	}
+	void closeRosterForm(){
+		info.wizardPreview=0;
+		openMainMenu(mainMenuActions,true);
+		openMainMenuDialog("ylp1",true);
+	}
+	static string wizardTypeName(char[4] tag){
+		import nttData: texts;
+		import cmp: campaignWizards;
+		if(auto name=tag in texts) return *name;
+		foreach(ref wizard;campaignWizards) if(wizard.tag==tag) return wizard.name;
+		return null;
+	}
+	void updateRosterInfo(){ // (0x4a3f10)
+		import nttData: texts;
+		import wiz: displayName;
+		auto selection=info.savedWizards.selection;
+		if(rosterShown==selection) return;
+		rosterShown=selection;
+		info.savedWizardInfo.length=0;
+		info.savedWizardInfoScroll=0;
+		info.wizardPreview=0;
+		if(!(0<=selection&&selection<rosterWizards.length)) return;
+		auto wiz=&rosterWizards[selection].wiz;
+		import std.array: replace;
+		auto lines=formTexts.get("vlCR",texts.get("vlCR","Level: %d")).replace("%d",to!string(wiz.level));
+		static immutable char[4][6] godTags=["dnar","srep","oryp","smaj","arts","rahc"];
+		static immutable godNames=["Random","Persephone","Pyro","James","Stratos","Charnel"];
+		foreach(level;1..10){
+			auto god=wiz.gods[level];
+			if(!god||god>=godTags.length) break;
+			lines~=text("\n",level,") ",texts.get(godTags[god],formTexts.get(godTags[god],godNames[god])));
+		}
+		foreach(char c;lines) info.savedWizardInfo~=c;
+		info.wizardPreview=wiz.tag;
+		info.wizardPreviewName=displayName(wiz.name);
+		info.wizardPreviewTypeName=wizardTypeName(wiz.tag);
+	}
+	void openNewWizardForm(int edited){
+		import campaign: loadCampaignNamed, wizardAvailable;
+		import wiz: displayName;
+		editedWizard=edited;
+		newWizardTypes=null;
+		try foreach(tag;loadCampaignNamed(rosterCampaign).wizards) if(wizardAvailable(tag)) newWizardTypes~=tag;
+		catch(Exception e) stderr.writeln("error reading the campaign ",rosterCampaign,": ",e.msg);
+		string name=edited!=-1?displayName(rosterWizards[edited].wiz.name):newWizardName.length?newWizardName:options.name;
+		newWizardType=edited!=-1?to!int(newWizardTypes.countUntil(rosterWizards[edited].wiz.tag)):0;
+		if(newWizardType==-1){
+			newWizardTypes=rosterWizards[edited].wiz.tag~newWizardTypes;
+			newWizardType=0;
+		}
+		if(!newWizardTypes.length) return;
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("cwen");
+		foreach(i,ref element;form.elements.data){
+			switch(element.id){
+				case "manp":
+					form.activeIndex=to!int(i);
+					setElementText(element,name);
+					break;
+				case "+ziw","-ziw": element.visible=element.enabled=newWizardTypes.length>1; break;
+				case "bpse": element.visible=element.enabled=false; break; // (spells of other gods: only in skirmish games, 0x4a4b0e)
+				default: break;
+			}
+		}
+		forms~=.move(form);
+		formsReplaced();
+		info.wizardPreviewTurn=info.wizardPreviewTilt=0.0f;
+		showNewWizardType();
+	}
+	string newWizardName=null; // (remembered if the form is canceled)
+	void showNewWizardType(){
+		info.wizardPreview=newWizardTypes[newWizardType];
+		info.wizardPreviewName=null;
+		info.wizardPreviewTypeName=wizardTypeName(info.wizardPreview);
+	}
+	string enteredWizardName(){
+		foreach(ref element;forms[0].elements.data) if(element.id=="manp") return element.textInput.data.idup;
+		return null;
+	}
+	bool newWizardNameValid(){
+		import wiz: validWizName;
+		import cmp: compareNoCase;
+		auto name=enteredWizardName();
+		if(editedWizard!=-1&&name==displayedName(editedWizard)) return true;
+		if(!validWizName(name)) return false;
+		foreach(i,ref saved;rosterWizards) if(i!=editedWizard&&!compareNoCase(saved.wiz.name,name)) return false;
+		return true;
+	}
+	private string displayedName(int index){
+		import wiz: displayName;
+		return displayName(rosterWizards[index].wiz.name);
+	}
+	void createWizard(){ // (OK in the form newc)
+		import std.path: buildPath, dirName;
+		import wiz: newWiz, wizFolder, saveWiz, deleteWiz;
+		static import ntts;
+		if(!newWizardNameValid()) return;
+		auto name=enteredWizardName(), tag=newWizardTypes[newWizardType];
+		SavedWiz saved;
+		try{
+			if(editedWizard==-1){
+				saved.wiz=newWiz(name,rosterCampaign,tag,*SacObject!DagonBackend.getSAXS!(ntts.Wizard)(tag).wizd);
+				saved.filename=buildPath(wizFolder(rosterCampaign),name~".wiz");
+				saveWiz(saved);
+			}else{ // (0x4a4d60: the original also resets the stats, spells and gods to those of a new wizard, but not the campaign; here they stay)
+				auto old=rosterWizards[editedWizard];
+				saved=old;
+				saved.wiz.tag=tag;
+				if(name!=displayedName(editedWizard)){
+					saved.wiz.name=name;
+					saved.filename=buildPath(old.filename.dirName,name~".wiz");
+				}
+				saveWiz(saved);
+				import wiz: sameFile;
+				if(!sameFile(saved.filename,old.filename)) deleteWiz(old); // (renamed: the new file is complete before the old one is deleted)
+			}
+		}catch(Exception e) stderr.writeln("error writing ",saved.filename,": ",e.msg);
+		newWizardName=null;
+		openRosterForm(rosterCampaign,saved.filename);
+	}
+	void startRosterWizard(){
+		auto selection=info.savedWizards.selection;
+		if(!(0<=selection&&selection<rosterWizards.length)) return;
+		auto saved=rosterWizards[selection];
+		rosterLastWizard=saved.filename;
+		info.wizardPreview=0;
+		auto actions=mainMenuActions, campaign=rosterCampaign;
+		mainMenuReturnTo="ltit";
+		closeMainMenu();
+		if(!actions.startCampaign(saved)){
+			openMainMenu(actions,true);
+			openRosterForm(campaign,saved.filename);
+		}
+	}
+	void rosterWizardClicked(int index){ // (as scenarioMapClicked)
+		import core.time: msecs;
+		auto now=MonoTime.currTime;
+		bool doubleClick=index==lastClickedWizard&&now-lastClickedWizardTime<500.msecs;
+		lastClickedWizard=doubleClick?-1:index;
+		lastClickedWizardTime=now;
+		if(!doubleClick) return;
+		playFormSound(FormSound.click);
+		startRosterWizard();
+	}
+	bool campaignElementClicked(char[4] form,char[4] id){ // returns whether the form belongs to the campaign screens
+		switch(form){
+			case "tsor":
+				switch(id){
+					case "rhcn": openNewWizardForm(-1); break;
+					case "rhce": openNewWizardForm(info.savedWizards.selection); break;
+					case "rhcs": startRosterWizard(); break;
+					case "rhcd":
+						if(info.savedWizards.selection!=-1){
+							forms~=sacFormInstance!DagonBackend("cled");
+							formsReplaced();
+						}
+						break;
+					case "unem","lcnc": closeRosterForm(); break;
+					default: break;
+				}
+				return true;
+			case "cwen":
+				switch(id){
+					case "+ziw": newWizardType=min(newWizardType+1,to!int(newWizardTypes.length)-1); showNewWizardType(); break;
+					case "-ziw": newWizardType=max(newWizardType-1,0); showNewWizardType(); break;
+					case "_KO_": createWizard(); break;
+					case "lcnc":
+						if(editedWizard==-1) newWizardName=enteredWizardName();
+						openRosterForm(rosterCampaign);
+						break;
+					default: break;
+				}
+				return true;
+			case "cled":
+				auto selection=info.savedWizards.selection;
+				if(id=="__ko"&&0<=selection&&selection<rosterWizards.length){
+					import wiz: deleteWiz;
+					try deleteWiz(rosterWizards[selection]);
+					catch(Exception e) stderr.writeln("error deleting ",rosterWizards[selection].filename,": ",e.msg);
+					openRosterForm(rosterCampaign);
+				}else if(id.among("__ko","lcnc")){
+					forms.length=1;
+					formsReplaced();
+				}
+				return true;
+			case "pmcc":
+				if(id=="__ko"){
+					if(auto name=info.campaigns.selected) openRosterForm(name);
+				}else if(id=="lcnc") openMainMenuDialog("ylp1",true);
+				return true;
+			default: return false;
+		}
+	}
+	// (each frame while one of the campaign screens is open) returns whether the menu was closed
+	bool updateCampaignForms(){
+		if(mainMenuOpen&&forms.length&&forms[0].sacForm.tag=="tsor"){
+			updateRosterInfo();
+			if(rosterFormOpen){
+				if(keyDown[KEY_RETURN]&&forms[0].activeElement.id=="tsor"&&rosterWizards.length){
+					keyDown[KEY_RETURN]=0;
+					playFormSound(FormSound.click);
+					startRosterWizard();
+					return !mainMenuOpen;
+				}
+				updateGameSettingsMapScrollbar();
+				foreach(ref element;forms[0].elements.data) if(element.id=="fnic"){
+					element.knobSteps=max(1,info.savedWizardInfoScrollMax);
+					element.knobPosition=info.savedWizardInfoScrollMax?float(info.savedWizardInfoScroll)/info.savedWizardInfoScrollMax:0.0f;
+				}
+				updateWizardPreviewDrag();
+			}
+		}else if(newWizardFormOpen){
+			foreach(ref element;forms[0].elements.data) if(element.id=="_KO_") element.enabled=newWizardNameValid();
+			if(keyDown[KEY_RETURN]&&forms[0].activeElement.id=="manp"){
+				keyDown[KEY_RETURN]=0;
+				if(newWizardNameValid()){
+					playFormSound(FormSound.click);
+					createWizard();
+				}
+			}
+			if(newWizardFormOpen) updateWizardPreviewDrag();
+		}else if(campaignListFormOpen) updateGameSettingsMapScrollbar();
+		return false;
+	}
+	// the mouse turns the wizard while the button is held: a degree per pixel of the form (0x4a4945)
+	bool wizardPreviewDragging=false;
+	Vector2f wizardPreviewDragStart;
+	void updateWizardPreviewDrag(){
+		auto position=lobbyMousePosition(0);
+		if(mouseButtonDown[MB_LEFT]&&mouse.target.type==TargetType.formElement&&mouse.target.formIndex==0
+		   &&mouse.target.elementIndex<forms[0].elements.length&&forms[0].elements[mouse.target.elementIndex].id=="ziws"){
+			wizardPreviewDragging=true;
+			wizardPreviewDragStart=position;
+		}else if(wizardPreviewDragging){
+			import dlib.math.portable: pi;
+			auto movement=position-wizardPreviewDragStart;
+			wizardPreviewDragStart=position;
+			info.wizardPreviewTurn+=movement.x*pi!float/180.0f;
+			info.wizardPreviewTilt=min(max(info.wizardPreviewTilt+movement.y*pi!float/180.0f,-0.45f*pi!float),0.45f*pi!float);
+			if(mouseButtonUp[MB_LEFT]) wizardPreviewDragging=false;
+		}
+	}
 	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
 	int scenarioLastClickedMap=-1;
 	MonoTime scenarioLastClickTime;
@@ -3615,8 +4004,11 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr": // main menu
-				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="spam"){ // (scenario list: scrollbar)
+			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","cled","pmcc": // main menu
+				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="fnic"){ // (saved wizard: scrollbar)
+					import std.math: round;
+					info.savedWizardInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.savedWizardInfoScrollMax);
+				}else if(elementIndex<forms[formIndex].elements.length&&Renderer!DagonBackend.isListElement(forms[formIndex].elements[elementIndex].id)){ // (lists: scrollbar)
 					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
 				}else if(elementIndex<forms[formIndex].elements.length&&keyboardElementScrolled(formIndex,elementIndex)){ // (Internet: lists)
 				}else if(elementIndex<forms[formIndex].elements.length)
@@ -3663,6 +4055,7 @@ final class SacScene: Scene{
 		updateSliderDrag();
 		gameSettingsMapsControl(dt);
 		if(updateScenarioForm()) return; // (scenario started, the menu is closed)
+		if(updateCampaignForms()) return; // (as well)
 		if(audioDeviceFormOpen){
 			updateGameSettingsMapScrollbar();
 			if(keyDown[KEY_RETURN]&&Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)){ // (as OK)
@@ -3696,7 +4089,7 @@ final class SacScene: Scene{
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
 				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
 					pressSlider(formIndex,elementIndex);
-				if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
+				if(mapListFormOpen&&formIndex+1==forms.length&&element.type==.form.ElementType.textbox&&Renderer!DagonBackend.isListElement(element.id)&&mouseButtonDown[MB_LEFT])
 					gameSettingsMapsPressed(formIndex,elementIndex);
 				if(formIndex>=forms.length) return; // (double click on a scenario: started, the menu is closed)
 				if(mouseButtonDown[MB_LEFT]&&keyboardListPressed(formIndex,elementIndex)) skipRelease=true;
@@ -3709,7 +4102,7 @@ final class SacScene: Scene{
 			}
 			if(chatScreenOpen(formIndex)&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
-			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
+			if(mapListFormOpen&&formIndex+1==forms.length&&element.type==.form.ElementType.textbox&&Renderer!DagonBackend.isListElement(element.id))
 				openFormList.scroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(auto list=keyboardList(formIndex,element.id))
 				list.scroll=min(max(list.scroll-lobbyWheelRows*eventManager.mouseWheelY,0),list.scrollMax);
@@ -5534,15 +5927,24 @@ final class SacScene: Scene{
 		auto chatMessage=makeChatMessage!DagonBackend(controller.controlledSlot,-1,ChatMessageType.observer,name,text,state.current.frame);
 		controller.addCommand(Command!DagonBackend(-1,move(chatMessage)));
 	}
+	float testCampaignFormTime=0.0f;
 	void updateEndForm(Duration dt){
+		if(options.testCampaign.length&&endFormOpen&&endFormAction=="\0\0\0\0"&&campaignActive&&state.current.isVictorious(controller.controlledSide)){
+			testCampaignFormTime+=dt.total!"hnsecs"*1e-7f;
+			if(testCampaignFormTime>=5.0f) endFormAction="__ko"; // (--test-campaign: OK by itself)
+		}
 		if(endFormAction=="\0\0\0\0") return;
 		screenFade=min(1.0f,screenFade+dt.total!"hnsecs"*1e-7f); // (Sacrifice.exe 0x407d00: step 1/60 per 1/60 s)
 		setListenerGain(1.0f-screenFade); // (the volume is (1-fade)·volume)
 		if(screenFade<1.0f) return;
 		auto action=endFormAction;
 		endFormAction=0;
-		if(action=="ttsr") restartGame();
-		else leaveGame(); // (as the original: back to the main menu; a game from the command line quits)
+		if(action=="ttsr"){
+			restartGame();
+			return;
+		}
+		campaignContinues=campaignActive&&state.current.isVictorious(controller.controlledSide);
+		leaveGame(); // (as the original: back to the main menu; a game from the command line quits)
 	}
 	bool delegate() canRestartGame=null;
 	void delegate() restartGameCallback=null; // new game (state and controller) from the same game initialization, see Lobby.restart
@@ -5639,6 +6041,7 @@ final class SacScene: Scene{
 				frameprof.markLogic("misc");
 				controller.run(); // (the simulation steps and the network)
 				frameprof.markLogic("run");
+				updateCampaign();
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
 						if(audio){
@@ -5646,13 +6049,16 @@ final class SacScene: Scene{
 							audio.setNextTheme(Theme.normal);
 						}
 						gameEnded=true;
+						if(showEndForm()&&campaignActive) mainMenuActions.campaignResult(MissionResult.victory);
 						if(showEndForm()) openEndForm(true);
+						testCampaignFormTime=0.0f;
 					}else if(state.current.isDefeated(controller.controlledSide)){
 						if(audio){
 							audio.playThemeOnce(Theme.defeat);
 							audio.setNextTheme(Theme.normal);
 						}
 						gameEnded=true;
+						if(showEndForm()&&campaignActive) mainMenuActions.campaignResult(MissionResult.defeat);
 						if(showEndForm()) openEndForm(false);
 					}
 				}
@@ -6099,6 +6505,7 @@ static:
 	void showLobbyClosed(bool booted){ scene.showLobbyClosed(booted); }
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
+	void startCampaign(SavedWiz saved){ scene.startCampaign(saved); } // (from the main menu, closes it)
 	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){ scene.setMainMenuJoinStatus(status,detail); }
 	void startFailed(string detail){ scene.startFailed(detail); } // (main menu: back to it, the error is shown)
 	ref lobbyActions(){ return scene.lobbyActions; }
@@ -6523,6 +6930,75 @@ static:
 		return &formContext;
 	}
 	void endFormTexture(){ formTarget.end(); }
+	// a model in a menu (renderer.d, renderWizardPreview), drawn at the screen rectangle (position, size) in the coordinates of rc,
+	// which cover screen; textures only, without lighting
+	static class ModelPreviewBackend: ShadelessBoneBackend{ // (menus are drawn after tone mapping: the colors of the texture as they are)
+		this(Owner owner){ super(owner); }
+		override string fragmentShaderSrc(){
+			return q{
+				#version 330 core
+				precision highp float;
+				uniform sampler2D diffuseTexture;
+				in vec2 texCoord;
+				layout(location = 0) out vec4 frag_color;
+				void main(){
+					vec4 color = texture(diffuseTexture, texCoord);
+					if(color.a < 0.5) discard;
+					frag_color = vec4(color.rgb, 1.0);
+				}
+			};
+		}
+	}
+	ModelPreviewBackend modelPreviewBackend=null;
+	RenderingContext previewContext;
+	import sxsk: Pose;
+	void renderModelPreview(SacObject!DagonBackend sacObject,Pose pose,Quaternionf rotation,Vector3f center,Vector3f eye,float fovY,Vector2f position,Vector2f size,Vector2f screen,RenderContext rc){
+		if(!sacObject||!sacObject.isSaxs||size.x<1.0f||size.y<1.0f) return;
+		GLint[4] viewport, scissor;
+		glGetIntegerv(GL_VIEWPORT,viewport.ptr);
+		glGetIntegerv(GL_SCISSOR_BOX,scissor.ptr);
+		auto depthTest=glIsEnabled(GL_DEPTH_TEST), scissorTest=glIsEnabled(GL_SCISSOR_TEST), cull=glIsEnabled(GL_CULL_FACE);
+		GLboolean depthWrite;
+		glGetBooleanv(GL_DEPTH_WRITEMASK,&depthWrite);
+		scope(exit){
+			glViewport(viewport[0],viewport[1],viewport[2],viewport[3]);
+			glScissor(scissor[0],scissor[1],scissor[2],scissor[3]);
+			if(!depthTest) glDisable(GL_DEPTH_TEST);
+			if(!scissorTest) glDisable(GL_SCISSOR_TEST);
+			if(cull) glEnable(GL_CULL_FACE); else glDisable(GL_CULL_FACE);
+			glDepthMask(depthWrite);
+		}
+		auto scale=Vector2f(viewport[2]/screen.x,viewport[3]/screen.y);
+		int x=viewport[0]+cast(int)(scale.x*position.x), y=viewport[1]+cast(int)(viewport[3]-scale.y*(position.y+size.y));
+		int width=cast(int)(scale.x*size.x), height=cast(int)(scale.y*size.y);
+		glViewport(x,y,width,height);
+		glScissor(x,y,width,height);
+		glEnable(GL_SCISSOR_TEST);
+		glEnable(GL_DEPTH_TEST);
+		glDisable(GL_CULL_FACE);
+		glDepthMask(GL_TRUE);
+		glClear(GL_DEPTH_BUFFER_BIT);
+		previewContext=scene.rc3d;
+		previewContext.projectionMatrix=perspectiveMatrix(fovY,cast(float)width/height,0.1f,100.0f);
+		previewContext.viewMatrix=lookAtMatrix(eye,center,Vector3f(0.0f,0.0f,1.0f));
+		previewContext.invViewMatrix=previewContext.viewMatrix.inverse;
+		previewContext.prevViewMatrix=previewContext.viewMatrix;
+		previewContext.cameraPosition=eye;
+		previewContext.prevCameraPosition=eye;
+		if(!modelPreviewBackend) modelPreviewBackend=New!ModelPreviewBackend(scene.assetManager);
+		previewContext.overrideMaterialBackend=modelPreviewBackend;
+		auto materials=sacObject.transparentMaterials;
+		foreach(i;0..materials.length){
+			auto material=materials[i];
+			material.bind(&previewContext);
+			scope(exit) material.unbind(&previewContext);
+			modelPreviewBackend.setTransformationScaled(Vector3f(0.0f,0.0f,0.0f),rotation,Vector3f(1.0f,1.0f,1.0f),&previewContext);
+			modelPreviewBackend.setPose(pose.matrices);
+			glDepthMask(GL_TRUE);
+			glDisable(GL_CULL_FACE);
+			sacObject.saxsi.meshes[i].render(&previewContext);
+		}
+	}
 	// a part of the HUD drawn pixel-perfectly (renderer.d, renderHudPart): as a form, but drawn by the HUD's material backends,
 	// which blend the colors as usual (into the cleared texture, this accumulates premultiplied colors); the coverage (alpha) is the
 	// maximum of the alphas drawn (exact for opaque parts, without blending factors that each backend would have to change),
