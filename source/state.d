@@ -9827,7 +9827,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			break;
 		case CreatureMode.usingAbility:
 			object.frame=0;
-			object.animationState=object.shootAnimation(true);
+			object.animationState=object.shootAnimation(object.sacObject.hasAnimationState(AnimationState.shoot1)); // (creatures with Quake have only shoot0)
 			break;
 		case CreatureMode.pulling:
 			object.frame=0;
