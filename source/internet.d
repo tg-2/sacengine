@@ -23,7 +23,8 @@
 //   players, (nickname, state)...          (in the room of the player. state: empty, away or the name of the game)
 //   games, (game, name, map, host, players, slots, state, password, commit, nicknames)... (password: 1 if there is one,
 //                                          nicknames: of everyone in the game, separated by line breaks)
-//   chat, nickname, text                   (nickname: empty for messages of the server)
+//   chat, nickname, text                   (in the room. nickname: empty for what happens there)
+//   notice, text                           (from the server to this player, also shown in a lobby or a game, as whispers)
 //   action, nickname, text                 (/me)
 //   whisper, nickname, text
 //   whispered, nickname, text              (what the player has whispered)
@@ -80,6 +81,10 @@ struct ServerGame{ // (an entry of the list of games)
 }
 struct ServerRoom{ string name, topic; int players; }
 struct ServerPlayer{ string nickname, game; }
+struct ServerLine{ // (of the chat)
+	string text;
+	bool personal=false; // (for this player only: also shown while the player is in a lobby or a game)
+}
 
 // where a server is and how this player identifies itself to it
 struct ServerLogin{
@@ -131,7 +136,7 @@ final class InternetSession{
 	ServerGame[] games;
 	string ticket; // (a game that can be joined now, see Network.joinGame)
 	string refusedReason, refusedText; // (creating or joining a game was refused)
-	string[] chat; // (lines that were not shown yet)
+	ServerLine[] chat; // (lines that were not shown yet)
 	private Joiner joiner;
 	private SecureConnection connection;
 	private MonoTime deadline;
@@ -200,18 +205,20 @@ final class InternetSession{
 			try return text.to!int;
 			catch(ConvException) return 0;
 		}
+		void show(T...)(T parts){ chat~=ServerLine(text(parts)); }
+		void showPersonal(T...)(T parts){ chat~=ServerLine(text(parts),true); }
 		switch(message[0]){
 			case "welcome":
 				nickname=argument(1);
 				server=argument(2);
 				status=Status.online;
-				if(argument(3).length) chat~=argument(3);
+				if(argument(3).length) show(argument(3));
 				break;
 			case "nickname": nickname=argument(1); break;
 			case "room":
-				if(room!=argument(1)&&room.length) chat~=text("Room: ",argument(1));
+				if(room!=argument(1)&&room.length) show("Room: ",argument(1));
 				room=argument(1);
-				if(topic!=argument(2)&&argument(2).length) chat~=argument(2);
+				if(topic!=argument(2)&&argument(2).length) show(argument(2));
 				topic=argument(2);
 				break;
 			case "rooms":
@@ -227,10 +234,11 @@ final class InternetSession{
 				for(size_t i=1;i+10<=message.length;i+=10)
 					games~=ServerGame(message[i],message[i+1],message[i+2],message[i+3],number(message[i+4]),number(message[i+5]),message[i+6]=="playing",message[i+7]=="1",message[i+8],message[i+9].split("\n"));
 				break;
-			case "chat": chat~=argument(1).length?text(argument(1),": ",argument(2)):argument(2); break;
-			case "action": chat~=text("* ",argument(1)," ",argument(2)); break;
-			case "whisper": chat~=text("*",argument(1),"* ",argument(2)); break; // (formats of the original's internet chat)
-			case "whispered": chat~=text("*to ",argument(1),"* ",argument(2)); break;
+			case "chat": show(argument(1),argument(1).length?": ":"",argument(2)); break;
+			case "notice": showPersonal(argument(1)); break;
+			case "action": show("* ",argument(1)," ",argument(2)); break;
+			case "whisper": showPersonal("*",argument(1),"* ",argument(2)); break; // (formats of the original's internet chat)
+			case "whispered": showPersonal("*to ",argument(1),"* ",argument(2)); break;
 			case "play": ticket=argument(2); break;
 			case "refused":
 				refusedReason=argument(1);

@@ -802,6 +802,10 @@ int run(string[] args){
 		void setMultiplayerConnection(bool host){
 			multiplayerOptions.host=host;
 			multiplayerOptions.joinIP=""; // (set by joinFromMainMenu)
+			// (the settings of this player in the previous lobby are still there)
+			multiplayerOptions.slot=options.slot;
+			multiplayerOptions.team=options.team;
+			multiplayerOptions.observer=options.observer;
 		}
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={

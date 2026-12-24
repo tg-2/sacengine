@@ -1193,7 +1193,7 @@ final class SacScene: Scene{
 	}
 	int lobbyRowsInView(char[4] id,Vector2f boxSize){
 		auto font=formSacFont!DagonBackend(FormFont.standard);
-		with(Renderer!DagonBackend) return max(1,cast(int)((boxSize.y-2.0f*lobbyTextBorder-(id=="PYTG"?lobbyConfigurationTitleHeight:0.0f))/font.lineHeight));
+		with(Renderer!DagonBackend) return max(1,cast(int)((boxSize.y-2.0f*lobbyTextBorder-(id=="PYTG"?lobbyConfigurationTitleHeight:lobbyChatTitleHeight(forms[0].sacForm.tag)))/font.lineHeight));
 	}
 	char[4] lobbyScrollDrag="\0\0\0\0"; // (textbox whose knob is dragged)
 	float lobbyScrollDragOffset=0.0f; // (from the top of the knob to the mouse)
@@ -3126,6 +3126,25 @@ final class SacScene: Scene{
 	InternetSession internet=null;
 	bool internetFormOpen(){ return mainMenuOpen&&forms.length&&forms[0].sacForm.tag=="YPSG"; }
 	string[] internetChat; // (kept during games)
+	string[] internetPending; // (whispers and notices that arrive in a lobby or a game)
+	void showInternetPending(){
+		if(!internetPending.length) return;
+		if(internetFormOpen){} // (already shown)
+		else if(lobbyFormOpen) foreach(line;internetPending) lobbyChat(line);
+		else if(!mainMenuOpen&&controller&&controller.hasStarted){
+			foreach(line;internetPending){
+				auto message=makeChatMessage!DagonBackend(-1,-1,ChatMessageType.network,internet.server,line,controller.currentFrame);
+				controller.sidechannel.chatMessages.addChatMessage(move(message)); // (only shown to this player)
+			}
+		}else return; // (until the game is loaded)
+		internetPending=null;
+	}
+	// "/w PLAYER TEXT" in a lobby or a game, returns false if the player is not connected to a server
+	bool internetWhisper(scope const(char)[] line){
+		if(!internet||!internet.online) return false;
+		internet.say("/w "~line.idup);
+		return true;
+	}
 	string[] internetPlayerLines; // (what the list of players contains: rooms as "#name", then nicknames)
 	string[] internetGameLines; // (numbers of the games)
 	string internetGame=null, internetPlayer=null; // (chosen in the lists)
@@ -3243,10 +3262,12 @@ final class SacScene: Scene{
 		if(!internet) return;
 		bool wasOnline=internet.online;
 		internet.step();
-		foreach(line;internet.chat){
-			internetChat~=line;
-			if(internetFormOpen) lobbyChat(line);
+		foreach(ref line;internet.chat){
+			internetChat~=line.text;
+			if(internetFormOpen) lobbyChat(line.text);
+			else if(line.personal) internetPending~=line.text;
 		}
+		showInternetPending();
 		if(internetChat.length>200) internetChat=internetChat[$-100..$].dup;
 		internet.chat=null;
 		if(!mainMenuOpen){
@@ -3795,6 +3816,9 @@ final class SacScene: Scene{
 	}
 
 	void sendChatMessage(scope const(char)[] message){
+		import std.uni: icmp;
+		auto command=message.findSplit(" ");
+		if(only("/w","/whisper","/msg").any!(name=>icmp(command[0],name)==0)&&internetWhisper(command[2])) return;
 		string name=null;
 		if(!observing){
 			if(!observing){
@@ -5992,6 +6016,7 @@ static:
 	// lobby screen: shows the lobby and collects the actions of this player for it
 	void showLobby(LobbyView view){ scene.showLobby(view); }
 	void lobbyChat(scope const(char)[][] parts...){ scene.lobbyChat(parts); }
+	bool internetWhisper(scope const(char)[] line){ return scene.internetWhisper(line); }
 	void hideLobby(){ scene.hideLobby(); }
 	void closeMainMenu(bool stopMusic=true){ scene.closeMainMenu(stopMusic); }
 	// "Restart" in the defeat form: the application starts a new game from the same game initialization
