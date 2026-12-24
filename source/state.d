@@ -13028,11 +13028,12 @@ bool castFreeze(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState
 bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	// original: sac doctors in a ritual reject paralysis (FSM event 24), so the ice shatters at once
 	// (FreezeSpellRun 0x4217c0 with 0x421630). updateFreeze shatters it on the next frame.
-	// The same holds for creatures playing dead or in Rock Form (FSM group PDED).
+	// The same holds for sac doctors that are still falling or bouncing (FSM group BRTH of sacd.FSMC)
+	// and for creatures playing dead or in Rock Form (FSM group PDED).
 	static bool rejectsParalysis(ref MovingObject!B obj){
 		with(CreatureMode) return !!obj.creatureState.mode.among(pretendingToDie,playingDead,pretendingToRevive,rockForm);
 	}
-	if(isRitualSacDoctor(target,state)||state.movingObjectById!(rejectsParalysis,()=>false)(target)){
+	if(isRitualSacDoctor(target,state)||isEmergingSacDoctor(target,state)||state.movingObjectById!(rejectsParalysis,()=>false)(target)){
 		state.addEffect(Freeze!B(target,spell,wizard,side,0));
 		return true;
 	}
@@ -13980,6 +13981,8 @@ bool petrify(B)(ref MovingObject!B obj,int lifetime,int attackingSide,Vector3f a
 	// and event 7 makes the sac doctor abort (TurnToStoneRun 0x4478b0). Other sac doctors abort when the stone
 	// breaks (damageStun in updatePetrification).
 	if(isRitualSacDoctor(obj,state)) return obj.kill(state);
+	// original: sac doctors that are still falling or bouncing (FSM group BRTH) reject paralysis and event 7
+	if(isEmergingSacDoctor(obj,state)) return false;
 	if(obj.creatureStats.effects.ccProtected) return false;
 	assert(!obj.creatureStats.effects.petrified);
 	// original: creatures playing dead or in Rock Form (FSM group PDED) reject paralysis too, so the stone ends at once
@@ -19435,7 +19438,7 @@ bool updateSacDocCarry(B)(ref SacDocCarry!B sacDocCarry,ObjectState!B state){
 					}
 					break;
 				case SacDocCarryStatus.pump:
-					if(!sacDoc.creatureState.mode==CreatureMode.pumping)
+					if(sacDoc.creatureState.mode!=CreatureMode.pumping) // (e.g. was frozen)
 						sacDoc.startPumping(state);
 					if(shrineDestroyed) sacDoc.kill(state);
 					if(sacDoc.creatureState.mode==CreatureMode.dying){
@@ -19590,6 +19593,18 @@ int spawnRitualSacDoctor(B)(int side,Vector3f position,float facing,ObjectState!
 	auto id=state.addObject(obj);
 	appear(id,updateFPS,state); // original: 0x447ca4
 	return id;
+}
+
+// the sac doctor was expelled by the vortex and did not get up yet, it cannot be damaged (see updateSacDocCarry)
+bool isEmergingSacDoctor(B)(int id,ObjectState!B state){
+	if(!id) return false;
+	return state.movingObjectById!(isEmergingSacDoctor,()=>false)(id,state);
+}
+bool isEmergingSacDoctor(B)(ref MovingObject!B obj,ObjectState!B state){
+	if(!obj.isSacDoctor) return false;
+	foreach(ref sacDocCarry;state.obj.opaqueObjects.effects.sacDocCarries.data)
+		if(sacDocCarry.sacDoctor==obj.id) return !!sacDocCarry.status.among(SacDocCarryStatus.fall,SacDocCarryStatus.bounce);
+	return false;
 }
 
 bool isRitualSacDoctor(B)(int id,ObjectState!B state){
