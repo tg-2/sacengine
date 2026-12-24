@@ -14,6 +14,7 @@ import stats;
 import bots.shiny, bots.warlord;
 import trig_state;
 import ritualvisuals;
+import weather;
 enum int updateFPS=60;
 static assert(updateFPS%animFPS==0);
 enum updateAnimFactor=updateFPS/animFPS;
@@ -13415,6 +13416,7 @@ bool castRainOfFire(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell
 	return true;
 }
 bool rainOfFire(B)(RainOfFire!B rainOfFire,ObjectState!B state){
+	state.weather.set(WeatherType.cinders,1.0f,5.0f,1.2f*rainOfFire.spell.duration); // original: 0x42932d
 	state.addEffect(move(rainOfFire));
 	return true;
 }
@@ -13734,6 +13736,8 @@ bool castVolcano(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B 
 	return true;
 }
 bool volcano(B)(Volcano!B volcano,ObjectState!B state){
+	state.weather.set(WeatherType.ash,1.0f,10.0f,120.0f); // original: 0x42a897, 0x42a8c4
+	state.weather.set(WeatherType.cinders,1.0f,5.0f,1.2f*volcano.spell.duration);
 	state.addEffect(volcano);
 	return true;
 }
@@ -13850,6 +13854,7 @@ bool castTornado(B)(int side,Vector3f position,ManaDrain!B manaDrain,SacSpell!B 
 	return true;
 }
 bool tornado(B)(Tornado!B tornado,ObjectState!B state){
+	state.weather.set(WeatherType.rain,1.0f,5.0f,2.0f*tornado.spell.duration); // original: 0x4243a4
 	state.addEffect(tornado);
 	return true;
 }
@@ -25097,7 +25102,6 @@ bool updateRainOfFire(B)(ref RainOfFire!B rainOfFire,ObjectState!B state){
 	with(rainOfFire){
 		++frame;
 		++cloudFrame;
-		// TODO: ash particles in the air
 		if(frame<=spell.duration*updateFPS){
 			auto gposition=position;
 			gposition.z=state.getHeight(gposition);
@@ -26354,7 +26358,7 @@ bool updateVolcano(B)(ref Volcano!B volcano,ObjectState!B state){
 			progress=1.0f;
 			state.obj.opaqueObjects.permanentDisplacement.volcanoDent(position.x,position.y);
 			addSpellScar("clov",position,state); // original: VolcanoEruptRun
-			// TODO: weather, widgets
+			// TODO: widgets
 			playSoundAt("tpre",position,state);
 			dealSplashSpellDamageAt(0,spell,volcanoGroundZeroRadius,wizard,side,position,DamageMod.none,state);
 			soundId=0; // (the bore sound fades out)
@@ -33540,6 +33544,7 @@ final class ObjectState(B){ // (update logic)
 		rng=rhs.rng;
 		obj=rhs.obj;
 		scars=rhs.scars;
+		weather=rhs.weather;
 		sid=rhs.sid;
 		trig.copyFrom(rhs.trig);
 		settings=rhs.settings;
@@ -33792,6 +33797,8 @@ final class ObjectState(B){ // (update logic)
 		updateWarlords(this);
 		frameprof.mark("bots");
 		trig.endTriggers(this);
+		updateRandomWeather(this);
+		updateWeather(this);
 		proximity.end();
 		frameprof.endStep(frame);
 	}
@@ -33823,6 +33830,7 @@ final class ObjectState(B){ // (update logic)
 	}
 	Settings settings;
 	ScarLog scars; // scars on the terrain, see sacmap.ScarLog
+	Weather weather;
 	@property bool fogOfWar(){ return settings.fogOfWar; }
 	@property bool fogOfWar3d(){ return settings.fogOfWar3d; }
 	@property bool alliedVision(){ return settings.alliedVision; }
@@ -35794,6 +35802,12 @@ void loopSoundAtRange(B)(ref int soundId,char[4] sound,Vector3f a,Vector3f b,Obj
 void loopSpellSoundAt(B)(ref int soundId,SoundType soundType,Vector3f position,ObjectState!B state,SoundEventFlags flags=SoundEventFlags.none){ loopSpellSound(soundId,soundType,0,position,position,flags,state); }
 void loopSpellSoundAt(B)(ref int soundId,SoundType soundType,int object,ObjectState!B state,SoundEventFlags flags=SoundEventFlags.none){ loopSpellSound(soundId,soundType,object,Vector3f(0.0f,0.0f,0.0f),Vector3f(0.0f,0.0f,0.0f),flags,state); }
 void loopSpellSoundAtRange(B)(ref int soundId,SoundType soundType,Vector3f a,Vector3f b,ObjectState!B state){ loopSpellSound(soundId,soundType,0,a,b,SoundEventFlags.range,state); }
+// not positional, heard by all sides
+void loopFlatSound(B)(ref int soundId,char[4] sound,float gain,ObjectState!B state){
+	auto position=Vector3f(0.0f,0.0f,0.0f);
+	if(refreshLoopingSound(soundId,0,position,position,state)) state.obj.soundEvents[soundEventIndex(soundId,state)].gain=gain;
+	else soundId=addSoundEvent(sound,-1,0,position,gain,cast(SoundEventFlags)(SoundEventFlags.flat|SoundEventFlags.loop),state);
+}
 // effect with a sound that follows it (setSoundPosition in its update function)
 T withSound(T)(T effect,int soundId){
 	effect.soundId=soundId;
@@ -36496,7 +36510,7 @@ immutable char[4][] directSoundTags=[
 	"rulf","shtr","skps","slio","slqs","smlh","snrb","snrt","srcs","ssab","stfr","sxts",
 	"thed","thsg","thsv","tihb","tihg","tlep","tlps","tlts","toor","tpre","tscl","tsfr",
 	"tugt","ukps","vaps","vniw","walc","wobr","xdlb","xnhp","xpvi","zzub",
-	"tnof","htlm","rifa"
+	"tnof","htlm","rifa","niar"
 ];
 
 // Loads assets that would otherwise only be loaded when they are first used during the game, inside a simulation step,

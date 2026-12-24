@@ -16,6 +16,7 @@ import particlecache: ParticleCache;
 import widgetrenderer: WidgetRenderer, StaticRenderer;
 import creaturerenderer: CreatureRenderer;
 import meshbatch;
+import weather, weathervisuals;
 import std.exception: enforce;
 import state,sacobject,sacspell,nttData,sacmap,levl,form,sacform,sacfont;
 import trig_state: genericTriggerText, triggerResourceFilename;
@@ -1395,6 +1396,7 @@ struct Renderer(B){
 		createEffects();
 		HudOpt hudOpt={freetypeFonts: options.freetypeFonts};
 		initializeHUD(hudOpt);
+		weatherVisuals=typeof(weatherVisuals).create(whiteTexture);
 	}
 	// Engine Options: pixel-perfect forms and FreeType fonts can change at any time, from the next frame on
 	void setPixelPerfectForms(bool enable){
@@ -1461,10 +1463,12 @@ struct Renderer(B){
 			if(!(sunDirection.length>0.00001f)) sunDirection=Vector3f(0,0,1);
 			env.sunRotation=rotationBetween(Vector3f(0,0,1),sunDirection.normalized());
 		}
-		env.backgroundColor=capColor(Color4f(envi.skyRed/255.0f,envi.skyGreen/255.0f,envi.skyBlue/255.0f,1.0f));
+		mapSkyColor=capColor(Color4f(envi.skyRed/255.0f,envi.skyGreen/255.0f,envi.skyBlue/255.0f,1.0f));
+		env.backgroundColor=mapSkyColor;
 		B.shadowMap.shadowColor=Color4f(envi.ambientRed/255.0f,envi.ambientGreen/255.0f,envi.ambientBlue/255.0f,1.0f);
 		B.shadowMap.shadowBrightness=max(0.0f,min(1.0f,1.0f-envi.shadowStrength));
-		env.fogColor=capColor(Color4f(envi.fogRed/255.0f,envi.fogGreen/255.0f,envi.fogBlue/255.0f,1.0f));
+		mapFogColor=capColor(Color4f(envi.fogRed/255.0f,envi.fogGreen/255.0f,envi.fogBlue/255.0f,1.0f));
+		env.fogColor=mapFogColor;
 		// fogType ?
 		mapFogStart=envi.fogNearZ;
 		mapFogEnd=envi.fogFarZ;
@@ -1480,7 +1484,32 @@ struct Renderer(B){
 		env.fogEnd=enableFog?mapFogEnd:defaultFogEnd;
 	}
 
+	WeatherVisuals!B weatherVisuals;
+	Color4f mapSkyColor,mapFogColor;
+	float skyBrightness=1.0f;
+	bool skyVisible=true; // (lightning: the sky is white)
+	// sky and fog for the current weather (once per frame, before anything is drawn)
+	void updateWeather(ref Weather weather,bool enableWeather,bool enableFog){
+		static float blend(float a,float b,float t){ return a+t*(b-a); }
+		auto env=B.environment;
+		auto darkness=enableWeather?weatherDarkness(weather):0.0f;
+		skyVisible=!(enableWeather&&weather.flashFrames>0);
+		skyBrightness=weatherSkyEnergy(blend(1.0f,weatherSkyBrightness,darkness));
+		setFog(enableFog&&skyVisible); // (no fog during lightning, 0x1603b793)
+		if(enableFog&&skyVisible){
+			env.fogStart=blend(env.fogStart,weatherFogStart,darkness);
+			env.fogEnd=blend(env.fogEnd,weatherFogEnd,darkness);
+		}
+		static Color4f darken(Color4f color,float darkness){
+			enum target=weatherSkyColor;
+			return Color4f(blend(color.r,target,darkness),blend(color.g,target,darkness),blend(color.b,target,darkness),color.a);
+		}
+		env.fogColor=darken(mapFogColor,darkness);
+		env.backgroundColor=skyVisible?darken(mapSkyColor,darkness):Color4f(sacSky.energy,sacSky.energy,sacSky.energy,1.0f);
+	}
+
 	void renderSky(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		if(!skyVisible) return;
 		auto totalTime=state.frame*1.0f/updateFPS;
 		B.sacSkyMaterialBackend.sunLoc = sacSky.sunSkyRelLoc(info.camera.position);
 		B.sacSkyMaterialBackend.cloudOffset=state.frame%(64*updateFPS)*1.0f/(64*updateFPS)*Vector2f(1.0f,-1.0f);
@@ -1493,7 +1522,7 @@ struct Renderer(B){
 		backend0.bind(null,rc);
 		B.enableDepthMask();
 		backend0.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-		backend0.setEnergy(sacSky.energy);
+		backend0.setEnergy(sacSky.energy*skyBrightness);
 		backend0.setTransformation(skyPosition,skyRotation,rc);
 		backend0.bindDiffuse(map.textures[skybIndex]);
 		sacSky.skyb.render(rc);
@@ -1504,14 +1533,14 @@ struct Renderer(B){
 		auto backend1=B.sacSunMaterialBackend;
 		backend1.bind(null,rc);
 		backend1.setAlpha(1.0f);
-		backend1.setEnergy(25.0f*sacSky.energy);
+		backend1.setEnergy(25.0f*sacSky.energy*skyBrightness);
 		backend1.bindDiffuse(map.textures[sunIndex]);
 		backend1.setTransformation(skyPosition,Quaternionf.identity(),rc); // TODO: don't create rotation matrix
 		sacSky.sun.render(rc);
 		auto backend2=B.sacSkyMaterialBackend;
 		backend2.bind(null,rc);
 		backend2.setAlpha(min(map.envi.maxAlphaFloat,1.0f));
-		backend2.setEnergy(sacSky.energy);
+		backend2.setEnergy(sacSky.energy*skyBrightness);
 		backend2.bindDiffuse(map.textures[skyIndex]);
 		backend2.setTransformation(skyPosition,Quaternionf.identity(),rc); // TODO: don't create rotation matrix
 		sacSky.sky.render(rc);
@@ -1668,6 +1697,7 @@ struct Renderer(B){
 		int maxScarTextures=256; // (client option)
 		int committedFrame=-1; // scars of later frames may still be rolled back
 		bool enableHdr=false;
+		bool enableWeather=true;
 	}
 
 	private CreatureOverride!B[] creatureOverrides;
@@ -6903,6 +6933,10 @@ struct Renderer(B){
 	void renderTransparentEntities3D(R3DOpt options,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		renderSky(state,info,rc);
 		renderNTTs!(RenderMode.transparent)(options,state,info,rc);
+		if(options.enableWeather){
+			rc.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
+			weatherVisuals.render(state,rc.cameraPosition,rc);
+		}
 		renderCreatureStats(state,info,rc);
 	}
 	static struct R2DOpt{

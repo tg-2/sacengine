@@ -16,7 +16,7 @@ import sacobject, sacspell, stats;
 import bots.shiny: SideType, isBot, botSideChanged;
 import nttData: texts, samps, tipTags, spels, SpellTag;
 import text_, samp, sset: SoundType;
-import state;
+import state, weather;
 
 // a trigger run is deleted when its active flag is cleared (retail: TRIGGER::Error 0x76320 clears
 // run+0x4 bit0, which makes the run get deleted instead of rescheduled)
@@ -2198,7 +2198,12 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		if(id!=0) state.movingObjectById!((ref obj,stat,value,state){ .setCreatureStat(obj,stat,value,state); },(){})(id,setStat.creatureStat,value,state);
 		return false;
 	}
-	if(cast(TrigSetWeatherAction)action) return false; // no weather in sacengine
+	// (retail 0x47a99d to 0x47aa04)
+	if(auto setWeather=cast(TrigSetWeatherAction)action){
+		auto type=cast(WeatherType)(setWeather.weather-TrigWeather.min);
+		state.weather.set(type,setWeather.switch_==TrigSwitch.on?1.0f:0.0f,5.0f,0.0f,true);
+		return false;
+	}
 	// (retail 0x47aa15, 0x47aa40; the last one counts, only used in campaigns, see campaign.d)
 	if(auto next=cast(TrigSetNextMissionFilenameAction)action){
 		triggerState.nextMission=-1;
