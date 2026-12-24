@@ -402,9 +402,9 @@ final class AudioBackend(B){
 					if(triggerSoundMatches(sound,kind,speech.id,speech.side,sample,startTick,state.map.mapFolder)) return;
 				startTriggerSound(kind,speech.id,speech.side,sample,startTick,state.map.mapFolder,0);
 			}
-			if(speech.kind==TriggerSpeechKind.god){
+			if(speech.kind==TriggerSpeechKind.god){ // (not in the first tick of disappearing, because the next speech may follow at once, 0x47421a)
 				if(speech.intro>0&&state.trig.tick<speech.startTick+speech.intro) godSound(2,godAppearsSound,speech.startTick);
-				if(speech.closeTick>=0) godSound(3,godDisappearsSound,speech.closeTick);
+				if(speech.closeTick>=0&&state.trig.tick>speech.closeTick) godSound(3,godDisappearsSound,speech.closeTick);
 			}
 		}
 		foreach(ref event;state.trig.audioEvents){

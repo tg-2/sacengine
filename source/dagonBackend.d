@@ -448,6 +448,7 @@ final class SacScene: Scene{
 		//assert(this.state is null);
 	}do{
 		this.state=state;
+		renderer.loadGodFilms(state?state.current.triggers:null);
 		deferredEnvPass.landFloorTexture=0;
 		deferredEnvPass.landTintTexture=0;
 		if(state){
@@ -817,7 +818,7 @@ final class SacScene: Scene{
 	TriggerSpeech* currentTriggerInputSpeech(){
 		if(!state) return null;
 		foreach(ref speech;state.current.trig.speeches)
-			if(speech.startTick>=0&&speech.pauseForInput) return &speech;
+			if(speech.startTick>=0&&speech.closeTick<0&&speech.pauseForInput) return &speech;
 		return null;
 	}
 	TriggerSpeech* currentTriggerSpeech(){ // (that can be skipped)

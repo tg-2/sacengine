@@ -101,6 +101,26 @@ bool fileExists(string filename){
 	import std.file:exists;
 	return exists(filename);
 }
+// the file with this path relative to the working directory, whatever the case of its folders and its name is; null: there is none
+string findFileIgnoringCase(string[] path){
+	import std.file: dirEntries, SpanMode;
+	import std.path: baseName, buildPath;
+	import std.uni: icmp;
+	auto result=buildPath(path);
+	if(fileExists(result)) return result;
+	result=null;
+	foreach(name;path){
+		string next=null;
+		try foreach(entry;dirEntries(result.length?result:".",SpanMode.shallow)){
+			if(icmp(baseName(entry.name),name)) continue;
+			next=result.length?buildPath(result,baseName(entry.name)):baseName(entry.name);
+			break;
+		}catch(Exception e){}
+		if(!next) return null;
+		result=next;
+	}
+	return result;
+}
 ubyte[] readFile(string filename){
 	filename=fixPath(filename);
 	if(wadManager&&filename in wadManager.files)
