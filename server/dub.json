@@ -1,0 +1,19 @@
+{
+	"name": "sacserver",
+	"description": "Dedicated server for the Internet mode of SacEngine",
+	"copyright": "Copyright © 2026, tg",
+	"license": "AGPL-3.0",
+	"targetType": "executable",
+	"targetPath": "..",
+	"buildRequirements": ["requireBoundsCheck","requireContracts"],
+	"sourcePaths": ["."],
+	"importPaths": [".", "../source"],
+	"stringImportPaths": ["../.git"],
+	"dflags": ["-i=-std", "-i=-core", "-i=-dagon", "-i=-dlib", "-i=-derelict", "-i=-dmech"],
+	"dependencies": {
+		"derelict-ft": "~>2.0.0-beta.2",
+		"derelict-al": "~>2.0.0-beta.2",
+		"dlib": {"path": "../dlib", "version": "*"},
+		"dagon": {"path": "../dagon", "version": "*"}
+	}
+}

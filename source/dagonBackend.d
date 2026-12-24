@@ -22,6 +22,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import engineoptions;
+import internet: InternetSession,ServerGame;
 import hotkeys_;
 
 // actions of the main menu, provided by the application (app.d)
@@ -33,6 +34,10 @@ struct MainMenuActions{
 	bool delegate() hostGame; // TCP/IP: create a game
 	bool delegate(string address) joinGame; // TCP/IP: join the game at this address (empty: as --join), see setMainMenuJoinStatus
 	void delegate() cancelJoin; // (while joining)
+	// Internet: a dedicated server (see internet.d), null if none is configured
+	InternetSession delegate() connectInternet;
+	bool delegate(InternetSession session) joinInternetGame; // the game that the server has given a ticket for, as joinGame
+	void delegate(InternetSession session) reportInternetGame; // (each frame during a game)
 	void delegate() leaveGame; // back to the main menu: the application discards the game or lobby (saving its recording)
 }
 // main menu, form Gjoi: progress of joining a game (the lobby is shown once joined)
@@ -1168,6 +1173,7 @@ final class SacScene: Scene{
 		}
 		return false;
 	}
+	bool chatScreenOpen(int formIndex){ return formIndex==0&&forms.length&&(lobbyFormOpen&&forms[0].sacForm.tag=="ybol"||internetFormOpen); }
 	static bool isLobbyScrolled(char[4] id){ return id=="tahc"||id=="PYTG"; }
 	// position of the knob in [0,1], the chat is scrolled up from its bottom
 	float lobbyScrollPosition(char[4] id){
@@ -1216,7 +1222,7 @@ final class SacScene: Scene{
 		if(lobbyScrollDrag=="\0\0\0\0") return;
 		Vector2f knob,boxSize;
 		float trackLength;
-		if(!lobbyFormOpen||!eventManager.mouseButtonPressed[MB_LEFT]||!lobbyScrollbar(lobbyScrollDrag,knob,trackLength,boxSize)||trackLength<=0.0f){
+		if(!chatScreenOpen(0)||!eventManager.mouseButtonPressed[MB_LEFT]||!lobbyScrollbar(lobbyScrollDrag,knob,trackLength,boxSize)||trackLength<=0.0f){
 			lobbyScrollDrag="\0\0\0\0";
 			return;
 		}
@@ -1913,7 +1919,8 @@ final class SacScene: Scene{
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "pmcs","ctsc": element.enabled=false; break; // campaign, custom campaign: TODO
-				case "!NAL","teni": element.enabled=false; break; // LAN game (IPX), internet (GameSpy): not supported
+				case "!NAL": element.enabled=false; break; // LAN game (IPX): not supported
+				case "teni": element.enabled=mainMenuActions.connectInternet!is null; break; // Internet: a dedicated server
 				default: break;
 			}
 		}
@@ -1950,7 +1957,12 @@ final class SacScene: Scene{
 		formsReplaced();
 	}
 	void mainMenuElementClicked(char[4] form,char[4] id){
+		if(form.among("ncSG","YPSG","magG","fniG","vdab","tcjr")){
+			internetElementClicked(form,id);
+			return;
+		}
 		switch(id){
+			case "teni": connectInternet(); break; // Internet
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
 			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
@@ -1970,7 +1982,8 @@ final class SacScene: Scene{
 			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog (after startFailed: to the screen that started the game)
 				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
 				closeMainMenuDialog();
-				openMainMenuReturnScreen();
+				if(internetFormOpen) showInternetChat();
+				else openMainMenuReturnScreen();
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "stpo": openOptionsScreen(); break; // options
@@ -2020,6 +2033,7 @@ final class SacScene: Scene{
 	void openMainMenuReturnScreen(){
 		auto target=mainMenuReturnTo;
 		if(target=="p1_g") openScenarioForm(true);
+		else if(target=="YPSG") returnToInternet();
 		else if(target!="ltit") openMainMenuDialog(target,true);
 	}
 	// a game started from the main menu could not be started (e.g. hosting: the port is already in use): as leaveGame,
@@ -2755,6 +2769,7 @@ final class SacScene: Scene{
 				info.keyboardLists[3].scroll=0;
 				updateKeyboardLists();
 				break;
+			case 4,5: internetListClicked(Renderer!DagonBackend.keyboardListIndex(id),line); break; // Internet: games, players
 			case 3: // a command: its key
 				auto command=keyboardCategoryRows[line];
 				forms.length=forms.length-1; // (closes nbnd)
@@ -2816,13 +2831,17 @@ final class SacScene: Scene{
 		}
 	}
 	// buttons and list scrollbars of the keyboard options (main menu subform TPOK, in the game ikop)
+	bool keyboardElementScrolled(int formIndex,int elementIndex){ // (scrollbar)
+		auto element=&forms[formIndex].elements[elementIndex];
+		auto list=keyboardList(formIndex,element.id);
+		if(!list) return false;
+		import std.math: round;
+		list.scroll=cast(int)round(element.knobPosition*list.scrollMax);
+		return true;
+	}
 	bool keyboardElementClicked(int formIndex,int elementIndex){
 		auto element=&forms[formIndex].elements[elementIndex];
-		if(auto list=keyboardList(formIndex,element.id)){ // (scrollbar)
-			import std.math: round;
-			list.scroll=cast(int)round(element.knobPosition*list.scrollMax);
-			return true;
-		}
+		if(keyboardElementScrolled(formIndex,elementIndex)) return true;
 		switch(element.id){
 			case "+yek": // Add New Binding
 				rememberMenuFocus();
@@ -3101,6 +3120,285 @@ final class SacScene: Scene{
 			audio.playHistorySample(speechHistory[speechHistoryIndex].sample,state.current.map.mapFolder);
 	}
 
+	// Internet mode of the original (GameSpy) with a dedicated server: progress of the connection (form GScn), the lobby of the server
+	// with chat, games and players (form GSPY instead of titl), over it Create A Game (Ggam) and Game information (Ginf).
+	// The session stays open during games
+	InternetSession internet=null;
+	bool internetFormOpen(){ return mainMenuOpen&&forms.length&&forms[0].sacForm.tag=="YPSG"; }
+	string[] internetChat; // (kept during games)
+	string[] internetPlayerLines; // (what the list of players contains: rooms as "#name", then nicknames)
+	string[] internetGameLines; // (numbers of the games)
+	string internetGame=null, internetPlayer=null; // (chosen in the lists)
+	string internetGamePassword=null;
+	void connectInternet(){
+		if(internet||!mainMenuActions.connectInternet) return;
+		try internet=mainMenuActions.connectInternet();
+		catch(Exception e){
+			showInternetError(e.msg);
+			return;
+		}
+		internetChat=null;
+		setInternetProgress("Connecting...");
+		openMainMenuDialog("ncSG");
+	}
+	void setInternetProgress(string text){
+		info.mainMenuJoinText.length=0;
+		foreach(char c;text) info.mainMenuJoinText~=c;
+	}
+	void showInternetError(string text){ // (over the multiplayer dialog, which its button opens again)
+		setInternetProgress(text);
+		openMainMenuDialog("ncSG");
+	}
+	void closeInternet(){
+		if(internet) internet.close();
+		internet=null;
+		info.lobbyChat.length=0;
+	}
+	void openInternetForm(){
+		rememberMenuFocus();
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("YPSG");
+		foreach(ref element;form.elements.data){
+			switch(element.id){
+				case "oglG": element.visible=false; break; // (logo of GameSpy)
+				case "fniP": element.enabled=false; break; // Player info: TODO
+				default: break;
+			}
+		}
+		forms~=.move(form);
+		formsReplaced();
+		foreach(i;4..6) info.keyboardLists[i]=KeyboardList.init;
+		showInternetChat();
+		updateInternetForm();
+	}
+	void showInternetChat(){
+		info.lobbyChat.length=0;
+		info.lobbyChatScroll=0;
+		foreach(line;internetChat) lobbyChat(line);
+	}
+	void returnToInternet(){ // (after a game or lobby)
+		if(internet&&internet.online){
+			internet.leftGame();
+			openInternetForm();
+			return;
+		}
+		auto error=internet&&internet.error.length?internet.error:"The connection to the server was lost.";
+		closeInternet();
+		openMainMenuDialog("ylpm",true);
+		showInternetError(error);
+	}
+	// text that fits the width (a longer one ends with ...)
+	static string shortenedFormText(string text,float width){
+		import sacfont: FormatSettings, getSize;
+		auto font=formSacFont!DagonBackend(FormFont.standard);
+		import std.utf: strideBack;
+		if(font.getSize(text,FormatSettings()).x<=width) return text;
+		while(text.length&&font.getSize(text~"...",FormatSettings()).x>width) text=text[0..$-strideBack(text)];
+		return text~"...";
+	}
+	void updateInternetForm(){ // (each frame while it is open)
+		static void setLines(ref KeyboardList list,string[] lines,int selection){
+			list.lines.length=0;
+			foreach(i,line;lines){
+				if(i) list.lines~='\n';
+				foreach(char c;line) list.lines~=c;
+			}
+			list.numLines=to!int(lines.length);
+			list.selection=selection;
+		}
+		string[] lines;
+		int selection=-1;
+		internetGameLines=null;
+		foreach(ref game;internet.games){
+			if(game.id==internetGame) selection=to!int(lines.length);
+			internetGameLines~=game.id;
+			lines~=text(shortenedFormText(game.name,Renderer!DagonBackend.keyboardKeysColumn-8.0f),"\t",game.players,"/",game.slots,game.playing?" *":"");
+		}
+		setLines(info.keyboardLists[4],lines,selection);
+		lines=null;
+		selection=-1;
+		internetPlayerLines=null;
+		if(internet.rooms.length>1) foreach(ref room;internet.rooms){ // (rooms can be entered here, or with /join)
+			internetPlayerLines~="#"~room.name;
+			lines~=text(room.name==internet.room?"> ":"   ",shortenedFormText(room.name,Renderer!DagonBackend.keyboardKeysColumn-24.0f),"\t(",room.players,")");
+		}
+		foreach(ref player;internet.players){
+			if(player.nickname==internetPlayer) selection=to!int(lines.length);
+			internetPlayerLines~=player.nickname;
+			lines~=player.game.length?text(shortenedFormText(player.nickname,Renderer!DagonBackend.keyboardKeysColumn-8.0f),"\t",shortenedFormText(player.game,56.0f)):player.nickname;
+		}
+		setLines(info.keyboardLists[5],lines,selection);
+		foreach(ref element;forms[0].elements.data){
+			void set(string text){ setElementText(element,shortenedFormText(text,188.0f)); }
+			switch(element.id){
+				case "tats": set(internet.server); break;
+				case "dnep": set(internet.room); break;
+				case "orre": set(internet.nickname); break;
+				case "pshw": element.enabled=internetPlayer.length!=0; break;
+				default: break;
+			}
+		}
+	}
+	void updateInternet(){ // (each frame, also during a game)
+		if(!internet) return;
+		bool wasOnline=internet.online;
+		internet.step();
+		foreach(line;internet.chat){
+			internetChat~=line;
+			if(internetFormOpen) lobbyChat(line);
+		}
+		if(internetChat.length>200) internetChat=internetChat[$-100..$].dup;
+		internet.chat=null;
+		if(!mainMenuOpen){
+			if(mainMenuActions.reportInternetGame) mainMenuActions.reportInternetGame(internet);
+			return;
+		}
+		if(internet.status==InternetSession.Status.closed){
+			if(!internetFormOpen&&!(forms.length&&forms[$-1].sacForm.tag=="ncSG")) return; // (a game is joined, see returnToInternet)
+			auto error=internet.error.length?internet.error:"The connection to the server was lost.";
+			bool wasOpen=internetFormOpen;
+			closeInternet();
+			if(wasOpen) openMainMenu(mainMenuActions,true);
+			showInternetError(error);
+			return;
+		}
+		if(!wasOnline&&internet.online&&!internetFormOpen) openInternetForm();
+		if(!internetFormOpen) return;
+		updateInternetForm();
+		updateInternetGameForm();
+		if(internet.ticket.length){
+			mainMenuReturnTo="YPSG";
+			info.lobbyChat.length=0; // (from now on the chat of the lobby of the game)
+			openMainMenuDialog("iojG");
+			if(!mainMenuActions.joinInternetGame(internet)) closeMainMenuDialog();
+		}
+		if(internet.refusedReason.length){
+			auto reason=internet.refusedReason;
+			internet.refusedReason=null;
+			if(reason=="version") openMainMenuDialog("vdab");
+			else if(reason=="full") openMainMenuDialog("tcjr");
+			else{
+				setInternetProgress(internet.refusedText);
+				openMainMenuDialog("ncSG");
+			}
+		}
+	}
+	string internetEntry(char[4] id,bool clear=false){
+		foreach(ref element;forms[$-1].elements.data) if(element.type==.form.ElementType.entrybox&&element.id==id){
+			auto result=element.textInput.data.idup;
+			if(clear) setElementText(element,"");
+			return result;
+		}
+		return "";
+	}
+	ServerGame* chosenInternetGame(){
+		if(internet) foreach(ref game;internet.games) if(game.id==internetGame) return &game;
+		return null;
+	}
+	void openInternetGameForm(){ // Game information
+		auto game=chosenInternetGame();
+		if(!game) return;
+		openMainMenuDialog("fniG");
+		updateInternetGameForm();
+		if(game.hasPassword) foreach(i,ref element;forms[$-1].elements.data)
+			if(element.type==.form.ElementType.entrybox) forms[$-1].activeIndex=to!int(i);
+	}
+	void updateInternetGameForm(){ // (each frame while it is open)
+		if(forms[$-1].sacForm.tag!="fniG") return;
+		auto game=chosenInternetGame();
+		if(!game){ // (the game is over)
+			closeMainMenuDialog();
+			return;
+		}
+		foreach(ref element;forms[$-1].elements.data){
+			switch(element.id){
+				case "eman": setElementText(element,shortenedFormText(game.name,184.0f)); break;
+				case "_pam": setElementText(element,shortenedFormText(game.map,184.0f)); break;
+				case "pytg": setElementText(element,game.playing?"Running":"Lobby"); break;
+				case "DAPI": setElementText(element,"Host"); break; // (instead of the IP address)
+				case "dapi": setElementText(element,game.host); break;
+				case "GNIP": setElementText(element,"Players"); break; // (instead of the ping)
+				case "gnip": setElementText(element,text(game.players,"/",game.slots)); break;
+				case "ssap","SSAP": element.enabled=game.hasPassword; break;
+				default: break;
+			}
+		}
+		info.internetGamePlayers.length=0;
+		foreach(i,nickname;game.nicknames){
+			if(i) info.internetGamePlayers~='\n';
+			foreach(char c;nickname) info.internetGamePlayers~=c;
+		}
+	}
+	void internetListClicked(int list,int line){
+		if(!internet) return;
+		if(list==4){
+			if(line>=internetGameLines.length) return;
+			internetGame=internetGameLines[line];
+			openInternetGameForm();
+			return;
+		}
+		if(line>=internetPlayerLines.length) return;
+		auto entry=internetPlayerLines[line];
+		if(entry.startsWith("#")&&line<internet.rooms.length) internet.enterRoom(entry[1..$]);
+		else internetPlayer=entry;
+	}
+	void internetElementClicked(char[4] form,char[4] id){
+		if(form=="ncSG"){ // connecting, or an error: its button closes it
+			if(id!="lcnc") return;
+			if(internetFormOpen) closeMainMenuDialog();
+			else{
+				closeInternet();
+				openMainMenuDialog("ylpm",true);
+			}
+			return;
+		}
+		if(!internet) return;
+		switch(form){
+			case "YPSG":
+				switch(id){
+					case "dnes": // Send
+						auto line=internetEntry("txtc",true);
+						if(line.length) internet.say(line);
+						break;
+					case "pshw": // Whisper (to the player who is chosen in the list)
+						auto line=internetPlayer.length?internetEntry("txtc",true):"";
+						if(line.length) internet.whisper(internetPlayer,line);
+						break;
+					case "magc": // Create A Game
+						openMainMenuDialog("magG");
+						foreach(ref element;forms[$-1].elements.data) if(element.id=="mang"&&element.type==.form.ElementType.entrybox)
+							setElementText(element,internet.nickname~"'s game");
+						break;
+					case "lcnc": // Logout
+						closeInternet();
+						openMainMenu(mainMenuActions,true);
+						openMainMenuDialog("ylpm",true);
+						break;
+					default: break;
+				}
+				break;
+			case "magG":
+				if(id=="8rcg"){
+					auto name=internetEntry("mang"), password=internetEntry("ssap");
+					closeMainMenuDialog();
+					internet.createGame(name,password);
+				}else if(id=="cncg") closeMainMenuDialog();
+				break;
+			case "fniG":
+				if(id=="nioj"){
+					auto game=chosenInternetGame();
+					auto password=internetEntry("ssap");
+					closeMainMenuDialog();
+					if(!game) break;
+					if(game.commit!=options.commit) openMainMenuDialog("vdab");
+					else internet.joinGame(game.id,password);
+				}else if(id=="cncg") closeMainMenuDialog();
+				break;
+			case "vdab","tcjr": if(id=="tuqh") closeMainMenuDialog(); break; // different version, full
+			default: break;
+		}
+	}
+
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
@@ -3285,9 +3583,10 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr": // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="spam"){ // (scenario list: scrollbar)
 					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
+				}else if(elementIndex<forms[formIndex].elements.length&&keyboardElementScrolled(formIndex,elementIndex)){ // (Internet: lists)
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
@@ -3361,7 +3660,7 @@ final class SacScene: Scene{
 			if(mbDown!=0){
 				form.activeIndex=mouse.target.elementIndex;
 				resetTextCursor();
-				if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id)&&mouseButtonDown[MB_LEFT])
+				if(chatScreenOpen(formIndex)&&isLobbyScrolled(element.id)&&mouseButtonDown[MB_LEFT])
 					scrollbarPressed=lobbyScrollbarPressed(element.id);
 				if(element.type==.form.ElementType.slider&&element.enabled&&mouseButtonDown[MB_LEFT])
 					pressSlider(formIndex,elementIndex);
@@ -3376,7 +3675,7 @@ final class SacScene: Scene{
 				}
 				if(formIndex>=forms.length) return;
 			}
-			if(lobbyFormOpen&&form.sacForm.tag=="ybol"&&isLobbyScrolled(element.id))
+			if(chatScreenOpen(formIndex)&&isLobbyScrolled(element.id))
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
 			if(mapListFormOpen&&formIndex+1==forms.length&&Renderer!DagonBackend.isListElement(element.id))
 				openFormList.scroll-=lobbyWheelRows*eventManager.mouseWheelY;
@@ -3444,7 +3743,11 @@ final class SacScene: Scene{
 			}else{
 				if(form.sacForm.tag=="ipct"&&activeElement.id=="__pi"){
 					mainMenuElementClicked("ipct","nioj");
+				}else if(mainMenuOpen&&form.sacForm.tag.among("YPSG","magG","fniG")){ // (Internet: chat, create, join)
+					playMenuActionSound();
+					internetElementClicked(form.sacForm.tag,form.sacForm.tag=="YPSG"?"dnes":form.sacForm.tag=="magG"?"8rcg":"nioj");
 				}
+				if(formIndex>=forms.length) return;
 			}
 		}
 		foreach(_;0..keyDown[KEY_ESCAPE]){
@@ -5216,6 +5519,7 @@ final class SacScene: Scene{
 		auto fpSw=frameprof.timer();
 		scope(exit) frameprof.reportRenderedFrame(dt,fpSw.peek);
 		frameprof.beginLogicFrame();
+		updateInternet();
 		if(leaveGamePending){
 			leaveGamePending=false;
 			leaveGameNow();

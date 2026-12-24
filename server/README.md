@@ -1,0 +1,15 @@
+# Dedicated server
+
+Chat rooms, a list of games and a relay for each game, for Internet in the multiplayer menu. The server does not simulate the games, one of the players hosts each of them. It does not need the data of the original game.
+
+Build (creates `sacserver` in the main folder): `dub build --root=server`
+
+Run: `./sacserver --name="My server"` (port 9117, TCP; `--help` shows the options). Accounts, rooms, bans and the key of the server are saved in the folder `server-data`: keep a copy, and keep `server-key` secret.
+
+Players: `--server=address` (or `address:port`) in their settings enables Internet in the multiplayer menu.
+
+- Everything is encrypted. The key in the file `player-key` is the account of a player, there are no passwords and no personal data. Whoever loses the file needs an operator to get the nickname back (`/account recover`).
+- Players remember the key of the server (`server-keys`) and refuse to connect if it has changed.
+- The owner types commands in the console of the server, `help` lists them. `role add NICKNAME operator` allows a player to use them in the chat, the role `moderator` allows to kick, mute and ban. Other roles open private rooms (`room roles ROOM ROLE`).
+- The nicknames that are shown in a game are sent by the players themselves.
+- The addresses of the players are not saved and not shown to anyone.

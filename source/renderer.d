@@ -212,13 +212,14 @@ struct RenderInfo(B){
 		}
 	}
 	Array!char mainMenuJoinText; // (main menu, form Gjoi: the progress of joining, textbox prog)
+	Array!char internetGamePlayers; // Internet, form Ginf
 	Array!char scenarioMapInfo; // (scenario screen: lines about the chosen map, textbox ipam)
 	string[6] missionObjectives; // (game menu, form mobj: text elements obj1 to obj6)
 	bool[6] missionObjectivesCompleted; // (greyed)
 	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
 	string optionsAudioDevice; // (Options, sound: textbox prov)
 	bool optionsAudioDeviceShown;
-	KeyboardList[4] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; see Renderer.keyboardListIds)
+	KeyboardList[6] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; Internet: glst, plst; see Renderer.keyboardListIds)
 	bool keyboardListsShown; // (Options in the main menu: the keyboard subform is shown)
 	int lobbyNumSlots=0;
 	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
@@ -6279,15 +6280,16 @@ struct Renderer(B){
 	// (rows of text in view stay the same when lines are added), the configuration down from its first line
 	void renderLobbyChat(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
-		if(sacForm.tag!="ybol") return;
+		if(!sacForm.tag.among("ybol","YPSG")) return; // (lobby, Internet)
 		foreach(ref sacElement;sacForm.sacElements)
 			if(sacElement.id=="tahc") renderLobbyChatLines(sacForm,sacElement.offset,sacElement.size,info.lobbyChat.data,info,rc);
-		renderLobbyConfiguration(sacForm,info,rc);
+		if(sacForm.tag=="ybol") renderLobbyConfiguration(sacForm,info,rc);
 	}
 	// texts of menu textboxes that are set by the program: lines centered below the title of the textbox
 	void renderMenuTexts(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){
 		auto sacForm=form.sacForm;
-		if(sacForm.tag=="iojG") renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining
+		if(sacForm.tag.among("iojG","ncSG")) renderTextBoxLines(sacForm,"gorp",info.mainMenuJoinText.data,info,rc); // joining, connecting to a server
+		if(sacForm.tag=="fniG") renderTextBoxLines(sacForm,"tslp",info.internetGamePlayers.data,info,rc); // Internet: players of a game
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
 		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives
@@ -6463,7 +6465,7 @@ struct Renderer(B){
 	// Options, Keyboard (kopt in the main menu, ikop in the game) and Add New Binding (nbnd): the lists of the textboxes keym (Control
 	// Keys), keyo (Command Bindings), clst (categories) and slst (commands), a line per row, names and keys in two columns
 	// (Sacrifice.exe 0x40ded0, 0x40dfc0, 0x40e0b0, 0x40e110)
-	static immutable char[4][4] keyboardListIds=["myek","oyek","tslc","tsls"];
+	static immutable char[4][6] keyboardListIds=["myek","oyek","tslc","tsls","tslg","tslp"];
 	enum keyboardKeysColumn=152.0f; // (x of the keys in the text area, as the original's tab stops)
 	static int keyboardListIndex(char[4] id){
 		foreach(i,x;keyboardListIds) if(x==id) return cast(int)i;
@@ -6481,6 +6483,7 @@ struct Renderer(B){
 	static bool keyboardListsForm(SacForm!B sacForm,ref RenderInfo!B info,out int first,out int last){
 		if(sacForm.tag=="stpo"&&info.keyboardListsShown||sacForm.tag=="poki"){ first=0; last=2; return true; }
 		if(sacForm.tag=="dnbn"){ first=2; last=4; return true; }
+		if(sacForm.tag=="YPSG"){ first=4; last=6; return true; } // (Internet: games, players)
 		return false;
 	}
 	void renderKeyboardLists(ref SacFormState!B form,ref RenderInfo!B info,B.RenderContext rc){

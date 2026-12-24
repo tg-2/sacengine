@@ -3,6 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import relay: RelayLink,RelayedConnection;
+import internet: ServerLogin,sendMessage;
 import std.algorithm, std.range, std.stdio, std.conv, std.exception, core.thread;
 import std.traits: Unqual;
 import util;
@@ -170,6 +171,8 @@ enum PacketType{
 	relayRank, // from the host: which player a guest is, and how well it could replace the host
 	relayHandOver, // from the host: a guest should host the game instead
 	relayHostLost, // from a guest: nothing arrives from the host anymore
+	// between a dedicated server and a player
+	serverMessage, // (see internet.d)
 }
 
 enum arrayLengthLimit=4096;
@@ -179,7 +182,7 @@ PacketPurpose purposeFromType(PacketType type){
 		case nop,disconnect,ping,ack: return peerToPeer;
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction: return hostQuery;
-		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return peerToPeer; // (not forwarded)
+		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost,serverMessage: return peerToPeer; // (not forwarded)
 		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress: return broadcast;
 	}
 }
@@ -203,7 +206,7 @@ bool isHeaderType(PacketType type){
 		case updateLoadingProgress: return false;
 		case lobbyState,lobbyMessage,lobbyAction: return true;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
-		case relayData,relayToHost: return true;
+		case relayData,relayToHost,serverMessage: return true;
 	}
 }
 
@@ -293,6 +296,7 @@ struct Packet{
 			case relayRank: return text("Packet.relayRank(",relayPeer,",",relayPlayer,",",relayValue,")");
 			case relayHandOver: return text("Packet.relayHandOver(",relayPeer,")");
 			case relayHostLost: return text("Packet.relayHostLost(",relayPeer,")");
+			case serverMessage: return text("Packet.serverMessage(",rawDataSize,"...)");
 		}
 	}
 	int size=0;
@@ -656,6 +660,13 @@ struct Packet{
 		p.size=memberSize!(type,rawDataSize);
 		return p;
 	}
+	static Packet serverMessage(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.serverMessage;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
 	static Packet lobbyAction(ulong rawDataSize){
 		Packet p;
 		p.type=PacketType.lobbyAction;
@@ -713,6 +724,9 @@ abstract class ConnectionImpl: Connection{
 	protected abstract bool checkAlive();
 	protected abstract long tryReceive(scope ubyte[] data);
 	protected abstract long trySend(scope ubyte[] data);
+	ulong rawDataLimit=ulong.max; // larger packets close the connection, as well as more data that the other side does not
+	ulong remainingDataLimit=ulong.max; // read (a dedicated server does not trust the players)
+	bool waitOnClose=true; // what was not sent yet is still sent for a while when the connection is closed
 	bool detectClose=false; // the connection dies when the other side closes it (otherwise only on errors, see the relay)
 
 	bool alive_=true;
@@ -785,6 +799,12 @@ abstract class ConnectionImpl: Connection{
 			return;
 		}
 		data[packet.size..$]=0;
+		if(isHeaderType(packet.type)&&packet.rawDataSize>rawDataLimit){
+			stderr.writeln("data of packet too long (",packet.type,", ",packet.rawDataSize,")");
+			stderr.flush();
+			close();
+			return;
+		}
 		if(isHeaderType(packet.type)){
 			if(rawData.length==0) rawData.length=packet.rawDataSize;
 			if(rawDataIndex<rawData.length) rawDataIndex+=tryReceive(rawData.data[rawDataIndex..$]); // (the raw data can be empty)
@@ -804,6 +824,14 @@ abstract class ConnectionImpl: Connection{
 	}
 	private void bufferData(scope ubyte[] data){
 		if(!alive_||!data.length) return;
+		if(remainingData.length-remainingIndex+data.length>remainingDataLimit){
+			stderr.writeln("too much unread data");
+			stderr.flush();
+			remainingData.length=0;
+			remainingIndex=0;
+			close();
+			return;
+		}
 		remainingData~=data;
 		if(remainingData.length>4096 && remainingData.length/2<=remainingIndex){
 			remainingData.data[0..$-remainingIndex]=remainingData.data[remainingIndex..$];
@@ -841,7 +869,7 @@ abstract class ConnectionImpl: Connection{
 	}
 	protected abstract void closeImpl();
 	final override void close(){
-		if(alive) for(int i=0;alive&&!sendRemaining()&&i<10;i++) Thread.sleep(50.dur!"msecs");
+		if(alive) for(int i=0;alive&&!sendRemaining()&&waitOnClose&&i<10;i++) Thread.sleep(50.dur!"msecs");
 		closeImpl();
 		destroy(remainingData);
 	}
@@ -1130,7 +1158,7 @@ struct Listener{
 		this.relay=relay;
 	}
 	int fd=-1;
-	void makeZerotier(){
+	void makeZerotier(ushort port){
 		enforce(fd==-1,"zerotier listener already exists");
 		int nfd=zts_bsd_socket(zts_af_inet, zts_sock_stream, zts_ipproto_tcp);
 		enforce(nfd!=zts_err_arg,"bad arguments");
@@ -1141,7 +1169,7 @@ struct Listener{
 		enforce(err==zts_err_ok,"failed to set socket option");
 		zts_sockaddr_in saddr;
 		uint addrlen=saddr.sizeof;
-		err=zts_util_ipstr_to_saddr("0.0.0.0",listeningPort,&saddr,&addrlen);
+		err=zts_util_ipstr_to_saddr("0.0.0.0",port,&saddr,&addrlen);
 		enforce(err==zts_err_ok,"bad address");
 		err=zts_bsd_bind(nfd,&saddr,addrlen);
 		enforce(err==zts_err_ok,"failed to bind");
@@ -1152,19 +1180,19 @@ struct Listener{
 		fd=nfd;
 	}
 	Socket listener;
-	void make(bool useZerotier){
-		if(useZerotier) makeZerotier();
+	void make(bool useZerotier,ushort port=listeningPort){
+		if(useZerotier) makeZerotier(port);
 		enforce(!listener, "listener already exists");
 		listener=new Socket(AddressFamily.INET,SocketType.STREAM);
 		listener.setOption(SocketOptionLevel.SOCKET,SocketOption.REUSEADDR,true);
 		try{
-			listener.bind(new InternetAddress(listeningPort));
+			listener.bind(new InternetAddress(port));
 			listener.listen(playerLimit);
 			listener.blocking=false;
 		}catch(Exception){
 			listener=null;
 		}
-		enforce(listener!is null,text("cannot host on port ",listeningPort));
+		enforce(listener!is null,text("cannot host on port ",port));
 	}
 	Connection acceptZerotier(){
 		zts_sockaddr_in saddr;
@@ -1734,7 +1762,8 @@ final class Network(B){
 	}
 	Joiner joiner;
 	Settings joinSettings;
-	bool joinGame(string hostIP, ushort port, Settings playerSettings,bool useZerotier=false)in{
+	// server: join (or host) the game of a dedicated server that belongs to its ticket (see internet.d), it is a relay
+	bool joinGame(string hostIP, ushort port, Settings playerSettings,bool useZerotier=false,ServerLogin* server=null)in{
 		assert(!players.length);
 	}do{
 		joinSettings=playerSettings;
@@ -1752,6 +1781,10 @@ final class Network(B){
 		auto connection=joiner.tryJoin(hostIP, port, useZerotier);
 		if(!connection) return false;
 		if(testLag) connection=new DelayedConnection!B(connection);
+		if(server){
+			connection=server.secure(connection);
+			sendMessage(connection,"play",server.ticket);
+		}
 		host=0;
 		players~=Player(PlayerStatus.connected,Settings.init,-1,connection);
 		sendJoin();
@@ -2195,7 +2228,7 @@ final class Network(B){
 				joinedRelay(p);
 				return false;
 			case PacketType.relayPeerJoined,PacketType.relayPeerLeft,PacketType.relayData,PacketType.relayToHost,PacketType.relayHostReady,
-			     PacketType.relayClose,PacketType.relayRank,PacketType.relayHandOver,PacketType.relayHostLost:
+			     PacketType.relayClose,PacketType.relayRank,PacketType.relayHandOver,PacketType.relayHostLost,PacketType.serverMessage:
 				stderr.writeln("unexpected relay packet from player ",sender,": ",p);
 				stderr.flush();
 				return false;

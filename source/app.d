@@ -405,6 +405,12 @@ int applySettings(string[] args,ref Options options){
 			options.zerotierNetwork=to!ulong(opt["--zerotier-network=".length..$],0x10);
 		}else if(opt.startsWith("--zerotier-identity=")){
 			options.zerotierIdentity=opt["--zerotier-identity=".length..$];
+		}else if(opt.startsWith("--server=")){
+			options.server=opt["--server=".length..$];
+		}else if(opt.startsWith("--player-key=")){
+			options.playerKey=opt["--player-key=".length..$];
+		}else if(opt.startsWith("--server-keys=")){
+			options.serverKeys=opt["--server-keys=".length..$];
 		}else if(opt=="--host"){
 			options.host=true;
 			options.numSlots=2;
@@ -757,13 +763,15 @@ int run(string[] args){
 		joiningLobby=null;
 		options.joinIP="";
 	}
-	bool joinFromMainMenu(string address,ref Options options){
+	import internet: InternetSession,ServerLogin;
+	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init){ // (server: with a ticket for one of its games)
 		import dagonBackend: MainMenuJoinStatus;
 		if(joiningLobby||lobby) return false;
 		activeOptions=&options;
 		enum broadcast="255.255.255.255"; // (empty address: as --join, the game is found on the local network)
 		options.joinIP=address.length?address:broadcast;
 		auto joining=joiningLobby=makeLobby!B(options);
+		joining.serverLogin=server;
 		B.setMainMenuJoinStatus(options.joinIP==broadcast?MainMenuJoinStatus.finding:MainMenuJoinStatus.joining);
 		B.addLogicCallback((){
 			if(joiningLobby!is joining) return false; // (aborted)
@@ -845,6 +853,32 @@ int run(string[] args){
 				return joinFromMainMenu(address,multiplayerOptions);
 			},
 			cancelJoin: (){ abortJoining(multiplayerOptions); },
+			// Internet: a dedicated server (see internet.d), its games are joined (and hosted) through it
+			connectInternet: options.server.length?(){
+				import secure: KeyPair;
+				auto useZerotier=!!options.zerotierNetwork;
+				auto login=ServerLogin.parse(options.server,useZerotier,KeyPair.fromFile(options.playerKey),options.serverKeys);
+				return new InternetSession(login,options.commit,options.name);
+			}:null,
+			joinInternetGame: (InternetSession session){
+				if(joiningLobby||lobby) return false;
+				setMultiplayerConnection(false);
+				multiplayerOptions.name=session.nickname;
+				if(!options.host) multiplayerOptions.numSlots=2; // (if this player hosts the game, as --host)
+				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
+				auto login=session.login;
+				login.ticket=session.takeTicket();
+				return joinFromMainMenu(login.host,multiplayerOptions,login);
+			},
+			// the game of this player for the list of the server
+			reportInternetGame: (InternetSession session){
+				if(!lobby||!lobby.network||!lobby.network.isHost||!lobby.serverLogin.ticket.length) return;
+				import std.path: baseName, stripExtension;
+				import network: isConnectedStatus;
+				int players=0;
+				foreach(ref player;lobby.network.players.data) if(player.wantsToControlState&&isConnectedStatus(player.status)) players++;
+				session.reportGame(activeOptions.map.replace("\\","/").baseName.stripExtension,players,lobby.data.gameSlots,lobby.gameStarting);
+			},
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
 			leaveGame: (){
 				abortJoining(multiplayerOptions);

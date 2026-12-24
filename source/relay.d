@@ -198,12 +198,9 @@ final class RelayedConnection: ConnectionImpl{
 	}
 }
 
-// the relay itself (--relay)
-struct RelayServer{
-	string commit;
-	bool advertise=true;
-	Listener listener;
-	Broadcaster broadcaster;
+// the relay of one game (used by --relay, and for each game of a dedicated server)
+struct RelayGame{
+	string name; // (for the output)
 	static struct Peer{
 		int id;
 		ConnectionImpl connection;
@@ -217,20 +214,20 @@ struct RelayServer{
 	int epoch=0; // (number of the host)
 	Array!Peer peers; // (the guests)
 	int nextPeerId=1;
+	void delegate(int id) onLeft=null; // (host or guest)
 
-	void make(ref Options options){
-		commit=options.commit;
-		advertise=options.advertiseGame;
-		bool useZerotier=!!options.zerotierNetwork;
-		listener.make(useZerotier);
-		if(advertise) broadcaster.make(options.zerotierNetwork,useZerotier);
+	private void report(T...)(T args){
+		writeln(name,args);
+		stdout.flush();
 	}
-	void connected(ConnectionImpl connection){
+	private void left(int id){ if(onLeft) onLeft(id); }
+	bool empty(){ return !hasHost&&!peers.length; }
+	int connected(ConnectionImpl connection){ // returns the number of the player
 		connection.detectClose=true;
 		auto peer=Peer(nextPeerId++,connection);
 		peer.received=MonoTime.currTime;
 		if(!hasHost){
-			writeln("player ",peer.id," connected and hosts the game");
+			report("player ",peer.id," connected and hosts the game");
 			peer.player=0; // (the first player of the game)
 			hasHost=true;
 			host=peer;
@@ -240,9 +237,9 @@ struct RelayServer{
 			peers~=peer;
 			host.connection.send(Packet.relayPeerJoined(peer.id,-1));
 			peer.connection.send(Packet.relayGuest(epoch,-1,host.player));
-			writeln("player ",peer.id," connected (",peers.length," besides the host)");
+			report("player ",peer.id," connected (",peers.length," besides the host)");
 		}
-		stdout.flush();
+		return peer.id;
 	}
 	int peerIndex(int id){
 		foreach(i,ref peer;peers.data) if(peer.id==id) return to!int(i);
@@ -271,8 +268,7 @@ struct RelayServer{
 			peer.rank=0;
 			peer.connection.send(Packet.relayGuest(epoch,peer.player,host.player));
 		}
-		writeln("player ",host.id," hosts the game now (",peers.length," besides the host)");
-		stdout.flush();
+		report("player ",host.id," hosts the game now (",peers.length," besides the host)");
 	}
 	void hostLeft(){
 		int best=-1;
@@ -280,14 +276,17 @@ struct RelayServer{
 			if(peer.player==-1||peer.rank<=0||!peer.connection.alive) continue;
 			if(best==-1||peer.rank>peers[best].rank||peer.rank==peers[best].rank&&peer.id<peers[best].id) best=to!int(i); // (connected first)
 		}
-		write("the host (player ",host.id,") left, ");
+		report("the host (player ",host.id,") left");
+		left(host.id);
 		if(best!=-1){
 			changeHost(best,true);
 			return;
 		}
-		writeln("nobody can replace it, ",peers.length?text("disconnecting ",peers.length," other players, "):"","waiting for a new host");
-		stdout.flush();
-		foreach(ref peer;peers.data) peer.connection.close();
+		report("nobody can replace it",peers.length?text(", disconnecting ",peers.length," other players"):"");
+		foreach(ref peer;peers.data){
+			peer.connection.close();
+			left(peer.id);
+		}
 		peers.length=0;
 		host.connection.close();
 		host=Peer.init;
@@ -310,9 +309,9 @@ struct RelayServer{
 			case PacketType.relayClose:
 				auto index=peerIndex(p.relayPeer);
 				if(index==-1) break;
-				writeln("player ",p.relayPeer," disconnected by the host");
-				stdout.flush();
+				report("player ",p.relayPeer," disconnected by the host");
 				peers[index].connection.close();
+				left(p.relayPeer);
 				removePeer(index);
 				break;
 			case PacketType.relayRank:
@@ -324,7 +323,7 @@ struct RelayServer{
 			case PacketType.relayHandOver:
 				auto index=peerIndex(p.relayPeer);
 				if(index==-1||peers[index].player==-1) break;
-				write("the host (player ",host.id,") hands over, ");
+				report("the host (player ",host.id,") hands over");
 				changeHost(index,false);
 				break;
 			default: break;
@@ -349,15 +348,8 @@ struct RelayServer{
 	enum pingDelay=5.seconds, timeout=90.seconds; // (players do not answer while they load a map)
 	bool hostTimedOut=false;
 	MonoTime pingTime;
-	MonoTime advertiseTime;
-	enum advertiseDelay=200.msecs, advertisePacketSize=64; // (as Network.acceptNewConnections, so that Join finds the relay)
 	void step(){
 		auto time=MonoTime.currTime;
-		for(;;){
-			auto connection=listener.accept();
-			if(!connection) break;
-			connected(enforce(cast(ConnectionImpl)connection));
-		}
 		foreach(k;0..1024){ // (at most this much at once, for the guests)
 			if(!hasHost||!host.connection.ready) break;
 			auto connection=host.connection;
@@ -381,14 +373,14 @@ struct RelayServer{
 				i++;
 				continue;
 			}
-			writeln("player ",peers[i].id," disconnected");
-			stdout.flush();
+			report("player ",peers[i].id," disconnected");
+			left(peers[i].id);
 			host.connection.send(Packet.relayPeerLeft(peers[i].id));
 			connection.close();
 			removePeer(i);
 		}
 		if(hasHost&&(hostTimedOut||time-host.received>=timeout)){
-			writeln("the host timed out");
+			report("the host timed out");
 			hostLeft();
 		}
 		hostTimedOut=false;
@@ -398,6 +390,39 @@ struct RelayServer{
 			if(hasHost) host.connection.send(Packet.ping(id));
 			foreach(ref peer;peers.data) peer.connection.send(Packet.ping(id));
 		}
+	}
+}
+
+// the relay itself (--relay)
+struct RelayServer{
+	string commit;
+	bool advertise=true;
+	Listener listener;
+	Broadcaster broadcaster;
+	RelayGame game;
+
+	void make(ref Options options){
+		commit=options.commit;
+		advertise=options.advertiseGame;
+		bool useZerotier=!!options.zerotierNetwork;
+		listener.make(useZerotier);
+		if(advertise) broadcaster.make(options.zerotierNetwork,useZerotier);
+	}
+	MonoTime advertiseTime;
+	enum advertiseDelay=200.msecs, advertisePacketSize=64; // (as Network.acceptNewConnections, so that Join finds the relay)
+	void step(){
+		for(;;){
+			auto connection=listener.accept();
+			if(!connection) break;
+			game.connected(enforce(cast(ConnectionImpl)connection));
+		}
+		bool hadHost=game.hasHost;
+		game.step();
+		if(hadHost&&!game.hasHost){
+			writeln("waiting for a new host");
+			stdout.flush();
+		}
+		auto time=MonoTime.currTime;
 		if(advertise&&advertiseDelay<=time-advertiseTime){
 			ubyte[advertisePacketSize] advertisement;
 			copy(chain("SacEngine ",commit," hosted game"),advertisement[]);

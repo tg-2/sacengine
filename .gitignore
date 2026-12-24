@@ -21,6 +21,14 @@ SacEngineA*
 SacEngine.*.txt
 settings.txt
 
+# ignore sacserver files
+
+sacserver
+server/.dub
+server-data
+player-key*
+server-keys
+
 # ignore sacrifice files
 data
 maps
