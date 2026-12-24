@@ -432,7 +432,8 @@ final class SacScene: Scene{
 		info.statusLabel=null;
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
-		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen)||state&&state.current.frame==0; // (also while waiting for the game start)
+		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen)||startBlackout(); // (also while waiting for the game start)
+		info.startFade=startFade;
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
 		info.topFormModal=mainMenuOpen||keyboardDialogOpen; // (also the keyboard's dialogs in the game)
 		info.screenFade=screenFade;
@@ -477,6 +478,8 @@ final class SacScene: Scene{
 			deferredEnvPass.landShadow=landEnv.shadowStrength;
 			if(audio) audio.setTileset(state.current.map.tileset);
 			mapThemePending=true; // (the map music starts once the map is visible, see startMapTheme)
+			startFade=1.0f;
+			startFadeTime=-1.0f;
 		}
 		foreach(mod;activeMods) mod.stateChanged(this);
 	}
@@ -499,6 +502,22 @@ final class SacScene: Scene{
 	bool mapThemePending=false;
 	// the map is shown (the game has started; without a controller: the loading screen is gone)
 	bool mapShown(){ return state&&(controller?controller.hasStarted:!loadingScreenVisible()); }
+	// original (0x452e89): a game starts with 10 black frames, then the screen becomes clear in a second. This begins when the map
+	// is shown, so that it is visible while waiting for the other players and during the countdown. With triggers, it begins with
+	// the first tick, as it hides what they set up (see trig_state.startFade). Not for games that are continued or that this player rejoins
+	float startFade=0.0f;
+	float startFadeTime=-1.0f; // (in seconds, negative: has not begun)
+	bool startBlackout(){
+		if(!state||state.current.frame) return false;
+		return controller&&controller.lateJoining; // (the state of the running game has not arrived yet)
+	}
+	void updateStartFade(Duration dt){
+		if(startFade<=0.0f||!mapShown()||startBlackout()) return;
+		enum blackTime=10.0f/updateFPS;
+		if(startFadeTime<0.0f) startFadeTime=state.current.frame>10?blackTime+1.0f:0.0f;
+		else startFadeTime+=min(dt.total!"hnsecs"*1e-7f,0.25f);
+		startFade=clamp(1.0f-(startFadeTime-blackTime),0.0f,1.0f);
+	}
 	void startMapTheme(){
 		if(!mapThemePending||!mapShown()) return;
 		mapThemePending=false;
@@ -6282,6 +6301,8 @@ final class SacScene: Scene{
 			// if(sac.numFrames(cast(AnimationState)0)) sac.setFrame(cast(AnimationState)0,cast(size_t)(frame%sac.numFrames(cast(AnimationState)0))); // TODO: fix
 		}
 		frameprof.markLogic("camera");
+		updateStartFade(dt);
+		if(audio) audio.startFade=startFade;
 		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
 		if(audio&&mapShown()){
 			audio.setGamePaused(controller&&controller.gamePaused,triggerQuestionPauses()); // (the sounds of the game pause with the game state)

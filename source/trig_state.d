@@ -224,10 +224,6 @@ void updateTriggerPresentation(B)(ref TriggerState!B triggerState){
 		}
 		++i;
 	}
-	updateFade(triggerState);
-}
-
-void updateFade(B)(ref TriggerState!B triggerState){
 	if(triggerState.fade.step>0.0f){
 		auto target=triggerState.fade.color==TrigColor.clear?0.0f:1.0f;
 		if(triggerState.fade.amount<target)
@@ -414,11 +410,7 @@ void deleteInactiveRuns(B)(ref TriggerState!B triggerState){
 }
 
 void updateTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
-	if(state.settings.gameMode==GameMode.skirmish){ // retail: trigger system does not run in skirmish
-		updateFade(triggerState);
-		if(state.frame<startFadeTicks) startFade(triggerState);
-		return;
-	}
+	if(state.settings.gameMode==GameMode.skirmish) return; // retail: trigger system does not run in skirmish
 	if(!triggerState.initialized) initializeTriggers(triggerState,state);
 	triggerState.tick+=1;
 	updateTriggerPresentation(triggerState);
@@ -436,7 +428,7 @@ void updateTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
 	if(triggerState.tick<startFadeTicks) startFade(triggerState);
 }
 
-// original (0x452e89): during the first frames of every game the screen is black (whatever the triggers set), then it becomes clear in a second.
+// original (0x452e89): during the first frames of a map the screen is black (whatever the triggers set), then it becomes clear in a second.
 // The sounds follow the fade (see AudioBackend.updateDuckGain), so what the triggers set up at the start is neither seen nor heard
 enum startFadeTicks=10;
 void startFade(B)(ref TriggerState!B triggerState){

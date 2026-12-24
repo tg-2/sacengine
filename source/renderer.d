@@ -185,6 +185,7 @@ struct RenderInfo(B){
 	float startCountdownProgress=float.nan; // loading bar before the synchronized game start (NaN: hidden)
 	bool loadingScreenVisible=false;
 	bool gameBlackedOut=false; // the game state is being built or the game has not started yet, only forms are drawn
+	float startFade=0.0f; // black over the game screen at the start of a game, in [0,1], also below the forms (see SacScene.updateStartFade)
 	bool menuTunnelVisible=false; // the moving tunnel of the original's menus is drawn behind the forms (menutunnel.d)
 	bool topFormModal=false; // only the last form reacts to the mouse (dialogs of the main menu over titl)
 	float screenFade=0.0f; // black over everything but the cursor, in [0,1] (end of the game, see SacScene.updateEndForm)
@@ -5586,10 +5587,11 @@ struct Renderer(B){
 	}
 	// covers the game screen while the game state is built (forms are still drawn on top)
 	void renderGameBlackout(ref RenderInfo!B info,B.RenderContext rc){
-		if(!info.gameBlackedOut||info.loadingScreenVisible) return;
+		auto amount=info.gameBlackedOut?1.0f:info.startFade;
+		if(!(amount>0.0f)||info.loadingScreenVisible) return;
 		B.colorHUDMaterialBackend.bind(null,rc);
 		B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
-		B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,1.0f));
+		B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,amount));
 		B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity(),Vector3f(info.width,info.height,0.0f),rc);
 		quad.render(rc);
 		B.colorHUDMaterialBackend.setColor(Color4f(1.0f,1.0f,1.0f,1.0f));
