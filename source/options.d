@@ -55,6 +55,7 @@ struct Options{
 	bool enableWeather=true; // rain, snow, ... and their effect on the sky and the fog (--no-weather)
 	TextureFilterMode textureFilter=TextureFilterMode.trilinear;
 	float gamma=1.3f; // gamma correction as the original's option (1.0 to 2.0; 1.3, its default, leaves the image as it is)
+	bool reduceFlashing=false; // the image only gets brighter slowly (--reduce-flashing, for photosensitive players)
 	bool enableSSAO=false;
 	bool enableNttLighting=false;
 	bool enableGlow=true;
@@ -276,7 +277,7 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
                     "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter",
                     // (Engine Options)
                     "captureMouse","focusOnStart","muteWhenInactive","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
-                    "enableHdr","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
+                    "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
 
