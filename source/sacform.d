@@ -949,6 +949,22 @@ final class SacForm(B){
 		});
 	}
 
+	// game settings (cgam) with a checkbox for the replays that a dedicated server saves (in the free place of the last row)
+	private static SacForm!B internetGameSettingsForm;
+	static SacForm!B internetGameSettings(){
+		if(internetGameSettingsForm) return internetGameSettingsForm;
+		return internetGameSettingsForm=derived("magc",(ref FormHeader header,ref Element[] elements){
+			foreach(ref e;elements) if(e.id=="sbvr"){ // (below this one)
+				auto copy=e;
+				copy.id=copy.text="lpeR";
+				copy.mouseover="hpeR";
+				copy.top+=20;
+				elements~=copy;
+				break;
+			}
+		});
+	}
+
 	// loading screen (igam) widened to width (at least 640): the main bar spans the whole width, the rest stays centered
 	private static SacForm!B[int] loadingScreenForms;
 	static SacForm!B loadingScreen(int width){
