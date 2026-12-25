@@ -2412,6 +2412,31 @@ immutable(SpellSpec)[][God.max+1] computeDefaultSpells(){ // (uses GC)
 
 immutable defaultSpells=computeDefaultSpells();
 
+// the spells of a wizard that serves another god at each level (gods[1..10], the form espb of the original: 0x44fbf0)
+immutable(SpellSpec)[] customSpells(scope const(ubyte)[] gods)in{ // (uses GC)
+	assert(gods.length>=10);
+}do{
+	char[4] workaround(SpellTag tag){ return [tag[0],tag[1],tag[2],tag[3]]; } // ??? (see randomSpells)
+	typeof(return) result;
+	foreach(tag;neutralCreatures) result~=SpellSpec(1,workaround(tag));
+	foreach(tag;neutralSpells) result~=SpellSpec(1,workaround(tag));
+	foreach(tag;structureSpells[0..$-1]) result~=SpellSpec(1,workaround(tag));
+	foreach(lv;1..9+1){
+		if(lv==3) result~=SpellSpec(3,workaround(structureSpells[$-1]));
+		foreach(tag;levelSpells(lv,cast(God)gods[lv])) result~=SpellSpec(lv,workaround(tag));
+	}
+	return result;
+}
+// the spells and creatures that a god has for a level
+SpellTag[] levelSpells(int level,God god){ // (uses GC)
+	if(god==God.none||god>God.max) return null;
+	if(level==1) return normalSpells[god][2]~creatureSpells[god][1..4].dup;
+	if(2<=level&&level<=7) return [normalSpells[god][level+1],creatureSpells[god][level+2]];
+	if(level==8) return normalSpells[god][9..11].dup;
+	if(level==9) return [creatureSpells[god][10]];
+	return null;
+}
+
 immutable(SpellSpec)[] randomSpells(){ // (uses GC)
 	import std.random;
 	char[4] workaround(SpellTag tag){ return [tag[0],tag[1],tag[2],tag[3]]; } // ???

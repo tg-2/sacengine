@@ -34,6 +34,7 @@ import campaign: MissionResult;
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
 	bool delegate(string map) startScenario; // a map of the scenario screen (maps/Scenario), returns whether it starts
+	void delegate(SavedWiz saved,bool multiplayer) chooseWizard; // the wizard for the games that are started next (multiplayer or scenarios)
 	// campaign, see campaign.d
 	bool delegate(SavedWiz saved) startCampaign; // starts the level at which the wizard is, returns whether it starts
 	bool delegate() startCampaignMission; // the mission found by campaignNext
@@ -2047,11 +2048,11 @@ final class SacScene: Scene{
 			case "teni": connectInternet(); break; // Internet
 			case "pmcs": // campaign
 				import campaign: campaignFileName;
-				openRosterForm(campaignFileName("Sacrifice"));
+				openRosterForm(campaignFileName("Sacrifice"),RosterMode.campaign);
 				break;
 			case "ctsc": openCampaignList(); break; // custom campaign
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
-			case "pm_g": openMainMenuDialog("ylpm"); break; // multiplayer (the original also creates its game mode "Skirmish" here)
+			case "pm_g": openRosterForm("Skirmish",RosterMode.multiplayer); break; // multiplayer: the wizard is chosen first (0x49e870, then mply 0x49f730)
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
 			case "!NAL": openMainMenuDialog("magj"); break; // LAN
 			case "lcol": mainMenuReturnTo="ylpm"; startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
@@ -2079,7 +2080,7 @@ final class SacScene: Scene{
 				break;
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "stpo": openOptionsScreen(); break; // options
-			case "necs": openScenarioForm(); break; // scenario screen
+			case "necs": openRosterForm("Scenario",RosterMode.scenario); break; // the wizard, then the scenario screen (0x49f550)
 			case "10ut","20ut","30ut": // tutorials: started right away, not through the lobby
 				if(!mainMenuActions.startTutorial) break;
 				mainMenuReturnTo="ylp1";
@@ -3674,10 +3675,14 @@ final class SacScene: Scene{
 	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen; }
 
 	// saved wizards of a campaign (Sacrifice.exe: form rost 0x4a5020, new and edit: form newc 0x4a4a90, delete: form delc 0x4a4fc0,
-	// custom campaigns: form ccmp 0x4a5550)
-	string rosterCampaign; // file name of the campaign
+	// custom campaigns: form ccmp 0x4a5550), or for multiplayer games ("Skirmish") and scenarios ("Scenario"): every game mode of the
+	// original starts with this screen (0x49e870)
+	enum RosterMode{ campaign, multiplayer, scenario }
+	import ntts: God;
+	RosterMode rosterMode;
+	string rosterCampaign; // file name of the campaign (folder of the saved wizards)
 	SavedWiz[] rosterWizards; // (same order as info.savedWizards)
-	string rosterLastWizard; // file of the wizard that was chosen last
+	string[string] rosterLastWizards; // (by campaign) file of the wizard that was chosen last
 	int rosterShown=-2; // (selection for which the information and the picture were made)
 	char[4][] newWizardTypes; // the wizards that can be chosen (form newc)
 	int newWizardType=0;
@@ -3715,11 +3720,12 @@ final class SacScene: Scene{
 			if(element.id=="__ko") element.enabled=list.entries.length!=0;
 		}
 	}
-	void openRosterForm(string campaign,string selected=null){
+	void openRosterForm(string campaign,RosterMode mode,string selected=null){
 		import wiz: savedWizards, displayName;
+		rosterMode=mode;
 		rosterCampaign=campaign;
 		rosterWizards=savedWizards(campaign);
-		if(!selected.length) selected=rosterLastWizard;
+		if(!selected.length) selected=rosterLastWizards.get(campaign,null);
 		auto list=&info.savedWizards;
 		list.entries=null;
 		list.scroll=0;
@@ -3747,7 +3753,7 @@ final class SacScene: Scene{
 	void closeRosterForm(){
 		info.wizardPreview=0;
 		openMainMenu(mainMenuActions,true);
-		openMainMenuDialog("ylp1",true);
+		if(rosterMode!=RosterMode.multiplayer) openMainMenuDialog("ylp1",true);
 	}
 	static string wizardTypeName(char[4] tag){
 		import nttData: texts;
@@ -3755,6 +3761,12 @@ final class SacScene: Scene{
 		if(auto name=tag in texts) return *name;
 		foreach(ref wizard;campaignWizards) if(wizard.tag==tag) return wizard.name;
 		return null;
+	}
+	static string godName(int god){
+		import nttData: texts;
+		static immutable char[4][6] godTags=["dnar","srep","oryp","smaj","arts","rahc"];
+		static immutable godNames=["Random","Persephone","Pyro","James","Stratos","Charnel"];
+		return texts.get(godTags[god],formTexts.get(godTags[god],godNames[god]));
 	}
 	void updateRosterInfo(){ // (0x4a3f10)
 		import nttData: texts;
@@ -3768,13 +3780,12 @@ final class SacScene: Scene{
 		if(!(0<=selection&&selection<rosterWizards.length)) return;
 		auto wiz=&rosterWizards[selection].wiz;
 		import std.array: replace;
-		auto lines=formTexts.get("vlCR",texts.get("vlCR","Level: %d")).replace("%d",to!string(wiz.level));
-		static immutable char[4][6] godTags=["dnar","srep","oryp","smaj","arts","rahc"];
-		static immutable godNames=["Random","Persephone","Pyro","James","Stratos","Charnel"];
+		string lines=null;
+		if(rosterMode==RosterMode.campaign) lines=formTexts.get("vlCR",texts.get("vlCR","Level: %d")).replace("%d",to!string(wiz.level));
 		foreach(level;1..10){
 			auto god=wiz.gods[level];
-			if(!god||god>=godTags.length) break;
-			lines~=text("\n",level,") ",texts.get(godTags[god],formTexts.get(godTags[god],godNames[god])));
+			if(!god||god>God.max) break;
+			lines~=text(lines.length?"\n":"",level,") ",godName(god));
 		}
 		foreach(char c;lines) info.savedWizardInfo~=c;
 		info.wizardPreview=wiz.tag;
@@ -3786,7 +3797,10 @@ final class SacScene: Scene{
 		import wiz: displayName;
 		editedWizard=edited;
 		newWizardTypes=null;
-		try foreach(tag;loadCampaignNamed(rosterCampaign).wizards) if(wizardAvailable(tag)) newWizardTypes~=tag;
+		if(rosterMode!=RosterMode.campaign){ // (all, as with --wizard=; the original has Mithras and Marduk only after a finished campaign)
+			import cmp: campaignWizards;
+			foreach(ref wizard;campaignWizards) newWizardTypes~=wizard.tag;
+		}else try foreach(tag;loadCampaignNamed(rosterCampaign).wizards) if(wizardAvailable(tag)) newWizardTypes~=tag;
 		catch(Exception e) stderr.writeln("error reading the campaign ",rosterCampaign,": ",e.msg);
 		string name=edited!=-1?displayName(rosterWizards[edited].wiz.name):newWizardName.length?newWizardName:options.name;
 		newWizardType=edited!=-1?to!int(newWizardTypes.countUntil(rosterWizards[edited].wiz.tag)):0;
@@ -3795,6 +3809,12 @@ final class SacScene: Scene{
 			newWizardType=0;
 		}
 		if(!newWizardTypes.length) return;
+		import std.random: uniform;
+		newWizardGods[]=cast(ubyte)uniform!"[]"(1,cast(int)God.max); // (a random god for all levels)
+		if(edited!=-1) foreach(level;1..10){
+			auto god=rosterWizards[edited].wiz.gods[level];
+			if(1<=god&&god<=God.max) newWizardGods[level]=god;
+		}
 		forms.length=0;
 		auto form=sacFormInstance!DagonBackend("cwen");
 		foreach(i,ref element;form.elements.data){
@@ -3804,7 +3824,7 @@ final class SacScene: Scene{
 					setElementText(element,name);
 					break;
 				case "+ziw","-ziw": element.visible=element.enabled=newWizardTypes.length>1; break;
-				case "bpse": element.visible=element.enabled=false; break; // (spells of other gods: only in skirmish games, 0x4a4b0e)
+				case "bpse": element.visible=element.enabled=rosterMode==RosterMode.multiplayer; break; // (spells of other gods: only in skirmish games, 0x4a4b0e)
 				default: break;
 			}
 		}
@@ -3812,6 +3832,52 @@ final class SacScene: Scene{
 		formsReplaced();
 		info.wizardPreviewTurn=info.wizardPreviewTilt=0.0f;
 		showNewWizardType();
+	}
+	// spells of a new or edited wizard for multiplayer games: the god for each level (form espb 0x4a4e40, 9 subforms for the levels)
+	ubyte[20] newWizardGods; // (as in Wiz.gods)
+	void openSpellsForm(){
+		forms~=sacFormInstance!DagonBackend("bpse");
+		formsReplaced();
+		updateSpellsForm();
+	}
+	private int spellsFormLevel(int elementIndex){ // level of the subform that an element belongs to (0: none)
+		int level=0;
+		foreach(i,ref element;forms[$-1].elements.data){
+			if(element.type!=.form.ElementType.form||!element.id.among("LVEL","lvel")) continue; // (the first level has more spells)
+			level++;
+			if(i<elementIndex&&elementIndex<=i+element.numChildren) return level;
+		}
+		return 0;
+	}
+	private void updateSpellsForm(){
+		import nttData: texts;
+		import state: levelSpells;
+		foreach(i,ref element;forms[$-1].elements.data){
+			auto level=spellsFormLevel(to!int(i));
+			if(!level) continue;
+			switch(element.id){
+				case "#lvl": setElementText(element,to!string(level)); break;
+				case "_dog": setElementText(element,godName(newWizardGods[level])); break;
+				case "0lps","1lps","2lps","3lps":
+					auto spells=levelSpells(level,cast(God)newWizardGods[level]);
+					auto index=element.id[0]-'0';
+					setElementText(element,index<spells.length?texts.get(cast(char[4])spells[index],""):"");
+					break;
+				default: break;
+			}
+		}
+	}
+	void spellsElementClicked(int elementIndex){
+		auto id=forms[$-1].elements[elementIndex].id;
+		if(id=="_dog"){
+			auto level=spellsFormLevel(elementIndex);
+			if(!level) return;
+			newWizardGods[level]=cast(ubyte)(newWizardGods[level]<God.max?newWizardGods[level]+1:1);
+			updateSpellsForm();
+		}else if(id=="rhce"){
+			forms.length=1;
+			formsReplaced();
+		}
 	}
 	string newWizardName=null; // (remembered if the form is canceled)
 	void showNewWizardType(){
@@ -3846,12 +3912,14 @@ final class SacScene: Scene{
 		try{
 			if(editedWizard==-1){
 				saved.wiz=newWiz(name,rosterCampaign,tag,*SacObject!DagonBackend.getSAXS!(ntts.Wizard)(tag).wizd);
+				if(rosterMode==RosterMode.multiplayer) saved.wiz.gods=newWizardGods; // (0x4a07b0)
 				saved.filename=buildPath(wizFolder(rosterCampaign),name~".wiz");
 				saveWiz(saved);
 			}else{ // (0x4a4d60: the original also resets the stats, spells and gods to those of a new wizard, but not the campaign; here they stay)
 				auto old=rosterWizards[editedWizard];
 				saved=old;
 				saved.wiz.tag=tag;
+				if(rosterMode==RosterMode.multiplayer) saved.wiz.gods=newWizardGods;
 				if(name!=displayedName(editedWizard)){
 					saved.wiz.name=name;
 					saved.filename=buildPath(old.filename.dirName,name~".wiz");
@@ -3862,20 +3930,29 @@ final class SacScene: Scene{
 			}
 		}catch(Exception e) stderr.writeln("error writing ",saved.filename,": ",e.msg);
 		newWizardName=null;
-		openRosterForm(rosterCampaign,saved.filename);
+		openRosterForm(rosterCampaign,rosterMode,saved.filename);
 	}
 	void startRosterWizard(){
 		auto selection=info.savedWizards.selection;
 		if(!(0<=selection&&selection<rosterWizards.length)) return;
 		auto saved=rosterWizards[selection];
-		rosterLastWizard=saved.filename;
+		rosterLastWizards[rosterCampaign]=saved.filename;
 		info.wizardPreview=0;
+		if(rosterMode!=RosterMode.campaign){
+			bool multiplayer=rosterMode==RosterMode.multiplayer;
+			if(mainMenuActions.chooseWizard) mainMenuActions.chooseWizard(saved,multiplayer);
+			if(multiplayer){
+				openMainMenu(mainMenuActions,true);
+				openMainMenuDialog("ylpm");
+			}else openScenarioForm();
+			return;
+		}
 		auto actions=mainMenuActions, campaign=rosterCampaign;
 		mainMenuReturnTo="ltit";
 		closeMainMenu();
 		if(!actions.startCampaign(saved)){
 			openMainMenu(actions,true);
-			openRosterForm(campaign,saved.filename);
+			openRosterForm(campaign,RosterMode.campaign,saved.filename);
 		}
 	}
 	void rosterWizardClicked(int index){ // (as scenarioMapClicked)
@@ -3910,9 +3987,10 @@ final class SacScene: Scene{
 					case "+ziw": newWizardType=min(newWizardType+1,to!int(newWizardTypes.length)-1); showNewWizardType(); break;
 					case "-ziw": newWizardType=max(newWizardType-1,0); showNewWizardType(); break;
 					case "_KO_": createWizard(); break;
+					case "bpse": openSpellsForm(); break;
 					case "lcnc":
 						if(editedWizard==-1) newWizardName=enteredWizardName();
-						openRosterForm(rosterCampaign);
+						openRosterForm(rosterCampaign,rosterMode);
 						break;
 					default: break;
 				}
@@ -3923,7 +4001,7 @@ final class SacScene: Scene{
 					import wiz: deleteWiz;
 					try deleteWiz(rosterWizards[selection]);
 					catch(Exception e) stderr.writeln("error deleting ",rosterWizards[selection].filename,": ",e.msg);
-					openRosterForm(rosterCampaign);
+					openRosterForm(rosterCampaign,rosterMode);
 				}else if(id.among("__ko","lcnc")){
 					forms.length=1;
 					formsReplaced();
@@ -3931,7 +4009,7 @@ final class SacScene: Scene{
 				return true;
 			case "pmcc":
 				if(id=="__ko"){
-					if(auto name=info.campaigns.selected) openRosterForm(name);
+					if(auto name=info.campaigns.selected) openRosterForm(name,RosterMode.campaign);
 				}else if(id=="lcnc") openMainMenuDialog("ylp1",true);
 				return true;
 			default: return false;
@@ -4166,13 +4244,15 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","cled","pmcc": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","bpse","cled","pmcc": // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="fnic"){ // (saved wizard: scrollbar)
 					import std.math: round;
 					info.savedWizardInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.savedWizardInfoScrollMax);
 				}else if(elementIndex<forms[formIndex].elements.length&&Renderer!DagonBackend.isListElement(forms[formIndex].elements[elementIndex].id)){ // (lists: scrollbar)
 					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
 				}else if(elementIndex<forms[formIndex].elements.length&&keyboardElementScrolled(formIndex,elementIndex)){ // (Internet: lists)
+				}else if(forms[formIndex].sacForm.tag=="bpse"){ // (nine elements with the same id)
+					if(elementIndex<forms[formIndex].elements.length) spellsElementClicked(elementIndex);
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;

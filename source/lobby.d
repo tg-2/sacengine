@@ -40,6 +40,7 @@ struct LobbySlot{
 	bool observer=false; // human: watches the game
 	bool ready=false; // human: ready for the game to start
 	bool notReady=false; // human: the player switched to "not ready"
+	bool customSpellbook=false; // human: has an own spellbook (after the last god in the order of nextGod)
 	int download=-1; // human: percentage of the map that has arrived while the player gets it from the host (-1: not getting it)
 	float damageFactor=1.0f; // computer
 	SideType botType=SideType.shinyBot; // computer: which ai
@@ -303,14 +304,16 @@ struct LobbyData{
 		assert(allowed(player,host,action));
 	}do{
 		switch(action.type) with(LobbyActionType){
-			case nextGod: // gods in order, then random; human players observe after the last god
+			case nextGod: // gods in order, own spellbook (if any), then random; human players observe after the last one
 				if(host) gods.length=0;
 				auto slot=&slots[action.slot];
 				bool human=slot.type==LobbySlotType.human;
-				if(human&&slot.observer){
+				bool custom=human&&slot.customSpellbook&&settings.customSpellbooks&&!godFixed(action.slot);
+				if(custom&&!slot.observer&&slot.god==God.max) slot.god=God.none;
+				else if(human&&slot.observer){
 					slot.observer=false;
 					slot.god=randomGod;
-				}else if(human&&(godFixed(action.slot)||slot.god==God.max)){
+				}else if(human&&(godFixed(action.slot)||slot.god==God.max||custom&&slot.god==God.none)){
 					if(settings.observers) slot.observer=true;
 					else slot.god=randomGod; // (after the last god, a fixed god stays)
 				}
@@ -596,6 +599,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		if(!computer){
 			if(god==randomGod||lobby.settings.randomGods) spells=defaultSpells[uniform!"[]"(1,5)];
 			else if(god!=God.none) spells=defaultSpells[god];
+			else if(settings.customSpellbook.length) spells=settings.customSpellbook;
 			if(options.randomSpellbooks) spells=randomSpells();
 			god=God.none;
 		}
@@ -1476,6 +1480,7 @@ class Lobby(B){
 				data.slots[slot].team=settings.team;
 			}
 			if(data.slots[slot].name.data!=settings.name) data.slots[slot].name.assign(settings.name);
+			data.slots[slot].customSpellbook=settings.customSpellbook.length!=0;
 			data.slots[slot].ready=ready&&!data.slots[slot].notReady;
 			data.slots[slot].download=download;
 		}
@@ -1929,6 +1934,8 @@ class Lobby(B){
 			network.updateSetting!"team"(slot.player,slot.team);
 			network.updateSetting!"randomGod"(slot.player,slot.god==randomGod);
 			if(slot.god!=randomGod&&slot.god!=God.none) network.updateSetting!"spellbook"(slot.player,defaultSpells[slot.god]);
+			else if(slot.god==God.none&&slot.customSpellbook) // (again, after a god was chosen)
+				network.updateSetting!"spellbook"(slot.player,network.players[slot.player].settings.customSpellbook);
 		}
 		data.serialized(&network.replicateLobbyState);
 	}

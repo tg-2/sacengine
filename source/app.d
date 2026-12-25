@@ -537,7 +537,7 @@ int finalizeSettings(ref Options options,bool mainMenu=false){
 		options.god=cast(God)uniform!"[]"(1,5);
 	}
 	if(options.randomSpellbook||options.randomSpellbooks){
-		options.spellbook=randomSpells();
+		options.spellbook=options.customSpellbook=randomSpells();
 	}else options.spellbook=defaultSpells[options.god];
 
 	if(options.map==""&&!options.noMap&&options.joinIP==""&&!mainMenu&&!options.lobby){
@@ -831,6 +831,7 @@ int run(string[] args){
 		multiplayerOptions.lobby=true;
 		// multiplayerOptions is used for all games of the menu: without this, Join after Create hosted another game, and Local or
 		// Create after Join could still use the address (as Lobby.tryConnect does what these two options say)
+		string multiplayerName=options.name;
 		void setMultiplayerConnection(bool host){
 			multiplayerOptions.host=host;
 			multiplayerOptions.joinIP=""; // (set by joinFromMainMenu)
@@ -838,6 +839,9 @@ int run(string[] args){
 			multiplayerOptions.slot=options.slot;
 			multiplayerOptions.team=options.team;
 			multiplayerOptions.observer=options.observer;
+			multiplayerOptions.name=multiplayerName; // (joinInternetGame uses the nickname of the account)
+			multiplayerOptions.randomGod=(lobbyRandomGod||options.randomGod)&&!multiplayerOptions.customSpellbook.length;
+			multiplayerOptions.spellbook=multiplayerOptions.customSpellbook.length?multiplayerOptions.customSpellbook:options.spellbook;
 		}
 		Options campaignOptions=options;
 		campaignOptions.host=false;
@@ -877,6 +881,19 @@ int run(string[] args){
 				if(tutorialOptions.host) tutorialOptions.autoStart=true;
 				startLobby(tutorialOptions);
 				return true;
+			},
+			// multiplayer and scenarios (form rost): the wizard with which this player plays them
+			chooseWizard: (SavedWiz saved,bool multiplayer){
+				if(!multiplayer){
+					scenarioOptions.name=displayName(saved.wiz.name);
+					scenarioOptions.wizard=saved.wiz.tag;
+					return;
+				}
+				multiplayerName=multiplayerOptions.name=displayName(saved.wiz.name);
+				multiplayerOptions.wizard=saved.wiz.tag;
+				if(options.customSpellbook.length) return; // (--random-spellbook)
+				import state: customSpells;
+				multiplayerOptions.customSpellbook=saved.wiz.hasCustomSpells?customSpells(saved.wiz.gods[]):null; // (see setMultiplayerConnection)
 			},
 			// scenario screen (form g_1p): a map of maps/Scenario, started right away as the tutorials
 			startScenario: (string map){
@@ -919,21 +936,18 @@ int run(string[] args){
 				setMultiplayerConnection(options.host); // (with --host=0 as host that accepts observers)
 				multiplayerOptions.lobby=true; // (a local game stops in the lobby, computer players can be added)
 				multiplayerOptions.numSlots=max(multiplayerOptions.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
-				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				startLobby(multiplayerOptions);
 				return true;
 			},
 			hostGame: (){
 				if(!multiplayerOptions.host) multiplayerOptions.numSlots=2; // (as --host)
 				setMultiplayerConnection(true);
-				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				startLobby(multiplayerOptions);
 				return true;
 			},
 			joinGame: (string address){
 				if(joiningLobby||lobby) return false;
 				setMultiplayerConnection(false);
-				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				return joinFromMainMenu(address,multiplayerOptions);
 			},
 			cancelJoin: (){ abortJoining(multiplayerOptions); },
@@ -942,14 +956,13 @@ int run(string[] args){
 				import secure: KeyPair;
 				auto useZerotier=!!options.zerotierNetwork;
 				auto login=ServerLogin.parse(options.server,useZerotier,KeyPair.fromFile(options.playerKey),options.serverKeys);
-				return new InternetSession(login,options.commit,options.name,options.replayFolder);
+				return new InternetSession(login,options.commit,multiplayerName,options.replayFolder);
 			}:null,
 			joinInternetGame: (InternetSession session){
 				if(joiningLobby||lobby) return false;
 				setMultiplayerConnection(false);
 				multiplayerOptions.name=session.nickname;
 				if(!options.host) multiplayerOptions.numSlots=2; // (if this player hosts the game, as --host)
-				if(lobbyRandomGod) multiplayerOptions.randomGod=true;
 				auto login=session.login;
 				login.ticket=session.takeTicket();
 				return joinFromMainMenu(login.host,multiplayerOptions,login);

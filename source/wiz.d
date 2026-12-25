@@ -69,6 +69,13 @@ struct Wiz{
 	@property inout(char[4])[] spells()inout return{ return spells_[0..numSpells]; }
 	@property inout(WizVariable)[] variables()inout return{ return variables_[0..numVariables]; }
 
+	// multiplayer: the wizard serves different gods at levels 1 to 9 (form espb)
+	bool hasCustomSpells()const{
+		foreach(god;gods[1..10]) if(!god||god>God.max) return false;
+		foreach(god;gods[2..10]) if(god!=gods[1]) return true;
+		return false;
+	}
+
 	// 0x4a0640 (the names are not case sensitive), 0: variable does not exist
 	int getVariable(const(char)[] name)const{
 		foreach(ref variable;variables) if(!compareNoCase(variable.name,name)) return variable.value;

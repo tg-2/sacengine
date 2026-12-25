@@ -240,6 +240,7 @@ struct Settings{
 	int team=-1;
 	char[4] wizard="";
 	immutable(SpellSpec)[] spellbook;
+	immutable(SpellSpec)[] customSpellbook; // (the player's own one, which can be chosen in the lobby instead of a god; empty: none)
 	int level=9;
 	int souls=12;
 
