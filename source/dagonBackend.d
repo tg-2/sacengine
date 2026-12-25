@@ -492,7 +492,7 @@ final class SacScene: Scene{
 		hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
 		// lava glows; --hdr: with the energy of the lava plume of Volcano (see createVolcanoLava), otherwise less, in the
 		// color of the light of its tiles (255, 160, 225, see prepareLandLighting), so that it stays orange
-		terrainMaterialBackend.lavaEnergy=options.enableHdr?Vector3f(10.0f,10.0f,10.0f):2.0f*Vector3f(1.0f,0.63f,0.88f);
+		terrainMaterialBackend.lavaEnergy=options.enableHdr?Vector3f(10.0f,10.0f,10.0f):3.0f*Vector3f(1.0f,0.63f,0.88f);
 		if(!state) return;
 		auto map=state.current.map;
 		Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
