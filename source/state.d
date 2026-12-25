@@ -3884,6 +3884,7 @@ struct CreatureCasting(B){
 	ManaDrain!B manaDrain;
 	SacSpell!B spell;
 	int creature;
+	int soundId; // summoning sound
 }
 struct StructureCasting(B){
 	God god;
@@ -11947,8 +11948,8 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 			if(!creature) return false;
 			state.setRenderMode!(MovingObject!B,RenderMode.transparent)(creature);
 			state.setAlpha(creature,0.36f,10.0f);
-			playSoundAt("NMUS",creature,state);
-			state.addEffect(CreatureCasting!B(manaDrain,spell,creature));
+			auto soundId=playSoundAt("NMUS",creature,state);
+			state.addEffect(CreatureCasting!B(manaDrain,spell,creature).withSound(soundId));
 			return true;
 		case SpellType.spell:
 			bool ok=false;
@@ -12167,8 +12168,8 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 			if(!creature) return false;
 			state.setRenderMode!(MovingObject!B,RenderMode.transparent)(creature);
 			state.setAlpha(creature,0.36f,10.0f);
-			playSoundAt("NMUS",creature,state);
-			state.addEffect(CreatureCasting!B(manaDrain,spell,creature));
+			auto soundId=playSoundAt("NMUS",creature,state);
+			state.addEffect(CreatureCasting!B(manaDrain,spell,creature).withSound(soundId));
 			return true;
 		case SpellType.spell:
 			bool ok=false;
@@ -18819,7 +18820,8 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				state.movingObjectById!(animateCreatureCasting,(){})(manaDrain.wizard,spell,state);
 				// TODO: add rotating particles around creature position
 				return true;
-			case CastingStatus.interrupted: // (the summoning sound plays out)
+			case CastingStatus.interrupted:
+				fadeOutSound(soundId,state);
 				state.movingObjectById!((ref obj,state){
 					obj.unselect(state);
 					obj.removeFromGroups(state);
@@ -18827,6 +18829,7 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				state.removeObject(creature);
 				return false;
 			case CastingStatus.finished:
+				fadeOutSound(soundId,state); // (original: plays out, but it is longer than most casts)
 				state.setRenderMode!(MovingObject!B,RenderMode.opaque)(creature);
 				auto wizard=state.getWizard(manaDrain.wizard);
 				if(!wizard||wizard.souls<spell.soulCost) goto case CastingStatus.interrupted;
@@ -35834,7 +35837,7 @@ enum SoundEventFlags:ubyte{
 	flat=1, // not positional (2D), heard by one side (or by all sides if side is -1)
 	loop=2, // plays as long as it is refreshed every frame (see loopSoundAt), then fades out
 	fadeIn=4, // starts silent, full volume after soundFadeFrames
-	fadeOut=8, // a loop that is no longer refreshed: silent at the end of the event
+	fadeOut=8, // a loop that is no longer refreshed: silent at the end of the event, other sounds: silent soundFadeFrames after refreshFrame
 	range=16, // sounds along the segment from position to end (walls): heard from the point closest to the listener
 	voice=32, // voice of a creature (see playVoiceAt)
 }
@@ -35849,12 +35852,12 @@ struct SoundEvent{
 	Vector3f position=Vector3f(0.0f,0.0f,0.0f); // if it follows an object: the last known position (once the object is gone, the sound stays there)
 	float gain=1.0f;
 	SoundEventFlags flags;
-	int refreshFrame; // loops: last frame in which the owner (e.g. a spell) refreshed the sound
+	int refreshFrame; // loops: last frame in which the owner (e.g. a spell) refreshed the sound, other sounds: frame in which they started to fade out
 	Vector3f end=Vector3f(0.0f,0.0f,0.0f); // SoundEventFlags.range
 	float fade(int frame)const{
 		float result=1.0f;
 		if(flags&SoundEventFlags.fadeIn) result=min(result,float(frame-startFrame)/soundFadeFrames);
-		if(flags&SoundEventFlags.fadeOut) result=min(result,float(startFrame+duration-frame)/soundFadeFrames);
+		if(flags&SoundEventFlags.fadeOut) result=min(result,float((flags&SoundEventFlags.loop?startFrame+duration:refreshFrame+soundFadeFrames)-frame)/soundFadeFrames);
 		return max(0.0f,result);
 	}
 	// the event is removed from the state at startFrame+duration: the backend lets a sound play out (e.g. a longer localized
@@ -35891,6 +35894,15 @@ ptrdiff_t soundEventIndex(B)(int id,ObjectState!B state){
 void setSoundPosition(B)(int id,Vector3f position,ObjectState!B state){
 	auto i=soundEventIndex(id,state);
 	if(i!=-1) state.obj.soundEvents[i].position=position;
+}
+// fades out a sound that is not a loop (loops fade out by themselves). The event stays until the end of the sample.
+void fadeOutSound(B)(int id,ObjectState!B state){
+	auto i=soundEventIndex(id,state);
+	if(i==-1) return;
+	auto event=&state.obj.soundEvents.data[i];
+	if(event.flags&(SoundEventFlags.loop|SoundEventFlags.fadeOut)) return;
+	event.flags=cast(SoundEventFlags)(event.flags|SoundEventFlags.fadeOut);
+	event.refreshFrame=state.frame;
 }
 // removes the sound events that have ended and fades out the loops whose owner is gone (once per frame, before everything else)
 void updateSoundEvents(B)(ObjectState!B state){
