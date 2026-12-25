@@ -151,7 +151,17 @@ struct Source{
 	@property bool isInitial(){ return state==AL_INITIAL; }
 	@property void pitch(float p){ alSourcef(id,AL_PITCH,p); }
 	@property void gain(float g){ alSourcef(id,AL_GAIN,g); }
-	@property void position(Vector3f pos){ alSourcefv(id,AL_POSITION,pos.arrayof.ptr); }
+	// Some OpenAL implementations (the wrap_oal.dll of Creative that comes with the Windows builds) do not check for positions
+	// that are not a number or infinite: everything is silent while such a source plays, and the source stays like this even
+	// if its position is valid again. So such positions are never set (the source stays where it was).
+	static bool validPosition(Vector3f pos){
+		foreach(x;pos.arrayof) if(!(-float.max<=x&&x<=float.max)) return false;
+		return true;
+	}
+	@property void position(Vector3f pos){
+		if(!validPosition(pos)) return;
+		alSourcefv(id,AL_POSITION,pos.arrayof.ptr);
+	}
 	@property void velocity(Vector3f vel){ alSourcefv(id,AL_VELOCITY,vel.arrayof.ptr); }
 	@property void looping(bool lp){ alSourcei(id,AL_LOOPING,lp?AL_TRUE:AL_FALSE); }
 	// distances of a 3D sound as in the original (Sound.dll 0x120042b0, 0x12002bd0): minimum 20·scale, maximum 200·scale,
