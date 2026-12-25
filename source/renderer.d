@@ -4918,13 +4918,17 @@ struct Renderer(B){
 					static if(is(typeof(objects.sacObject))){
 						static if(isMoving){
 							bool beacon=isTriggerBeacon(objects.ids[j]);
-							if(!beacon&&objects.creatureStates[j].mode.among(CreatureMode.dead,CreatureMode.dissolving)) continue;
-							if(!beacon&&info.renderSide!=objects.sides[j]&&(!objects.creatureStates[j].mode.isVisibleToOtherSides||objects.creatureStatss[j].effects.stealth))
-								continue;
-						}else bool beacon=isTriggerBeacon(objects.buildingIds[j]);
-						static if(isMoving){
 							bool highlighted=objects.creatureStatss[j].effects.numHighlights>0&&isHighlighted(objects.ids[j]);
-						}else bool highlighted=isHighlighted(objects.buildingIds[j]);
+							// original: a beam over an object marks it as seen on every tick (0x453c9a, 0x472820), so the fog of war does
+							// not hide it, e.g. a wizard whose altar is being desecrated is always shown to the desecrating side
+							bool marked=beacon||highlighted;
+							if(!marked&&objects.creatureStates[j].mode.among(CreatureMode.dead,CreatureMode.dissolving)) continue;
+							if(!marked&&info.renderSide!=objects.sides[j]&&(!objects.creatureStates[j].mode.isVisibleToOtherSides||objects.creatureStatss[j].effects.stealth))
+								continue;
+						}else{
+							bool beacon=isTriggerBeacon(objects.buildingIds[j]);
+							bool highlighted=isHighlighted(objects.buildingIds[j]);
+						}
 						if(highlighted){
 							static assert(updateFPS%3==0);
 							quad=self.minimapHighlight[state.frame/(updateFPS/3)%$];
@@ -4954,7 +4958,7 @@ struct Renderer(B){
 					}
 					static if(is(typeof(objects.sacObject))){
 						static if(isMoving){
-							if(!beacon&&objects.sides[j]!=info.renderSide&&!state.minimapVisibleToSide(info.renderSide,objects.ids[j],objects.sides[j])) continue;
+							if(!marked&&objects.sides[j]!=info.renderSide&&!state.minimapVisibleToSide(info.renderSide,objects.ids[j],objects.sides[j])) continue;
 						}else{
 							if(!beacon&&side!=info.renderSide&&!(0<=side?state.minimapVisibleToSide(info.renderSide,objects.ids[j],side):state.positionExploredBySide(info.renderSide,objects.positions[j]))) continue;
 						}
