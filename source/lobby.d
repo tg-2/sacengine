@@ -705,6 +705,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	gameInit.greenAllySouls=options.greenAllySouls;
 	gameInit.fasterStandupTimes=options.fasterStandupTimes;
 	gameInit.fasterCastingTimes=options.fasterCastingTimes;
+	gameInit.blindOnShield=options.blindOnShield;
 	gameInit.terrainScars=options.terrainScars;
 	gameInit.alwaysOnMinimap=options.alwaysOnMinimap;
 	gameInit.betaPatchBots=options.betaPatchBots;
