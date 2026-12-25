@@ -14,6 +14,7 @@ module bots.warlord;
 import state, sacobject, sacspell, spells, sids, nttData, stats, util;
 import bots.shiny: SideType;
 import ntts: Creature;
+import animations: AnimationState;
 import dlib.math, dlib.math.portable;
 import std.algorithm: among, min, max;
 private alias SpellType=sacspell.SpellType; // (conflicts with spells.SpellType)
@@ -33,6 +34,7 @@ enum WarlordObjective{ // what the main army and the wizard do
 	defend,  // an own building
 	siege,   // desecrate an enemy altar
 	hunt,    // an enemy wizard without an army
+	release, // a guardian: an own creature that is killed for its soul
 }
 
 struct WarlordAI{
@@ -71,6 +73,9 @@ struct WarlordAI{
 }
 
 private enum{ // (tuned in matches against the original ai)
+	allyShare=0.8f,            // of the strength of allied creatures nearby
+	helpShare=0.5f,            // value of the buildings of allies
+	runnerShare=1.4f,          // value of manafounts for the one who runs
 	thinkPeriod=6,             // frames
 	// economy
 	wantedManahoars=4,         // (one more for each manalith after the second one)
@@ -122,6 +127,7 @@ private enum{ // (tuned in matches against the original ai)
 	engageRatio=1.1f,          // the army avoids places with more enemies
 	guardedArmy=8,             // souls in the army for each guardian
 	guardShare=0.4f,           // of all souls, for guardians
+	releaseShare=0.4f,         // with more, it may be worth to kill one of them
 	guardMana=1000.0f,         // least mana for them (the first one and those in an emergency need less)
 	raidCourage=1.0f,          // raiders avoid stronger enemies than this
 	raidThreat=100.0f,         // strength of enemies near a building that asks for a reaction
@@ -161,6 +167,14 @@ struct WarlordUnit{
 	Vector3f pos;
 	float health=0.0f, maxHealth=0.0f, mana=0.0f, maxMana=0.0f;
 	float melee=0.0f;  // damage per second in melee
+	float hit=0.0f;    // damage of one hit in melee
+	bool stuns=false;  // with ranged attacks
+	float shotSpeed=0.0f;
+	float castLeft=0.0f; // seconds until the current spell is finished
+	float risk=0.0f;   // enemy wizard: value in souls of what his current spell can take
+	bool dangerous=false; // enemy wizard: he has the mana for a spell that takes a whole creature
+	float doom=0.0f;   // own creature: seconds until an enemy spell kills or takes it (0: no such spell)
+	bool stolen=false; // that spell takes it
 	float ranged=0.0f; // damage per second of the ranged attack
 	float range=0.0f;  // of the ranged attack
 	float meleeResistance=1.0f, rangedResistance=1.0f, spellResistance=1.0f, splashResistance=1.0f; // factors for incoming damage
@@ -173,6 +187,7 @@ struct WarlordUnit{
 	bool wild=false; // map creature
 	bool casting=false;
 	bool sped, oiled, charged;
+	bool harasses=false; // goes for the enemy wizard
 	bool wizard, hoar, doctor, guardian, flying, visible, ghost, healing, healBlocked, shielded, sacrificed;
 	CommandType order;
 	int orderTarget=0;
@@ -188,14 +203,14 @@ struct WarlordSite{
 	int id=0, component=0; // building id, static object id
 	int side=-1;
 	Vector3f pos;
-	bool own, enemy;
+	bool own, enemy, ally;
 	bool freeFount, manalith, shrine, altar;
 	int guardians=0;
 	float guardStrength=0.0f;
 	bool guardsFly=false, guardsShoot=false;
 	bool takeable=true; // the army can deal with the guardians
 	float health=0.0f;
-	float threat=0.0f; // own: strength of the enemies nearby
+	float threat=0.0f; // own or of an ally: strength of the enemies nearby
 }
 struct WarlordSoul{
 	int id=0, creature=0, number=0;
@@ -208,6 +223,23 @@ float unitStrength(float melee,float ranged,float range,float health){
 }
 // damage per second of a creature type
 float meleeRate(B)(SacObject!B so){ return 0.6f*so.meleeStrength; }
+// average damage of one hit (it depends on the direction)
+float meleeHit(B)(SacObject!B so){
+	float result=0.0f;
+	with(AnimationState) foreach(state;[attack0,attack1,attack2,flyAttack]) if(so.hasAnimationState(state))
+		result=max(result,1.5f*so.meleeStrength*so.numFrames(state)/(so.animationFramerate(state)*so.numAttackTicks(state)));
+	return result;
+}
+// shots that stun or throw their target (nothing in the data of the creatures tells)
+bool stunsAtRange(B)(SacObject!B so){
+	auto attack=so.rangedAttack;
+	with(SpellTag) return attack&&attack.tag.among(brainiacShoot,shrikeShoot,vortickShoot,flummoxShoot,flurryShoot,basiliskShoot,silverbackShoot);
+}
+// a stunned wizard loses his spell. In melee, this takes a quarter of his health in one hit
+bool canStop(ref WarlordUnit u,ref WarlordUnit wizard){
+	if(wizard.shielded) return false;
+	return u.stuns||u.range==0.0f&&u.hit*wizard.meleeResistance>=0.25f*wizard.maxHealth; // (creatures that can shoot do not come close)
+}
 float rangedRate(B)(SacObject!B so,ref float range){
 	auto attack=so.rangedAttack;
 	if(!attack||!attack.spel) return 0.0f;
@@ -242,7 +274,13 @@ struct WarlordView(B){
 	bool desecrating=false; // own desecration underway
 	bool homeDesecrated=false; // the own altar is being desecrated
 	Array!Vector3f allies; // positions of allied wizards
+	Array!WarlordUnit friends; // creatures and wizards of allies
+	bool runs=false; // with allies: this wizard takes the manafounts, the others leave more of them to him
 	float allyStrength=0.0f; // creatures of allies
+	float stopCost=0.0f; // its mana
+	bool canStop=false; // the own wizard has a spell that interrupts other wizards now
+	int escaping=0; // id of an own creature that is saved with a teleport
+	int mercy=-1; // index of an own creature that is better dead than taken by the enemy
 	bool charm=false; // an enemy wizard can take over large creatures
 	@disable this(this);
 }
@@ -271,6 +309,10 @@ WarlordUnit describeUnit(B)(ref MovingObject!B o,int side,ObjectState!B state){
 	u.maxMana=cs.maxMana;
 	u.melee=meleeRate(so);
 	u.ranged=rangedRate(so,u.range);
+	u.hit=meleeHit(so);
+	u.stuns=stunsAtRange(so);
+	if(so.rangedAttack) u.shotSpeed=so.rangedAttack.speed;
+	if(u.casting) u.castLeft=float(max(0,o.creatureState.timer))/updateFPS;
 	u.meleeResistance=cs.meleeResistance;
 	u.rangedResistance=cs.directRangedResistance;
 	u.spellResistance=cs.directSpellResistance;
@@ -331,8 +373,10 @@ void collect(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,int sid
 			v.own~=u;
 		}else if(state.getStance(v.side,o.side)==Stance.ally){
 			if(!mode.isAlive) return;
-			if(o.isWizard) v.allies~=o.position;
-			else{ auto u=describeUnit(o,v.side,state); if(!u.guardian) v.allyStrength+=u.strength; }
+			auto u=describeUnit(o,v.side,state);
+			if(u.wizard) v.allies~=o.position;
+			else if(!u.guardian) v.allyStrength+=u.strength;
+			if(!u.guardian&&!u.ghost&&!u.hoar&&!u.doctor) v.friends~=u;
 		}else if(state.getStance(v.side,o.side)==Stance.enemy){
 			if(!mode.isAlive&&!(o.isWizard&&!o.isDead)) return;
 			if(!isRemembered(state,v.side,o.id)) return;
@@ -342,7 +386,11 @@ void collect(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,int sid
 			u.wild=!u.wizard&&!state.getWizardForSide(u.side);
 			if(!u.ghost&&!u.wild&&!u.guardian) v.enemyStrength+=u.strength;
 			v.enemies~=u;
-			if(u.wizard) if(auto wizard=state.getWizard(u.id)) foreach(entry;wizard.getSpells()) if(entry.spell.tag==SpellTag.charm&&entry.level<=wizard.level) v.charm=true;
+			if(u.wizard) if(auto wizard=state.getWizard(u.id)) foreach(entry;wizard.getSpells()){
+				if(entry.level>wizard.level) continue;
+				if(entry.spell.tag==SpellTag.charm) v.charm=true;
+				if(u.mana>=entry.spell.manaCost-100.0f&&entry.spell.tag.among(SpellTag.charm,SpellTag.intestinalVaporization,SpellTag.bovineIntervention,SpellTag.blindRage)) v.enemies[$-1].dangerous=true;
+			}
 		}
 	})(view,state);
 	state.eachBuilding!((ref Building!B b,WarlordView!B* v,ObjectState!B state){
@@ -361,6 +409,7 @@ void collect(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,int sid
 		s.pos=b.position(state);
 		s.own=b.side==v.side;
 		s.enemy=!s.own&&!s.freeFount&&state.getStance(v.side,b.side)==Stance.enemy;
+		s.ally=!s.own&&!s.freeFount&&!s.enemy&&state.getStance(v.side,b.side)==Stance.ally&&!!state.getWizardForSide(b.side);
 		s.guardians=cast(int)b.guardianIds.length;
 		s.health=b.health;
 		if(s.own&&s.manalith) v.numManaliths++;
@@ -399,11 +448,14 @@ void collect(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,int sid
 		if(u.inArmy) v.mainSouls+=u.souls;
 	}
 	foreach(ref s;v.sites.data){
-		if(!s.own) continue;
+		if(!s.own&&!s.ally) continue;
 		foreach(ref e;v.enemies.data)
 			if(!e.ghost&&!e.wild&&!e.hoar&&!e.doctor&&!e.guardian&&distance2D(e.pos,s.pos)<threatRange+min(40.0f,0.5f*e.range)) s.threat+=(e.wizard?0.5f:1.0f)*e.strength;
 	}
+	v.chooseRole(state);
 	v.findArmy(ai);
+	v.collectThreats(state);
+	if(!v.self.ghost) foreach(entry;v.wizard.getSpells()) if(entry.level<=v.level&&entry.cooldown<=0.0f&&entry.spell.manaCost<=v.self.mana&&entry.spell.tag.among(SpellTag.freeze,SpellTag.erupt,SpellTag.explosion)){ v.stopCost=v.canStop?min(v.stopCost,entry.spell.manaCost):entry.spell.manaCost; v.canStop=true; }
 	foreach(ref s;v.sites.data){ // guarded buildings
 		if(!s.enemy||!s.guardians) continue;
 		foreach(ref e;v.enemies.data){
@@ -418,12 +470,94 @@ void collect(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,int sid
 		s.takeable=useful>guardRatio*s.guardStrength;
 	}
 }
-// (creatures on the ground without a ranged attack are easy to deal with)
-float guardValue(ref WarlordUnit u){ return u.strength*(u.flying&&u.range==0.0f?2.0f:u.range>0.0f?1.3f:0.6f)/sqrt(float(max(1,u.souls))); }
+// spells that kill or take a creature, whatever it is: what matters is the number of its souls
+void collectThreats(B)(ref WarlordView!B v,ObjectState!B state){
+	float valuable(ref WarlordUnit e,float range,float factor){ // (it is not visible yet who the target is)
+		float result=0.0f;
+		foreach(ref u;v.own.data) if(distance2D(u.pos,e.pos)<range+15.0f) result=max(result,factor*u.souls);
+		return result;
+	}
+	void casts(int wizard,float range,float factor){
+		foreach(ref e;v.enemies.data) if(e.id==wizard&&e.visible) e.risk=max(e.risk,valuable(e,range,factor));
+	}
+	void doom(int target,float seconds,bool stolen){
+		foreach(ref u;v.own.data) if(u.id==target&&(u.doom==0.0f||seconds<u.doom)){ u.doom=max(0.1f,seconds); u.stolen=stolen; }
+	}
+	auto effects=&state.obj.opaqueObjects.effects;
+	foreach(ref c;effects.charmCastings.data) casts(c.manaDrain.wizard,65.0f,2.0f); // (the enemy gets it)
+	foreach(ref c;effects.intestinalVaporizationCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.bovineInterventionCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.blindRageCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.meanstalksCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.deathCastings.data) casts(c.manaDrain.wizard,180.0f,1.0f);
+	foreach(ref c;effects.tornadoCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.cloudkillCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.volcanoCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.boreCastings.data) casts(c.manaDrain.wizard,100.0f,1.0f);
+	foreach(ref c;effects.charms.data){
+		if(c.status==c.status.charmed) continue;
+		auto way=c.status==c.status.flying?distance2D(c.position,c.target.position)/c.spell.speed:0.0f;
+		doom(c.target.id,way+c.spell.duration-(c.status==c.status.flying?0.0f:float(c.frame)/updateFPS),true);
+	}
+	foreach(ref c;effects.intestinalVaporizations.data){
+		auto way=c.status==c.status.flying?distance2D(c.position,c.target.position)/c.spell.speed:0.0f;
+		doom(c.target.id,way+c.spell.duration-(c.status==c.status.flying?0.0f:float(c.frame)/updateFPS),false);
+	}
+	foreach(ref c;effects.bovineInterventions.data) if(c.frame<c.travelTime) doom(c.target.id,float(c.travelTime-c.frame)/updateFPS,false);
+	foreach(ref e;v.enemies.data) if(e.risk>0.0f&&distance2D(e.pos,v.center)<150.0f) v.combat=true;
+	// a dead creature cannot be taken, and its soul stays: is there enough time?
+	float best=0.0f;
+	foreach(i,ref u;v.own.data){
+		if(u.doom<=0.0f||u.souls<2||v.self.ghost) continue;
+		if(!u.stolen){ // (the soul falls to the ground, whoever is close gets it)
+			auto own=distance2D(u.pos,v.self.pos);
+			bool lost=false;
+			foreach(ref e;v.enemies.data) if(e.wizard&&!e.ghost&&distance2D(e.pos,u.pos)<own) lost=true;
+			if(!lost||v.killTime(u,40.0f,state)>3.0f) continue;
+		}
+		if(v.killTime(u,40.0f,state)+1.0f<u.doom&&u.souls>best){ best=u.souls; v.mercy=cast(int)i; }
+	}
+}
+// seconds in which own creatures in a range can kill an own one
+float killTime(B)(ref WarlordView!B v,ref WarlordUnit target,float range,ObjectState!B state){
+	float rate=0.0f;
+	foreach(ref u;v.own.data){
+		if(u.id==target.id||!u.inArmy||distance2D(u.pos,target.pos)>range+u.range||target.flying&&!u.flying&&u.range==0.0f) continue;
+		rate+=u.range>0.0f?u.ranged*target.rangedResistance:u.melee*target.meleeResistance;
+	}
+	return target.health/max(0.001f,rate*state.friendlyDamageFactor);
+}
+float guardValue(ref WarlordUnit u){
+	// what lasts long and hurts
+	auto taken=0.5f*u.meleeResistance+0.3f*u.rangedResistance+0.2f*u.spellResistance;
+	return sqrt(u.health/taken*(max(u.melee,u.ranged)+60.0f)/max(1,u.souls))*(u.flying&&u.range==0.0f?1.3f:1.0f);
+}
 // most of the army stays free
 bool canSpare(B)(ref WarlordView!B v,ref WarlordUnit u){ return u.souls<=3&&v.guardSouls+u.souls<=guardShare*(v.armySouls+v.guardSouls); }
 // (melee creatures on the ground cannot hit flying guardians)
 bool canFight(ref WarlordUnit u,ref WarlordSite s){ return !s.guardsFly||u.flying||u.range>0.0f; }
+
+// Who is worst at shooting early takes the manafounts. (All allies come to the same result.)
+void chooseRole(B)(ref WarlordView!B v,ObjectState!B state){
+	if(!v.allies.length) return;
+	int runner=-1, number=0;
+	float least=float.infinity;
+	foreach(side;0..32){
+		if(side!=v.side&&state.getStance(v.side,side)!=Stance.ally) continue;
+		auto wizard=state.getWizardForSide(side);
+		if(!wizard) continue;
+		number++;
+		float shooting=0.0f;
+		foreach(entry;wizard.getSpells()){
+			if(entry.level>3||entry.spell.type!=SpellType.creature) continue;
+			auto so=SacObject!B.get(entry.spell.tag);
+			float range=0.0f;
+			shooting=max(shooting,so.rangedRate(range)/max(1,entry.spell.soulCost));
+		}
+		if(shooting<least){ least=shooting; runner=side; }
+	}
+	v.runs=number<2||runner==v.side;
+}
 
 // the army is the largest group near the wizard (or anywhere, while the wizard is a ghost)
 void findArmy(B)(ref WarlordView!B v,ref WarlordAI ai){
@@ -447,6 +581,7 @@ void findArmy(B)(ref WarlordView!B v,ref WarlordAI ai){
 		if(near(u,center,50.0f)) v.numGathered++;
 	}
 	if(!v.self.ghost&&distance2D(v.self.pos,center)<150.0f) v.localOwn+=v.self.strength;
+	foreach(ref u;v.friends.data) if(distance2D(u.pos,center)<120.0f) v.localOwn+=allyShare*u.strength; // (they fight together)
 	foreach(ref e;v.enemies.data){
 		if(e.ghost||e.guardian) continue; // (guardians stay where they are)
 		auto distance=min(distance2D(e.pos,center),distance2D(e.pos,v.self.pos));
@@ -570,14 +705,14 @@ void chooseMode(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	bool valid=true;
 	if(v.numManaliths==0&&v.self.mana<800.0f&&ai.objective.among(WarlordObjective.site,WarlordObjective.defend)){
 		valid=false;
-		foreach(ref s;v.sites.data) if(s.id==ai.objectiveId&&(ai.objective==WarlordObjective.site?s.worthDestroying:s.own)) valid=true;
+		foreach(ref s;v.sites.data) if(s.id==ai.objectiveId&&(ai.objective==WarlordObjective.site?s.worthDestroying:s.own||s.ally)) valid=true;
 	}
 	if(v.battle&&valid&&ai.mode==WarlordMode.attack&&!ai.objective.among(WarlordObjective.none,WarlordObjective.hunt)) return; // finish the fight
 	if(ai.objective==WarlordObjective.none||state.frame-ai.planFrame>=updateFPS/2){
 		ai.planFrame=state.frame;
 		ai.chooseObjective(v,state);
 	}
-	with(WarlordObjective) ai.setMode(ai.objective.among(site,camp,defend,siege,hunt)?WarlordMode.attack:WarlordMode.build,state.frame);
+	with(WarlordObjective) ai.setMode(ai.objective.among(site,camp,defend,siege,hunt,release)?WarlordMode.attack:WarlordMode.build,state.frame);
 }
 
 // ---- strategy ----
@@ -672,7 +807,11 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 			if(v.numManaliths>=2&&v.souls>=4) value*=0.4f; // (first the creatures)
 			if(!first) value=max(value,1.5f*v.shrineSouls(s));
 			if(first) value/=1.0f+0.004f*distance2D(s.pos,v.home);
-			foreach(ally;v.allies.data) if(distance2D(ally,s.pos)<0.8f*distance){ value*=0.4f; break; } // (leave it to him)
+			if(v.allies.length){
+				if(v.runs) value*=runnerShare;
+				else if(!first&&distance>120.0f) value/=runnerShare;
+			}
+			foreach(ally;v.allies.data) if(!v.runs&&distance2D(ally,s.pos)<0.8f*distance){ value*=0.4f; break; } // (leave it to him)
 			offer(WarlordObjective.fount,s.id,s.pos,value,6.0f+max(0.0f,wait-distance/walkingSpeed));
 		}else if(s.worthDestroying){
 			auto distance=distance2D(s.pos,v.center);
@@ -683,12 +822,22 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 			offer(WarlordObjective.defend,s.id,s.pos,(s.altar||v.numManaliths>2?0.7f:1.0f)*defendValue,5.0f,mana>=850.0f?12.0f:noDistance);
 		}
 	}
+	if(!first&&v.numFighters>=2) foreach(ref s;v.sites.data)
+		if(s.ally&&s.threat>raidThreat&&strong(s.threat,0.8f)) offer(WarlordObjective.defend,s.id,s.pos,helpShare*defendValue,5.0f);
 	if(v.homeDesecrated) foreach(ref s;v.sites.data) if(s.own&&s.altar) offer(WarlordObjective.defend,s.id,s.pos,60.0f,5.0f);
 	foreach(ref e;v.enemies.data){
 		if(!e.wild||e.ghost||first||v.numFighters<3) continue;
 		float souls=0.0f;
 		foreach(ref w;v.enemies.data) if(w.wild&&distance2D(w.pos,e.pos)<60.0f) souls+=w.souls;
 		if(strong(ai.risk(v,e.pos),2.0f)) offer(WarlordObjective.camp,e.id,e.pos,campValue*souls,10.0f+4.0f*souls);
+	}
+	if(v.numFighters&&!v.combat&&v.guardSouls>releaseShare*(v.armySouls+v.guardSouls)) foreach(ref u;v.own.data){
+		// too many souls are bound: is it worth the time to kill a guardian? (a sturdy one stays)
+		if(!u.guardian||u.hoar||v.enemyStrengthNear(u.pos,200.0f)>0.0f) continue;
+		float rate=0.0f;
+		foreach(ref w;v.own.data) if(w.inArmy&&!(u.flying&&!w.flying&&w.range==0.0f)) rate+=w.range>0.0f?w.ranged*u.rangedResistance:w.melee*u.meleeResistance;
+		auto time=8.0f+3.0f*u.health/max(0.001f,rate*state.friendlyDamageFactor); // (it moves, defends itself and recovers)
+		if(time<45.0f) offer(WarlordObjective.release,u.id,u.pos,soulValue*u.souls-2.0f,time);
 	}
 	foreach(ref e;v.enemies.data){ // a wizard who has lost his army must not recover
 		if(!e.wizard||e.ghost||first||v.numFighters<2||e.certainty<0.3f||state.frame<ai.huntBlockedFrame) continue;
@@ -747,8 +896,42 @@ float escort(B)(ref WarlordView!B v,ref WarlordUnit w){
 	return result;
 }
 
+// an enemy spell is about to take a valuable creature: far away, its soul or the creature itself falls to the own army
+bool planEscape(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
+	if(v.self.ghost||v.desecrating||v.homeDesecrated||!v.canAct&&!ai.teleportSite||v.self.mana<810.0f) return false;
+	if(v.localOwn>1.5f*v.localEnemy) return false; // (the enemy cannot use it here)
+	int index=-1;
+	float best=2.5f;
+	foreach(i,ref u;v.own.data){
+		if(u.doom<1.2f||u.guardian) continue;
+		auto distance=distance2D(u.pos,v.self.pos);
+		if(distance>27.0f+0.7f*u.speed*(u.doom-1.2f)) continue;
+		auto value=u.souls*(u.stolen?1.5f:1.0f);
+		if(value>best){ best=value; index=cast(int)i; }
+	}
+	if(index==-1) return false;
+	bool possible=false;
+	foreach(entry;v.wizard.getSpells())
+		if(entry.spell.tag==SpellTag.teleport&&entry.level<=v.level&&entry.cooldown<=0.0f) possible=true;
+	if(!possible) return false;
+	int site=0;
+	float farthest=200.0f;
+	foreach(ref s;v.sites.data){
+		if(!s.own||s.threat>raidThreat) continue;
+		float distance=distance2D(s.pos,v.self.pos);
+		foreach(ref e;v.enemies.data) if(e.wizard&&!e.ghost) distance=min(distance,distance2D(s.pos,e.pos));
+		if(distance>farthest){ farthest=distance; site=s.component; }
+	}
+	if(!site) return false;
+	ai.teleportSite=site;
+	ai.teleportFrame=state.frame;
+	v.escaping=v.own[index].id;
+	return true;
+}
+
 // a teleport shortens long ways
 void planTeleport(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
+	if(ai.planEscape(v,state)) return;
 	if(state.frame<ai.teleportFrame) return; // (the last one failed)
 	auto urgent=ai.objective==WarlordObjective.defend;
 	bool possible=!v.self.ghost&&v.pressure<=0.3f*v.localOwn&&!v.desecrating&&ai.objective!=WarlordObjective.none&&ai.mode!=WarlordMode.retreat
@@ -782,6 +965,7 @@ void planTeleport(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 }
 bool readyForTeleport(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	if(!ai.teleportSite) return false;
+	if(v.escaping) foreach(ref u;v.own.data) if(u.id==v.escaping) return (u.pos-v.self.pos).length<27.0f;
 	float near=0.0f, all=0.0f;
 	foreach(ref u;v.own.data){
 		if(!u.inArmy&&!u.hoar||distance2D(u.pos,v.self.pos)>150.0f) continue;
@@ -1038,9 +1222,17 @@ void commandArmy(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	auto together=defending||v.battle&&!v.self.ghost&&!retreating&&!v.desecrating;
 	auto anchor=together?v.self.pos:v.center;
 	auto leash=defending?guardRange:together?attackRange:300.0f;
+	if(fight) v.chooseHarassers();
 	if(v.battle&&v.self.mana>=0.97f*v.self.maxMana&&!v.self.ghost) leash=300.0f; // both sides wait: attack
 	foreach(ref u;v.own.data){
 		if(!u.inArmy||u.order==CommandType.useAbility) continue;
+		if(u.doom>0.0f&&v.escaping==u.id){ sendTo(state,v.side,u,CommandType.move,v.self.pos,8.0f); continue; }
+		if(v.mercy!=-1&&v.own[v.mercy].id!=u.id&&v.own[v.mercy].id!=v.escaping&&v.attackOwn(u,v.own[v.mercy],state)) continue;
+		if(ai.objective==WarlordObjective.release&&!fight){
+			bool busy=false;
+			foreach(ref w;v.own.data) if(w.id==ai.objectiveId&&w.guardian&&distance2D(w.pos,u.pos)<70.0f&&v.attackOwn(u,w,state)) busy=true;
+			if(busy) continue;
+		}
 		if(ai.teleportSite&&!v.combat){ sendTo(state,v.side,u,CommandType.guardArea,v.self.pos+0.6f*formationOffset(index++%9,u,ai.marchFacing),10.0f); continue; }
 		if(ai.mode==WarlordMode.attack&&!v.desecrating&&v.opposition<0.25f*v.localOwn&&attackSite(v,u,state)) continue;
 		if((fight||distance2D(u.pos,v.center)>150.0f)&&attackBest(v,u,anchor,leash,state)) continue;
@@ -1070,6 +1262,12 @@ void commandArmy(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	}
 }
 
+bool attackOwn(B)(ref WarlordView!B v,ref WarlordUnit u,ref WarlordUnit target,ObjectState!B state){
+	if(target.flying&&!u.flying&&u.range==0.0f||distance2D(u.pos,target.pos)>max(70.0f,u.range)) return false;
+	if(u.order!=CommandType.attack||u.orderTarget!=target.id) giveOrder(state,v.side,u,CommandType.attack,unitTarget(target));
+	return true;
+}
+
 Vector3f formationOffset(int index,ref WarlordUnit u,Vector3f facing){
 	if(isNaN(facing.x)) facing=Vector3f(0.0f,1.0f,0.0f);
 	auto right=Vector3f(facing.y,-facing.x,0.0f);
@@ -1087,21 +1285,73 @@ bool attackBest(B)(ref WarlordView!B v,ref WarlordUnit u,Vector3f anchor,float l
 	foreach(i,ref e;v.enemies.data){
 		if(e.ghost||!e.visible||e.guardian) continue; // (guardians: see attackSite)
 		if(e.flying&&u.range==0.0f&&!u.flying) continue;
-		if(distance2D(e.pos,anchor)>leash) continue;
 		auto distance=distance2D(u.pos,e.pos);
-		if(distance>max(reach+20.0f,focusRange)) continue;
+		// who can stop a dangerous spell in time does it, wherever the wizard is
+		auto inTime=e.risk>=2.0f&&u.canStop(e)&&max(0.0f,distance-(u.stuns?0.9f*u.range:4.0f))/max(1.0f,u.speed)+(u.stuns?0.7f+0.9f*u.range/max(1.0f,u.shotSpeed):0.5f)<e.castLeft;
+		if(!inTime){
+			if(distance2D(e.pos,anchor)>leash) continue;
+			if(distance>max(reach+20.0f,focusRange)) continue;
+		}
 		auto effect=u.range>0.0f?e.rangedResistance:min(e.meleeResistance,2.0f);
-		auto score=(u.kind==SpellTag.vortick&&e.wizard&&!e.shielded&&(v.hunting||e.casting)?1.0f:priority(e,v.desecrating||v.hunting,v.homeDesecrated))*(0.3f+effect)/(1.0f+max(0.0f,distance-reach)/20.0f);
+		float importance=priority(e,v.desecrating||v.hunting,v.homeDesecrated);
+		if(e.wizard&&e.casting&&u.canStop(e)) importance=max(importance,0.25f+v.interruptValue(e)/1500.0f);
+		if(inTime) importance=max(importance,4.0f*(1.0f+max(0.0f,distance-reach)/20.0f));
+		if(e.wizard&&v.hunting&&u.stuns&&!e.shielded) importance=max(importance,1.0f);
+		if(e.wizard&&u.harasses&&!e.shielded) importance=max(importance,1.0f);
+		auto score=importance*(0.3f+effect)/(1.0f+max(0.0f,distance-reach)/20.0f);
 		if(e.id==u.orderTarget&&u.order==CommandType.attack) score*=1.4f;
-		if(e.assigned>1.3f*e.health) score*=0.35f;
+		if(e.assigned>1.3f*e.health&&!(e.wizard&&importance>=0.65f)) score*=0.35f;
 		if(score>best){ best=score; target=cast(int)i; }
 	}
 	if(target==-1) return false;
 	auto e=&v.enemies[target];
 	e.assigned+=3.0f*(u.range>0.0f?u.ranged*e.rangedResistance:u.melee*e.meleeResistance);
+	if(e.wizard&&u.stuns&&u.canStop(*e)){ // the shot arrives in time from a short distance only
+		auto away=u.pos-e.pos;
+		away.z=0.0f;
+		bool inTime=e.casting&&away.length<u.range&&away.length/max(1.0f,u.shotSpeed)+0.7f<e.castLeft;
+		if(away.length>0.6f*u.range&&!inTime){
+			sendTo(state,v.side,u,CommandType.move,e.pos+0.45f*u.range*away.normalized,8.0f);
+			return true;
+		}
+	}
 	if(u.order==CommandType.attack&&u.orderTarget==e.id) return true;
 	giveOrder(state,v.side,u,CommandType.attack,unitTarget(*e));
 	return true;
+}
+
+// One or two creatures that hardly feel the spells of an enemy wizard go for him. If he can take a large creature with one
+// spell, a small one that can interrupt him stays close to him.
+void chooseHarassers(B)(ref WarlordView!B v){
+	if(v.numFighters<3) return;
+	int target=-1;
+	float closest=110.0f;
+	foreach(i,ref e;v.enemies.data){
+		if(!e.wizard||e.ghost||!e.visible||e.shielded) continue;
+		auto distance=distance2D(e.pos,v.center);
+		if(distance<closest){ closest=distance; target=cast(int)i; }
+	}
+	if(target==-1) return;
+	auto wizard=&v.enemies[target];
+	bool large=false;
+	foreach(ref u;v.own.data) if(u.souls>=4&&!u.guardian&&distance2D(u.pos,wizard.pos)<120.0f) large=true;
+	int souls=0;
+	foreach(_;0..2){
+		float best=900.0f; // health against spells, for each soul
+		int index=-1;
+		foreach(i,ref u;v.own.data){
+			if(!u.inArmy||u.harasses||u.melee<=0.0f&&!u.stuns||4*(souls+u.souls)>max(4,v.mainSouls)||distance2D(u.pos,wizard.pos)>110.0f) continue;
+			auto stops=u.canStop(*wizard);
+			auto resists=u.range==0.0f&&u.spellResistance<=0.25f;
+			if(!resists&&!(stops&&wizard.dangerous&&large&&u.souls<=2&&!souls)) continue;
+			auto value=min(6000.0f,u.health/max(0.1f,u.spellResistance))/max(1,u.souls)*u.speed/10.0f*(stops?2.0f:1.0f);
+			if(u.order==CommandType.attack&&u.orderTarget==wizard.id) value*=1.5f;
+			if(value>best){ best=value; index=cast(int)i; }
+		}
+		if(index==-1) return;
+		v.own[index].harasses=true;
+		souls+=v.own[index].souls;
+	}
 }
 
 // souls that a shrine at a free manafount would be the closest place for (0 if there is one nearby)
@@ -1337,12 +1587,26 @@ void moveWizard(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 		return;
 	}
 	if(v.goHome){ v.walkTo(state,v.home,20.0f); return; }
+	if(v.escaping){ foreach(ref u;v.own.data) if(u.id==v.escaping) v.walkTo(state,u.pos,10.0f); return; }
 	if(ai.teleportSite&&!near){ v.walkTo(state,v.self.pos,10.0f); return; }
 	if(v.self.mana<(v.numManaliths?lowMana:800.0f)&&!v.desecrating&&v.manaRate(v.self.pos)<10.0f){ // recover the mana for a manalith and spells
 		Vector3f spot;
 		if(v.manaSpot(state,v.self.pos,500.0f,spot)){ v.walkTo(state,spot,6.0f); return; }
 	}
+	if(v.canStop) foreach(ref e;v.enemies.data){ // close enough to interrupt a dangerous spell
+		if(e.risk<2.0f||e.shielded||!e.visible) continue;
+		auto distance=distance2D(e.pos,v.self.pos);
+		if(distance<94.0f||distance>94.0f+v.self.speed*(e.castLeft-0.7f)) continue;
+		v.walkTo(state,e.pos,85.0f);
+		return;
+	}
 	// 2. collect souls
+	foreach(ref u;v.own.data){ // (one will fall to the ground soon)
+		if(u.doom<=0.0f||u.stolen||u.souls<2||v.escaping==u.id||distance2D(u.pos,v.self.pos)>90.0f) continue;
+		if(v.enemyStrengthNear(u.pos,30.0f)>0.5f*v.localOwn) continue;
+		v.walkTo(state,u.pos,8.0f);
+		return;
+	}
 	{
 		float best=0.0f;
 		Vector3f position;
@@ -1569,6 +1833,12 @@ struct SpellChoice(B){
 // mana that has to be left after casting a spell
 float manaReserve(B)(ref WarlordAI ai,ref WarlordView!B v){
 	if(v.goHome) return 800.0f;
+	if(v.canStop){ // keep the mana to interrupt a spell that takes a large creature
+		bool dangerous=false, large=false;
+		foreach(ref e;v.enemies.data) if(e.dangerous&&!e.ghost&&!e.shielded&&distance2D(e.pos,v.self.pos)<130.0f) dangerous=true;
+		foreach(ref u;v.own.data) if(u.souls>=4) large=true;
+		if(dangerous&&large) return v.stopCost;
+	}
 	if(v.numManaliths==0&&ai.objective==WarlordObjective.fount&&(!v.battle||v.pressure<=0.5f*v.localOwn)) return 810.0f; // the first manalith
 	if(ai.besieging(v)&&v.pressure<=0.3f*v.localOwn) return 1000.0f; // the desecration
 	return 0.0f;
@@ -1591,7 +1861,7 @@ void castSpells(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 		auto spell=entry.spell;
 		if(entry.level>v.level||entry.cooldown>0.0f) continue;
 		if(spell.manaCost>mana) continue;
-		bool urgent=spell.tag==SpellTag.heal&&v.self.health<0.4f*v.self.maxHealth||spell.tag==SpellTag.teleport&&v.goHome||!!spell.tag.among(SpellTag.manalith,SpellTag.desecrate,SpellTag.manahoar);
+		bool urgent=spell.tag==SpellTag.heal&&v.self.health<0.4f*v.self.maxHealth||spell.tag==SpellTag.teleport&&v.goHome||!!spell.tag.among(SpellTag.manalith,SpellTag.desecrate,SpellTag.manahoar)||v.canStop&&!!spell.tag.among(SpellTag.freeze,SpellTag.erupt,SpellTag.explosion);
 		if(mana-spell.manaCost<reserve&&!urgent) continue;
 		final switch(spell.type){
 			case SpellType.creature:
@@ -1697,6 +1967,7 @@ bool goHome(B)(ref WarlordView!B v){
 // a wizard who casts loses the spell when he is stunned, this is the most annoying for him while he builds
 float interruptValue(B)(ref WarlordView!B v,ref WarlordUnit e){
 	if(!e.casting) return 0.0f;
+	if(e.risk>0.0f) return 600.0f+600.0f*e.risk;
 	if(v.homeDesecrated) return 1500.0f;
 	foreach(ref s;v.sites.data) if(s.freeFount&&distance2D(s.pos,e.pos)<25.0f) return 1500.0f;
 	return 600.0f;
@@ -1726,6 +1997,7 @@ void rateSpell(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state,SacSp
 			if(self>0.0f) choice.offer(self/cost,spell,unitTarget(v.self));
 			foreach(ref u;v.own.data){
 				if(u.hoar||distance2D(u.pos,v.self.pos)>spell.range-5.0f) continue;
+				if(ai.objective==WarlordObjective.release&&u.id==ai.objectiveId||v.mercy!=-1&&v.own[v.mercy].id==u.id) continue;
 				auto value=healValue(u,1000.0f,v.combat);
 				if(value>0.0f) choice.offer(value/cost,spell,unitTarget(u));
 			}
@@ -1786,9 +2058,17 @@ void rateSpell(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state,SacSp
 			if(!v.combat) return;
 			foreach(ref e;v.enemies.data){
 				if(e.ghost||!e.visible||e.hoar||e.doctor||e.shielded||e.guardian||(e.pos-v.self.pos).length>spell.range-3.0f) continue;
-				auto value=e.wizard?freezeValue+v.interruptValue(e):180.0f*max(0,e.souls-2);
+				auto value=e.wizard?freezeValue+(spell.tag==freeze?1.0f:0.6f)*v.interruptValue(e):180.0f*max(0,e.souls-2); // (slime slows his spell down)
 				auto target=unitTarget(e);
 				if(value>0.0f&&spell.isApplicable(summarize(target,v.side,state))) choice.offer(value/cost,spell,target);
+			}
+			return;
+		case charm: // takes a creature, preferably a large one
+			if(!v.combat||v.pressure>0.5f*v.localOwn) return;
+			foreach(ref e;v.enemies.data){
+				if(e.wizard||e.ghost||!e.visible||e.hoar||e.doctor||e.wild||e.shielded||e.souls<3||(e.pos-v.self.pos).length>spell.range-3.0f) continue;
+				auto target=unitTarget(e);
+				if(spell.isApplicable(summarize(target,v.side,state))) choice.offer(700.0f*e.souls/cost,spell,target);
 			}
 			return;
 		case soulWind: // flies to a blue soul and brings it back, stuns the enemies on its way
@@ -1831,6 +2111,7 @@ void rateSpell(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state,SacSp
 		}
 		auto value=hit(e,use.targets>1&&use.hurtsOwn?e.splashResistance:e.spellResistance);
 		if(!e.wizard) foreach(ref s;v.sites.data) if(s.own&&s.manalith&&distance2D(s.pos,e.pos)<35.0f){ value*=1.5f; break; } // (save the building)
+		if(e.wizard&&!e.shielded&&spell.tag.among(SpellTag.explosion,SpellTag.erupt)) value+=v.interruptValue(e); // (throws him)
 		if(use.radius>0.0f){
 			int targets=1;
 			foreach(ref w;v.enemies.data){
@@ -1901,6 +2182,6 @@ float summonValue(B)(ref WarlordView!B v,SacSpell!B spell){
 	int same=0;
 	foreach(ref u;v.own.data) if(u.tag==spell.tag) same++;
 	auto souls=max(1,so.numSouls);
-	if(v.charm&&souls>=4) value*=0.6f; // (the enemy would take it)
+	if(v.charm) value*=1.0f-0.1f*min(4,souls-1); // (the enemy can take one creature, the largest one)
 	return value/(souls*(1.0f+0.12f*same*souls)); // (some variety)
 }
