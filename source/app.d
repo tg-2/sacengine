@@ -736,19 +736,27 @@ int run(string[] args){
 		return 0;
 	}
 	Lobby!B lobby=null;
-	bool recordingInFolder=false; // (each game gets its own recording, also after "Restart")
-	string firstRecordingFilename;
+	// every game is recorded into its own file, also after "Restart" and for each game started from the main menu:
+	// --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name.rcp, name-2.rcp, name-3.rcp, ...
+	if(options.recordingFolder.length&&options.recordingFilename.length)
+		stderr.writeln("warning: used both --record=... and --record-folder=... options.");
+	auto firstRecordingFilename=options.recordingFilename, recordingFolder=options.recordingFolder;
 	int numGames=1;
 	bool recordingSaved=false; // (main menu: the next game needs a new recording file)
+	string nextRecordingFilename(){
+		if(firstRecordingFilename.length) return numGames==1?firstRecordingFilename:numberedRecordingFilename(firstRecordingFilename,numGames);
+		if(recordingFolder.length) return recordingFilenameInFolder(recordingFolder);
+		return null;
+	}
 	Options* activeOptions=&options;
 	void beginLobby(Lobby!B newLobby,ref Options options){
 		activeOptions=&options;
 		lobby=newLobby;
-		if(recordingSaved){ // (as after "Restart": --record numbers the files, --record-folder uses the start time)
+		if(recordingSaved){
 			recordingSaved=false;
-			if(recordingInFolder) options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
-			else if(firstRecordingFilename.length) options.recordingFilename=numberedRecordingFilename(firstRecordingFilename,++numGames);
+			numGames++;
 		}
+		options.recordingFilename=nextRecordingFilename(); // (always: the menu has separate options for tutorials, campaign, multiplayer, ...)
 		import loading: LoadingTask;
 		auto loadingTask=new LoadingTask(options.yieldWhileLoading); // (loading the map can return to the main loop in between)
 		B.addLogicCallback((){
@@ -766,10 +774,8 @@ int run(string[] args){
 			return !finished;
 		});
 		B.setRestartGame(()=>lobby.canRestart(),(){
-			string next=null;
-			if(recordingInFolder) next=recordingFilenameInFolder(options.recordingFolder);
-			else if(firstRecordingFilename.length) next=numberedRecordingFilename(firstRecordingFilename,++numGames);
-			lobby.restart(options,next);
+			numGames++;
+			lobby.restart(options,nextRecordingFilename());
 		});
 	}
 	void startLobby(ref Options options){ // (from the command line or from the main menu)
@@ -1008,15 +1014,6 @@ int run(string[] args){
 	}+/
 	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
 	scope(exit) abortJoining(*activeOptions); // (quit while joining from the main menu)
-	if(options.recordingFolder.length){
-		if(!options.recordingFilename.length){
-			options.recordingFilename=recordingFilenameInFolder(options.recordingFolder);
-			recordingInFolder=true;
-		}else stderr.writeln("warning: used both --record=... and --record-folder=... options.");
-	}
-	// "Restart" in the defeat form: every game is recorded into its own file,
-	// --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name-2.rcp, name-3.rcp, ...
-	firstRecordingFilename=options.recordingFilename;
 	scope(exit) B.releaseMouse();
 	scope(exit) if(B.controller&&B.controller.recording){
 		B.controller.recording.finalize(B.state.commands);
