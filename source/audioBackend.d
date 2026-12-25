@@ -713,6 +713,11 @@ final class AudioBackend(B){
 			}
 			sounds3[i].position=state.objectById!((obj)=>obj.center)(sounds3[i].id);
 			auto position=sounds3[i].position*viewMatrix;
+			if(!Source.validPosition(position)){ // (the source stays where it was, see Source.position)
+				warnInvalidPosition(state.objectById!((obj)=>obj.sacObject.loopingSound)(sounds3[i].id),state.frame);
+				i++;
+				continue;
+			}
 			sounds3[i].source.position=position;
 			// as in the original (Sound.dll 0x12002ee2, 0x12002680): a looping sound stops beyond the maximum distance + 5
 			// and starts again from the beginning closer than the maximum distance - 5
@@ -728,6 +733,14 @@ final class AudioBackend(B){
 		updateFadingLoops(dt,viewMatrix);
 	}
 	enum loopHysteresis=5.0f;
+	// (once for each sample: this is an error in the game state or in the camera)
+	bool[char[4]] warnedSamples;
+	void warnInvalidPosition(char[4] sample,int frame){
+		if(sample in warnedSamples) return;
+		warnedSamples[sample]=true;
+		import std.stdio: stderr;
+		stderr.writeln("warning: invalid position of sound '",sample[],"' in frame ",frame);
+	}
 
 	// the sounds of the game state: the events (sorted by id) are matched with the sounds (sorted by id as well) by id,
 	// sample and start frame. A new event starts at the point it has reached (frames caught up, rollbacks, replays);
@@ -774,6 +787,15 @@ final class AudioBackend(B){
 				}else{
 					sound.position=events[i].position*viewMatrix;
 					if(events[i].flags&SoundEventFlags.range) sound.position=closestToListener(sound.position,events[i].end*viewMatrix);
+				}
+				if(!Source.validPosition(sound.position)){ // (not heard until it is valid, see Source.position)
+					warnInvalidPosition(sound.sample,frame);
+					if(sound.started&&!sound.loop) sound.source.release();
+					else{
+						if(sound.started) sound.source.stop();
+						sound.started=false; // (loops start again once the position is valid)
+					}
+					continue;
 				}
 				sound.source.position=sound.position;
 			}
