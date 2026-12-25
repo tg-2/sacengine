@@ -4809,8 +4809,10 @@ struct Renderer(B){
 		foreach(i,mesh;map.minimapMeshes){
 			if(!mesh) continue;
 			B.minimapMaterialBackend.bindDiffuse(map.textures[i]);
+			B.minimapMaterialBackend.setLava(map.isLavaTile(i));
 			mesh.render(rc);
 		}
+		B.minimapMaterialBackend.setLava(false);
 		if(state.fogOfWar&&0<=info.renderSide&&info.renderSide<state.sid.sides.length){
 			state.updateFogTexture(info.renderSide,minimapFogTexture.image.data);
 			B.updateTexture(minimapFogTexture);
