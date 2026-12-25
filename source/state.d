@@ -14054,17 +14054,45 @@ bool necrylShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 }
 
 bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,bool infectuous,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff,ObjectState!B state){
-	obj.creatureStats.effects.numPoisons+=1;
-	obj.creatureStats.effects.poisonDamage+=cast(int)poisonDamage;
-	obj.creatureStats.effects.poisonResistance+=resistanceDebuff;
-	obj.creatureStats.effects.poisonAccuracy+=accuracyDebuff;
-	state.addEffect(Poison(obj.id,poisonDamage,lifetime,infectuous,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff));
+	// original (0x43fe00): there is at most one poison (POIS) per creature, and new poison is merged into it.
+	if(!obj.creatureState.mode.canBePoisoned) return false;
+	void setStats(ref Poison poison){
+		obj.creatureStats.effects.numPoisons=1;
+		obj.creatureStats.effects.poisonResistance=poison.resistanceDebuff;
+		obj.creatureStats.effects.poisonAccuracy=poison.accuracyDebuff;
+	}
+	// A new POIS runs for one tick with 0 for both stat changes before its values are merged into it. The merge takes the minimum
+	// for the resistances (0x43fee7), so the 'ires' of 1000 of the Necryl never applies, and the maximum for the accuracy (0x43ff14).
+	resistanceDebuff=min(0,resistanceDebuff);
+	accuracyDebuff=max(0,accuracyDebuff);
+	if(obj.creatureStats.effects.numPoisons){
+		foreach(ref poison;state.obj.opaqueObjects.effects.poisons.data){
+			if(poison.creature!=obj.id) continue;
+			auto remaining=max(0,poison.lifetime-poison.frame);
+			auto oldAmount=poison.poisonDamage*remaining,newAmount=poisonDamage*lifetime;
+			if(newAmount>oldAmount) poison.damageMod=damageMod;
+			poison.lifetime=max(remaining,lifetime);
+			poison.frame=0;
+			if(poison.lifetime>0) poison.poisonDamage=max(poison.poisonDamage,(oldAmount+newAmount)/poison.lifetime);
+			poison.infectuous|=infectuous;
+			poison.attacker=attacker;
+			poison.attackerSide=attackerSide;
+			poison.resistanceDebuff=min(poison.resistanceDebuff,resistanceDebuff);
+			poison.regenerationFactor=min(poison.regenerationFactor,regenerationFactor);
+			poison.accuracyDebuff=max(poison.accuracyDebuff,accuracyDebuff);
+			setStats(poison);
+			return true;
+		}
+	}
+	auto poison=Poison(obj.id,poisonDamage,lifetime,infectuous,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff);
+	setStats(poison);
+	state.addEffect(poison);
 	return true;
 }
 
-enum poisonNerfFactor=1.3f;
+enum poisonDamageFactor=1.5f; // original (0x4403ec): PoisonRun deals 3/2 of the damage per second
 bool poison(B)(ref MovingObject!B obj,SacSpell!B rangedAttack,bool infectuous,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
-	return poison(obj,rangedAttack.amount/rangedAttack.duration/poisonNerfFactor,cast(int)(rangedAttack.duration*updateFPS),infectuous,attacker,attackerSide,damageMod,
+	return poison(obj,rangedAttack.amount/rangedAttack.duration,cast(int)(rangedAttack.duration*updateFPS),infectuous,attacker,attackerSide,damageMod,
 	              rangedAttack.spellArgInt("ires",0),rangedAttack.spellArgFloat("freg",1.0f),rangedAttack.spellArgInt("iacc",0),state);
 }
 
@@ -17196,7 +17224,6 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 	if(object.creatureStats.effects.freezeCooldown!=0) --object.creatureStats.effects.freezeCooldown;
 	if(object.creatureStats.effects.rangedCooldown!=0) --object.creatureStats.effects.rangedCooldown;
 	if(object.creatureStats.effects.abilityCooldown!=0) --object.creatureStats.effects.abilityCooldown;
-	if(object.creatureStats.effects.infectionCooldown!=0) --object.creatureStats.effects.infectionCooldown;
 	if(object.creatureStats.effects.yellCooldown!=0) --object.creatureStats.effects.yellCooldown;
 	if(object.creatureStats.effects.healTimer<-1) ++object.creatureStats.effects.healTimer;
 	animateCreature(object,state);
@@ -25093,12 +25120,13 @@ int plagueDropCollisionTarget(B)(Vector3f position,ObjectState!B state){
 void plagueDropExplosion(B)(ref PlagueDrop!B plagueDrop,int target,ObjectState!B state){
 	with(plagueDrop){
 		playSoundAt("xdlb",position,state);
+		// original (0x432bb0): poison with 3/4 of the amount for 10 seconds
 		Vector3f[2] hitbox=scaleBox(plagueDropHitbox,1.75f);
 		hitbox[]+=position;
 		if(target&&state.isValidTarget(target)){
 			state.movingObjectById!((ref obj,hitbox,position,spell,attacker,side,state){
 				playSoundAt("hsid",obj.id,state);
-				obj.poison(0.1f*spell.amount,10*updateFPS,true,attacker,side,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
+				obj.poison(0.075f*spell.amount,10*updateFPS,true,attacker,side,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
 				*hitbox=obj.hitbox;
 				*position=boxCenter(*hitbox);
 			},(){})(target,&hitbox,&position,spell,wizard,side,state);
@@ -25107,7 +25135,7 @@ void plagueDropExplosion(B)(ref PlagueDrop!B plagueDrop,int target,ObjectState!B
 			if(target.id==directTarget) return;
 			auto distance=boxPointDistance(target.hitbox,position);
 			if(distance>radius) return;
-			state.movingObjectById!(poison,()=>false)(target.id,0.1f*spell.amount*0.1f*(1.0f-distance/radius),10*updateFPS,true,attacker,attackerSide,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
+			state.movingObjectById!(poison,()=>false)(target.id,0.075f*spell.amount*0.1f*(1.0f-distance/radius),10*updateFPS,true,attacker,attackerSide,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
 		}
 		auto radius=spell.damageRange;
 		auto offset=Vector3f(radius,radius,radius);
@@ -27678,30 +27706,27 @@ int poisonParticlesMaxLifetime(B)(int id,Vector3f[2] hitbox,int remaining){ retu
 }
 bool updatePoison(B)(ref Poison poison,ObjectState!B state){
 	if(!state.isValidTarget(poison.creature,TargetType.creature)) return false;
-	if(poison.infectuous){
+	if(poison.infectuous&&poison.lifetime-poison.frame>updateFPS){ // original (0x440428): only while more than 60 ticks remain
 		state.movingObjectById!((ref obj,poison,state){
 			if(!obj.creatureAI.isOnAIQueue) obj.creatureAI.isOnAIQueue=state.pushToAIQueue(obj.side,obj.id);
 			if(!state.frontOfAIQueue(obj.side,obj.id)) return;
 			auto hitbox=obj.hitbox;
 			hitbox[0]-=2.0f, hitbox[1]+=2.0f;
-			auto poisonDamage=obj.creatureStats.effects.poisonDamage;
 			static void infect(ProximityEntry target,ObjectState!B state,int creature,float poisonDamage,int lifetime,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff){
 				if(target.id==creature) return;
 				state.movingObjectById!((ref next,creature,poisonDamage,lifetime,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state){
-					if(next.creatureStats.effects.infectionCooldown) return;
+					if(next.creatureStats.effects.numPoisons) return; // original (0x43fffa)
 					next.poison(poisonDamage,lifetime,true,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state);
-					next.creatureStats.effects.infectionCooldown=lifetime+3*updateFPS;
 				},(){})(target.id,creature,poisonDamage,lifetime,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state);
 			}
-			collisionTargets!infect(hitbox,state,obj.id,poisonDamage,poison.lifetime-poison.frame,poison.attacker,poison.attackerSide,poison.damageMod,poison.resistanceDebuff,poison.regenerationFactor,poison.accuracyDebuff);
+			collisionTargets!infect(hitbox,state,obj.id,poison.poisonDamage,poison.lifetime-poison.frame,poison.attacker,poison.attackerSide,poison.damageMod,poison.resistanceDebuff,poison.regenerationFactor,poison.accuracyDebuff);
 		},(){})(poison.creature,&poison,state);
 	}
 	return state.movingObjectById!((ref obj,poison,state){
 		bool removePoison(){
-			obj.creatureStats.effects.numPoisons-=1;
-			obj.creatureStats.effects.poisonDamage-=cast(int)poison.poisonDamage;
-			obj.creatureStats.effects.poisonResistance-=poison.resistanceDebuff;
-			obj.creatureStats.effects.poisonAccuracy-=poison.accuracyDebuff;
+			obj.creatureStats.effects.numPoisons=0;
+			obj.creatureStats.effects.poisonResistance=0;
+			obj.creatureStats.effects.poisonAccuracy=0;
 			return false;
 		}
 		if(!obj.creatureState.mode.canBePoisoned)
@@ -27709,9 +27734,9 @@ bool updatePoison(B)(ref Poison poison,ObjectState!B state){
 		static assert(updateFPS==60);
 		if(state.frame%2==0) state.continueParticles!poisonParticles(poison.particleEmitter,obj.id,obj.relativeHitbox,poison.lifetime-poison.frame);
 		with(*poison){
-			obj.dealPoisonDamage(poisonDamage/updateFPS,attacker,attackerSide,damageMod|DamageMod.continuous,state); // original: accumulated damage (POIS 0x440402)
-			if(frame>=lifetime) return removePoison();
+			obj.dealPoisonDamage(poisonDamageFactor*poisonDamage/updateFPS,attacker,attackerSide,damageMod|DamageMod.continuous,state); // original: accumulated damage (POIS 0x440402)
 			frame+=1;
+			if(frame>=lifetime) return removePoison();
 			return true;
 		}
 	},()=>false)(poison.creature,&poison,state);
@@ -29475,7 +29500,10 @@ void poisonAt(B)(int id,int side,SacSpell!B ability,Vector3f position,ObjectStat
 		if(target.id==attacker) return;
 		auto distance=boxPointDistance(target.hitbox,position);
 		if(distance>radius) return;
-		state.movingObjectById!(poison,()=>false)(target.id,ability,false,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state); // TODO: poison from cloud should be completely independent of other poison
+		state.movingObjectById!((ref obj,ability,attacker,attackerSide,state){
+			if(obj.creatureStats.effects.numPoisons) return; // original (0x440ba3)
+			obj.poison(ability,false,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state);
+		},(){})(target.id,ability,attacker,attackerSide,state);
 	}
 	auto radius=ability.effectRange;
 	auto offset=Vector3f(radius,radius,radius);

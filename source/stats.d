@@ -52,11 +52,9 @@ struct Effects{
 	bool isGuardian=false;
 	int guardianBuilding=0; // building guarded by the guardian spell (original: creature +0x5c8)
 	int numCharms=0;
-	int numPoisons=0;
-	int poisonDamage=0;
+	int numPoisons=0; // 0 or 1, see poison
 	int poisonResistance=0;
 	int poisonAccuracy=0;
-	int infectionCooldown=0;
 	bool petrified=false;
 	bool skinOfStone=false;
 	bool etherealForm=false;
