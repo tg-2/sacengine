@@ -82,6 +82,7 @@ struct Options{
 	string voiceFolder="local"; // folder in data/ with the localized voices, e.g. "Lokal" (Polish)
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
+	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
 	// input options
 	string hotkeyFilename="";
 	Hotkeys hotkeys;
@@ -105,6 +106,7 @@ struct Options{
 	Settings settings;
 	bool randomGods=false;
 	bool randomSpellbook=false;
+	bool randomWizard=false; // (--random-wizard: also without --wizard, but this way the menu does not ask for the wizard, and each game gets another one)
 	// global settings
 	bool noMap=false;
 	string[] mapList; // (--map-list: the maps that the host can choose in the lobby, otherwise those in the folder maps)

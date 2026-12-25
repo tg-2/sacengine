@@ -110,12 +110,18 @@ final class CampaignSession{
 }
 
 // Mithras and Marduk can only be chosen in custom games once the campaign was won in the two different ways (0x49fff0), other
-// wizards always. (The variable BeatCampaign is 1 or 2 after the last mission.)
+// wizards always. (The variable BeatCampaign is 1 or 2 after the last mission. See also Options.lockCampaignRewards.)
 bool wizardAvailable(char[4] tag){
 	int needed=tag=="1ewc"?1:tag=="2awc"?2:0;
 	if(!needed) return true;
 	foreach(name;campaignNames()) foreach(ref saved;savedWizards(name))
 		if(saved.wiz.getVariable("BeatCampaign")==needed) return true;
+	return false;
+}
+// own spellbooks for multiplayer games: once the campaign was won in either way (0x4a0060)
+bool customSpellbooksAvailable(){
+	foreach(name;campaignNames()) foreach(ref saved;savedWizards(name))
+		if(saved.wiz.getVariable("BeatCampaign")) return true;
 	return false;
 }
 

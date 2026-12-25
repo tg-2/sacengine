@@ -526,7 +526,7 @@ int finalizeSettings(ref Options options,bool mainMenu=false){
 		stderr.writefln!"error: %s sides specified for %s slots"(options.sides.length,options.numSlots);
 		return 1;
 	}
-	if(options.wizard=="\0\0\0\0"||options.randomWizards){
+	if(options.wizard=="\0\0\0\0"||options.randomWizard||options.randomWizards){
 		import std.random: uniform;
 		import nttData:wizards;
 		options.wizard=cast(char[4])wizards[uniform!"[)"(0,$)];
@@ -703,6 +703,7 @@ int run(string[] args){
 	options.baseSettingsFiles=baseSettingsFiles; // (the Options screens write only to settingsFile, the last one)
 	if(options.slot==int.min) options.slot=options.observer?-1:0;
 	auto mainMenu=!skipMainMenu(options);
+	auto wizardGiven=options.name.length&&(options.wizard!="\0\0\0\0"||options.randomWizard); // (the main menu does not ask for the wizard, see MainMenuActions)
 	auto lobbyRandomGod=options.god==God.none; // (a lobby opened from the main menu: god chosen when the game starts, as with --host)
 	if(auto r=finalizeSettings(options,mainMenu)) return r;
 	writeln("SacEngine build ",__DATE__," ",__TIME__,commit.length?text(", commit ",commit):"");
@@ -840,6 +841,11 @@ int run(string[] args){
 			multiplayerOptions.team=options.team;
 			multiplayerOptions.observer=options.observer;
 			multiplayerOptions.name=multiplayerName; // (joinInternetGame uses the nickname of the account)
+			if(wizardGiven&&options.randomWizard){ // (otherwise the wizard was chosen in the menu)
+				import std.random: uniform;
+				import nttData: wizards;
+				multiplayerOptions.wizard=cast(char[4])wizards[uniform!"[)"(0,$)];
+			}
 			multiplayerOptions.randomGod=(lobbyRandomGod||options.randomGod)&&!multiplayerOptions.customSpellbook.length;
 			multiplayerOptions.spellbook=multiplayerOptions.customSpellbook.length?multiplayerOptions.customSpellbook:options.spellbook;
 		}
@@ -882,6 +888,7 @@ int run(string[] args){
 				startLobby(tutorialOptions);
 				return true;
 			},
+			wizardGiven: wizardGiven,
 			// multiplayer and scenarios (form rost): the wizard with which this player plays them
 			chooseWizard: (SavedWiz saved,bool multiplayer){
 				if(!multiplayer){
