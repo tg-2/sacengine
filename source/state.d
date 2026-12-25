@@ -32076,7 +32076,7 @@ void updateBuildingFire(B)(ref Building!B building,ObjectState!B state){
 	}
 	building.fire.rate=approach(building.fire.rate,intensity);
 	building.fire.light=approach(building.fire.light,intensity);
-	if(building.fire.timer>0&&state.enableParticles){
+	if(building.fire.timer>0){ // (also with --no-particles, like the fire of burning creatures)
 		auto rate=ceil(16.0f*building.fire.rate)/16.0f; // (few different rates, so runs of the emitter are long)
 		state.staticObjectById!((ref obj,rate,emitter,state){
 			state.continueParticles!buildingFireParticles(*emitter,rate,obj.hitbox);
