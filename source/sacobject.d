@@ -423,6 +423,18 @@ final class SacObject(B){
 	int numAttackTicks(AnimationState animationState){
 		return max(1,animations[animationState].numAttackTicks);
 	}
+	// Time that one melee hit accounts for (the damage is proportional to it). original: the length of the animation divided by the number
+	// of its 'atck' events. It is only stored when there is such an event (0x4554cf) and starts at 1 second (0x458d3a), so it stays at
+	// 1 second for creatures whose attack animations have none (Rhinok), which hit once at the end of the animation (FSM state ATTK:err!).
+	float attackDuration(AnimationState animationState){
+		if(animations[animationState].numAttackTicks==0){
+			bool hasAttackTicks=false;
+			foreach(attack;[AnimationState.attack0,AnimationState.attack1,AnimationState.attack2])
+				if(attack<animations.length&&animations[attack].numAttackTicks!=0) hasAttackTicks=true;
+			if(!hasAttackTicks) return 1.0f;
+		}
+		return float(numFrames(animationState))/(animationFramerate(animationState)*numAttackTicks(animationState));
+	}
 	int animationFramerate(AnimationState animationState){
 		return animations[animationState].framerate;
 	}

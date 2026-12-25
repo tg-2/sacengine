@@ -11285,7 +11285,7 @@ float meleeDistanceSqr(B)(Vector3f[2] objectHitbox,ref MovingObject!B attacker){
 }
 
 float dealMeleeDamage(B)(ref MovingObject!B object,ref MovingObject!B attacker,DamageMod damageMod,ObjectState!B state){
-	auto pendingDamage=cast(float)attacker.sacObject.numFrames(attacker.animationState)/(attacker.animationFramerate*attacker.numAttackTicks);
+	auto pendingDamage=attacker.sacObject.attackDuration(attacker.animationState);
 	auto attackerFacing=rotate(attacker.rotation,Vector3f(0.0f,1.0f,0.0f));
 	auto objectFacing=rotate(object.rotation,Vector3f(0.0f,1.0f,0.0f));
 	auto facing=1.5f+0.5f*(attackerFacing.x*objectFacing.x+attackerFacing.y*objectFacing.y+attackerFacing.z*objectFacing.z);
@@ -11327,7 +11327,7 @@ float dealMeleeDamage(B)(ref StaticObject!B object,ref MovingObject!B attacker,D
 }
 
 float dealMeleeDamage(B)(ref Building!B building,ref MovingObject!B attacker,DamageMod damageMod,ObjectState!B state){
-	auto pendingDamage=cast(float)attacker.sacObject.numFrames(attacker.animationState)/(attacker.animationFramerate*attacker.numAttackTicks);
+	auto pendingDamage=attacker.sacObject.attackDuration(attacker.animationState);
 	auto damage=pendingDamage*attacker.meleeStrength;
 	if(!(damage>0.0f)) return 0.0f;
 	auto actualDamage=building.dealDamage(damage,attacker,damageMod|DamageMod.melee,state);
