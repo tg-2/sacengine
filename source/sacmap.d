@@ -724,6 +724,10 @@ final class SacMap(B){
 	B.Texture[] textures;
 	B.Texture[] details;
 	B.Texture color, lightFloor, hdrColor;
+	// light of the lava on creatures, buildings and widgets (see prepareLavaGlow), null without lava
+	B.Texture lavaGlow;
+	Vector3f lavaGlowColor=Vector3f(0.0f,0.0f,0.0f);
+	Vector2f lavaGlowHeight=Vector2f(0.0f,0.0f);
 	B.Material material; // TODO: get rid of this completely?
 	Side[] sids;
 	NTTs ntts;
@@ -790,6 +794,12 @@ final class SacMap(B){
 		auto minima=prepareLandLighting(land,lmap,tiles,edges,heights);
 		color=B.makeTexture(lmap);
 		lightFloor=B.makeTexture(minima);
+		auto glow=prepareLavaGlow(terrainDamage,scarTerrain,minima,tiles,edges,heights);
+		if(glow.image){
+			lavaGlow=B.makeInterfaceTexture(glow.image); // (always interpolated)
+			lavaGlowColor=glow.color;
+			lavaGlowHeight=glow.height;
+		}
 		material=B.createMaterial(this);
 		this.sids=sids;
 		this.ntts=ntts;
@@ -1960,6 +1970,93 @@ SuperImage prepareLandLighting(string dir,SuperImage lightMap,ubyte[][] tiles,bo
         }
     }
     return result;
+}
+
+// Light of the lava on what stands near it. (The original only lights the ground, see prepareLandLighting.) For every cell:
+// red: how much lava is around it (0 to 1), green: the height of that lava (mostly of the closest), from height.x (0) to height.y (1).
+struct LavaGlow{
+	SuperImage image; // null: there is no lava
+	Vector3f color; // of the lava as it is drawn (linear), the brightest channel is 1
+	Vector2f height; // lowest, highest
+}
+LavaGlow prepareLavaGlow(ref TerrainDamage terrainDamage,ref ScarTerrain terrain,SuperImage lightFloor,ubyte[][] tiles,bool[][] edges,float[][] heights){
+	enum size=256;
+	enum range=5; // in cells
+	LavaGlow result;
+	int maxCost=0;
+	foreach(cost;terrainDamage.pathCost) maxCost=max(maxCost,cost);
+	if(!maxCost) return result;
+	float kernel(int dx,int dy){
+		auto rest=max(0.0f,1.0f-float(dx*dx+dy*dy)/(range*range));
+		return rest*rest;
+	}
+	float total=0.0f;
+	foreach(dy;-range..range+1) foreach(dx;-range..range+1) total+=kernel(dx,dy);
+	Vector3f[256] tileColors; // average color of the texture (linear)
+	bool[256] hasColor=false;
+	Vector3f tileColor(ubyte tile){
+		if(!hasColor[tile]){
+			hasColor[tile]=true;
+			auto sum=Vector3f(0.0f,0.0f,0.0f);
+			foreach(index;terrain.tilePixels[64*64*tile..64*64*(tile+1)])
+				foreach(c;0..3) sum[c]+=(terrain.palette[index][c]/255.0f)^^2.2f;
+			tileColors[tile]=sum/(64.0f*64.0f);
+		}
+		return tileColors[tile];
+	}
+	auto amounts=new float[](size*size),lavaHeights=new float[](size*size),heightWeights=new float[](size*size);
+	amounts[]=0.0f;
+	lavaHeights[]=0.0f;
+	heightWeights[]=0.0f;
+	auto color=Vector3f(0.0f,0.0f,0.0f);
+	foreach(j;0..min(size,cast(int)tiles.length,cast(int)heights.length-1)){
+		foreach(i;0..min(size,cast(int)tiles[j].length,cast(int)heights[j].length-1)){
+			auto tile=tiles[j][i];
+			auto amount=float(terrainDamage.pathCost[tile])/maxCost;
+			if(amount==0.0f) continue;
+			int corners=0;
+			float height=0.0f;
+			foreach(k;0..4) if(!edges[j+(k>>1)][i+(k&1)]){
+				corners++;
+				height+=heights[j+(k>>1)][i+(k&1)];
+			}
+			if(corners<3) continue; // no ground
+			height/=corners;
+			auto lava=tileColor(tile);
+			foreach(c;0..3) color[c]+=amount*lava[c]*lightFloor.data[4*(size*j+i)+c]/255.0f;
+			foreach(y;max(0,j-range)..min(size,j+range+1)){
+				foreach(x;max(0,i-range)..min(size,i+range+1)){
+					auto weight=amount*kernel(x-i,y-j);
+					amounts[size*y+x]+=weight;
+					// on a slope, the average of all lava in the range would be far below what stands at the top
+					auto distance=1.0f+(x-i)*(x-i)+(y-j)*(y-j);
+					auto heightWeight=weight/(distance*distance);
+					lavaHeights[size*y+x]+=heightWeight*height;
+					heightWeights[size*y+x]+=heightWeight;
+				}
+			}
+		}
+	}
+	auto brightest=max(color.x,color.y,color.z);
+	if(brightest<=0.0f) return result;
+	result.color=color/brightest;
+	auto lowest=float.infinity,highest=-float.infinity;
+	foreach(k,weight;heightWeights) if(weight>0.0f){
+		lavaHeights[k]/=weight;
+		lowest=min(lowest,lavaHeights[k]);
+		highest=max(highest,lavaHeights[k]);
+	}
+	result.height=Vector2f(lowest,highest);
+	result.image=image(size,size,4);
+	auto data=result.image.data;
+	data[]=0;
+	foreach(k,amount;amounts){
+		auto rest=1.0f-min(1.0f,amount/total);
+		data[4*k]=cast(ubyte)(255.0f*(1.0f-rest*rest)+0.5f); // (narrow lava also gives light: the shore of a lake 3/4)
+		if(heightWeights[k]>0.0f&&highest>lowest) data[4*k+1]=cast(ubyte)(255.0f*(lavaHeights[k]-lowest)/(highest-lowest)+0.5f);
+		data[4*k+3]=255;
+	}
+	return result;
 }
 
 SuperImage loadLMap(string filename){

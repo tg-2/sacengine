@@ -5553,6 +5553,17 @@ final class SacScene: Scene{
 		if(sdlWidth!=actualWidth||sdlHeight!=actualHeight) SDL_SetWindowSize(window,actualWidth,actualHeight);
 	}
 
+	// the light of the lava belongs to the dynamic lights (it is not in the original, which only lights the ground)
+	void updateLavaGlow(){
+		enum strength=2.0f; // (at the lava, about as much as the other dynamic lights)
+		auto map=options.enableLights&&state?state.current.map:null;
+		auto glow=map?map.lavaGlow:null;
+		deferredEnvPass.landGlowTexture=glow?glow.tex:0;
+		if(!glow) return;
+		deferredEnvPass.landGlowColor=map.lavaGlowColor*strength;
+		deferredEnvPass.landGlowHeight=map.lavaGlowHeight;
+	}
+
 	override void onViewUpdate(Duration dt){
 		camera.width=width;
 		camera.height=height;
@@ -5567,6 +5578,7 @@ final class SacScene: Scene{
 		updateScreenScaling();
 		// NTT mode takes priority if both modes are requested.
 		if(options.enableLights) dynamicLighting.update!DagonBackend(this);
+		updateLavaGlow();
 		super.onViewUpdate(dt);
 	}
 

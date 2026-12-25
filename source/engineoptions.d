@@ -42,7 +42,7 @@ static immutable EngineOption[] engineOptions=[
 	{"~obo",EngineOptionKind.checkbox,"Objectives overlay","Shows the mission objectives at the top left (--objectives-overlay)."},
 	{"~xmn",EngineOptionKind.checkbox,"X-menu","The X-menu around the cursor (--xmenu)."},
 	{"~hdr",EngineOptionKind.checkbox,"HDR lighting","The previous HDR environment and terrain lighting (--hdr)."},
-	{"~lit",EngineOptionKind.checkbox,"Dynamic lights","Lights of creatures, buildings and effects (--lights)."},
+	{"~lit",EngineOptionKind.checkbox,"Dynamic lights","Lights of creatures, buildings, effects and lava (--lights)."},
 	{"~ntl",EngineOptionKind.checkbox,"NTT lighting","Lighting of the objects by the environment pass (--ntt-lighting)."},
 	{"~glw",EngineOptionKind.checkbox,"Glow","Glow around bright effects (--glow)."},
 	{"~sao",EngineOptionKind.checkbox,"Ambient occlusion","Screen-space ambient occlusion (--ssao)."},
