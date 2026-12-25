@@ -787,6 +787,7 @@ final class SacMap(B){
 		details=bumps.map!(B.makeTexture).array;
 		tileTextureArray=B.makeTextureArray(mapts); // (all 64x64, as the scar textures)
 		detailTextureArray=B.makeTextureArray(bumps);
+		setLavaMask(lmap,terrainDamage,tiles);
 		// Preserve the original LMAP for --hdr; the new path adds the altitude strip.
 		hdrColor=B.makeTexture(lmap.dup);
 		// Combine the original LMAP and the BGR altitude strip once per map.
@@ -1972,7 +1973,25 @@ SuperImage prepareLandLighting(string dir,SuperImage lightMap,ubyte[][] tiles,bo
     return result;
 }
 
-// Light of the lava on what stands near it. (The original only lights the ground, see prepareLandLighting.) For every cell:
+// The alpha channel of the light map (not used otherwise) tells the terrain shader where lava is, for its emission: 0 at
+// vertices of lava tiles, 255 elsewhere. The other side of a shore tile stays dark, as in prepareLandLighting.
+void setLavaMask(SuperImage lightMap,ref TerrainDamage terrainDamage,ubyte[][] tiles){
+	auto data=lightMap.data;
+	foreach(k;0..256*256) data[4*k+3]=255;
+	int maxCost=0;
+	foreach(cost;terrainDamage.pathCost) maxCost=max(maxCost,cost);
+	if(!maxCost) return;
+	foreach(j;0..min(256,cast(int)tiles.length)) foreach(i;0..min(256,cast(int)tiles[j].length)){
+		if(terrainDamage.pathCost[tiles[j][i]]!=maxCost) continue; // (the shore: half)
+		foreach(k;0..4){
+			auto x=i+(k&1),y=j+(k>>1);
+			if(x<256&&y<256) data[4*(256*y+x)+3]=0;
+		}
+	}
+}
+
+// Light of the lava on the ground around it and on what stands there. (In the original, only the tiles of the shore are lit,
+// see prepareLandLighting.) For every cell:
 // red: how much lava is around it (0 to 1), green: the height of that lava (mostly of the closest), from height.x (0) to height.y (1).
 struct LavaGlow{
 	SuperImage image; // null: there is no lava

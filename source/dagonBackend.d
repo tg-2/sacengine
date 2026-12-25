@@ -490,6 +490,9 @@ final class SacScene: Scene{
 	// lighting of the map (also when HDR lighting is switched in Engine Options during the game)
 	void setupMapEnvironment(){
 		hdrActive=deferredEnvPass.enableHdr=terrainMaterialBackend.enableHdr=options.enableHdr;
+		// lava glows; --hdr: with the energy of the lava plume of Volcano (see createVolcanoLava), otherwise less, in the
+		// color of the light of its tiles (255, 160, 225, see prepareLandLighting), so that it stays orange
+		terrainMaterialBackend.lavaEnergy=options.enableHdr?Vector3f(10.0f,10.0f,10.0f):2.0f*Vector3f(1.0f,0.63f,0.88f);
 		if(!state) return;
 		auto map=state.current.map;
 		Renderer!DagonBackend.EnvOpt envOpt={sunFactor: options.sunFactor,
@@ -5553,10 +5556,10 @@ final class SacScene: Scene{
 		if(sdlWidth!=actualWidth||sdlHeight!=actualHeight) SDL_SetWindowSize(window,actualWidth,actualHeight);
 	}
 
-	// the light of the lava belongs to the dynamic lights (it is not in the original, which only lights the ground)
+	// the light of the lava on what is near it belongs to the dynamic lights (in the original, it only lights its own shore)
 	void updateLavaGlow(){
 		enum strength=2.0f; // (at the lava, about as much as the other dynamic lights)
-		auto map=options.enableLights&&state?state.current.map:null;
+		auto map=options.enableLights&&!options.localChristmas&&state?state.current.map:null; // (--local-christmas: the lava is frozen)
 		auto glow=map?map.lavaGlow:null;
 		deferredEnvPass.landGlowTexture=glow?glow.tex:0;
 		if(!glow) return;
