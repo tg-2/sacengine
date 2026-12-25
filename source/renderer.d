@@ -3180,23 +3180,28 @@ struct Renderer(B){
 				static if(mode==RenderMode.opaque) if(objects.deathCastings.length||objects.deaths.length){
 					foreach(i,mat;self.death.obj.materials){
 						scope(success) self.morphBatch.flush(mat,rc,false);
-						void renderDeath(Vector3f position,float facing,DeathStatus status,int frame){
-							if(status==DeathStatus.emerging) return;
+						int animationFrame(DeathStatus status,int frame){
 							final switch(status) with(DeathStatus){
-								case emerging: frame=self.death.emergingFrame(frame); break;
-								case spawning: frame=self.death.spawningFrame(frame); break;
-								case casting,walking: frame=self.death.walkingFrame(frame); break;
-								case attacking: frame=self.death.attackingFrame(frame); break;
-								case despawning: frame=self.death.despawningFrame(frame); break;
+								case emerging: return self.death.emergingFrame(frame);
+								case spawning: return self.death.spawningFrame(frame);
+								case casting,walking: return self.death.walkingFrame(frame);
+								case attacking: return self.death.attackingFrame(frame);
+								case despawning: return self.death.despawningFrame(frame);
 							}
-							auto mesh1Mesh2Progress=self.death.getFrame(frame%self.death.numFrames);
+						}
+						void renderDeath(ref Death!B death){
+							auto position=death.position,facing=death.facing,status=death.status,frame=death.frame;
+							if(status==DeathStatus.emerging) return;
+							auto mesh1Mesh2Progress=status==DeathStatus.despawning?
+								self.death.getDespawningFrame(frame,animationFrame(death.lastStatus,death.lastFrame)):
+								self.death.getFrame(animationFrame(status,frame)%self.death.numFrames);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
 							assert(mesh1.length==mesh2.length&&mesh1.length==self.death.obj.materials.length);
 							auto rotation=facingQuaternion(facing);
 							self.morphBatch.add(mesh1[i],mesh2[i],progress,modelTransformation(position+Vector3f(0.0f,0.0f,Death!B.hoverHeight),rotation));
 						}
-						foreach(ref deathCasting;objects.deathCastings.data) with(deathCasting) renderDeath(death.position,death.facing,death.status,death.frame);
-						foreach(ref death;objects.deaths.data) renderDeath(death.position,death.facing,death.status,death.frame);
+						foreach(ref deathCasting;objects.deathCastings.data) renderDeath(deathCasting.death);
+						foreach(ref death;objects.deaths.data) renderDeath(death);
 					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.deathCastings.length||objects.deaths.length)){
