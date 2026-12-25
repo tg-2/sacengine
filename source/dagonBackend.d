@@ -4729,6 +4729,7 @@ final class SacScene: Scene{
 
 	int lastSelectedId=0,lastSelectedFrame=0;
 	float lastSelectedX,lastSelectedY;
+	Vector2f leftButtonPosition; // where the left button was pressed (mouse.leftButtonX and leftButtonY are from the frame before)
 	void gameControl(Duration dt){
 		auto oldMouseStatus=mouse.status;
 		auto hiddenInterfaceElements=state?state.current.trig.hiddenInterfaceElements:0;
@@ -4795,6 +4796,7 @@ final class SacScene: Scene{
 				mouse.leftButtonX=mouse.x;
 				mouse.leftButtonY=mouse.y;
 			}else mouse.leftButtonX=mouse.leftButtonY=float.nan;
+			leftButtonPosition=currentMousePosition();
 		}
 		void finishRectangleSelect(){
 			mouse.status=MouseStatus.standard;
@@ -4809,12 +4811,19 @@ final class SacScene: Scene{
 			renderer.selectionUpdated=true;
 		}
 		if(mouse.status.among(MouseStatus.standard,MouseStatus.rectangleSelect)){
-			if(eventManager.mouseButtonPressed[MB_LEFT]){
+			// a quick drag can be over before a frame in which the button is still pressed (e.g. at a low frame rate): the rectangle
+			// then starts when the button is released, and is finished in the next frame (otherwise the drag was lost)
+			bool released=!eventManager.mouseButtonPressed[MB_LEFT]&&mouseButtonUp[MB_LEFT]!=0;
+			if(eventManager.mouseButtonPressed[MB_LEFT]||released&&mouse.status==MouseStatus.standard){
 				enum rectangleThreshold=3.0f;
-				if(mouse.status==MouseStatus.standard&&!fpview.active&&!mouse.dragging){
-					if((abs(mouse.x-mouse.leftButtonX)>=rectangleThreshold||abs(mouse.y-mouse.leftButtonY)>=rectangleThreshold)&&
-					   mouse.loc.among(MouseLocation.scene,MouseLocation.minimap))
+				if(mouse.status==MouseStatus.standard&&!fpview.active&&!mouse.dragging&&!ctrlLeftCameraDrag&&
+				   mouse.loc.among(MouseLocation.scene,MouseLocation.minimap)){
+					auto position=currentMousePosition();
+					if(!isNaN(mouse.leftButtonX)&&
+					   (abs(position.x-leftButtonPosition.x)>=rectangleThreshold||abs(position.y-leftButtonPosition.y)>=rectangleThreshold)){
 						mouse.status=MouseStatus.rectangleSelect;
+						mouse.additiveSelect=shift; // (as in the original, Shift counts when the drag starts, 0x4531e1)
+					}
 				}
 			}else if(mouse.status==MouseStatus.rectangleSelect){
 				finishRectangleSelect();
@@ -5012,7 +5021,7 @@ final class SacScene: Scene{
 			foreach(_;0..keyDown[hotkey.keycode])
 				triggerBindable(hotkey.action,hotkey.parameter);
 		}
-		mouse.additiveSelect=shift;
+		if(mouse.status!=MouseStatus.rectangleSelect) mouse.additiveSelect=shift;
 		renderer.selectionUpdated=false;
 		if(mouse.status.among(oldMouseStatus,MouseStatus.icon)){
 			foreach(_;0..mouseButtonUp[MB_LEFT]){
@@ -6444,6 +6453,11 @@ final class SacScene: Scene{
 		fpview.oldMouseY=cast(int)mouse.y;
 		eventManager.setMouse(info.xOffset+cast(int)(mouse.x*screenScaling), info.yOffset+cast(int)(mouse.y*screenScaling));
 	}
+	// mouse.x and mouse.y are only updated when a frame is rendered, so in gameControl they are those of the last frame
+	Vector2f currentMousePosition(){
+		return Vector2f(max(0,min((eventManager.mouseX-info.xOffset)/screenScaling,width)),
+		                max(0,min((eventManager.mouseY-info.yOffset)/screenScaling,height)));
+	}
 	void updateMouse(){
 		if(mouseCapturedForScale) return; // (see updateMouseCapturedForScale)
 		bool resetMouse=false;
@@ -6453,10 +6467,9 @@ final class SacScene: Scene{
 			if(eventManager.mouseY<0) resetMouse=true;
 			if(eventManager.mouseY>info.yOffset+cast(int)(height*screenScaling)) resetMouse=true;
 		}
-		mouse.x=(eventManager.mouseX-info.xOffset)/screenScaling;
-		mouse.y=(eventManager.mouseY-info.yOffset)/screenScaling;
-		mouse.x=max(0,min(mouse.x,width));
-		mouse.y=max(0,min(mouse.y,height));
+		auto position=currentMousePosition();
+		mouse.x=position.x;
+		mouse.y=position.y;
 		if(resetMouse) eventManager.setMouse(info.xOffset+cast(int)(mouse.x*screenScaling), info.yOffset+cast(int)(mouse.y*screenScaling));
 	}
 	Target computeMouseTarget(){
