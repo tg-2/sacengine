@@ -34,6 +34,7 @@ import campaign: MissionResult;
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
 	bool delegate(string map) startScenario; // a map of the scenario screen (maps/Scenario), returns whether it starts
+	bool wizardGiven; // the settings have the name and the wizard of the player (--name with --wizard or --random-wizard): multiplayer does not ask for them
 	void delegate(SavedWiz saved,bool multiplayer) chooseWizard; // the wizard for the games that are started next (multiplayer or scenarios)
 	// campaign, see campaign.d
 	bool delegate(SavedWiz saved) startCampaign; // starts the level at which the wizard is, returns whether it starts
@@ -1543,7 +1544,9 @@ final class SacScene: Scene{
 	}
 	void gameSettingsMapsControl(Duration dt){
 		auto list=openFormList;
-		if(!list||!Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)) return;
+		if(!list) return;
+		auto id=forms[$-1].activeElement.id;
+		if(!Renderer!DagonBackend.isListElement(id)&&!(rosterFormOpen&&id=="rhcs")) return;
 		Vector2f position,size;
 		if(!Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) return;
 		auto numRows=Renderer!DagonBackend.lobbyConfigurationRows(size);
@@ -2052,7 +2055,10 @@ final class SacScene: Scene{
 				break;
 			case "ctsc": openCampaignList(); break; // custom campaign
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
-			case "pm_g": openRosterForm("Skirmish",RosterMode.multiplayer); break; // multiplayer: the wizard is chosen first (0x49e870, then mply 0x49f730)
+			case "pm_g": // multiplayer: the wizard is chosen first (0x49e870, then mply 0x49f730)
+				if(mainMenuActions.wizardGiven) openMainMenuDialog("ylpm");
+				else openRosterForm("Skirmish",RosterMode.multiplayer);
+				break;
 			case "ipct": openMainMenuDialog("ipct"); break; // TCP/IP
 			case "!NAL": openMainMenuDialog("magj"); break; // LAN
 			case "lcol": mainMenuReturnTo="ylpm"; startLobbyFromMainMenu(mainMenuActions.startLocalGame); break; // local game
@@ -3742,7 +3748,7 @@ final class SacScene: Scene{
 		auto form=sacFormInstance!DagonBackend("tsor");
 		bool any=rosterWizards.length!=0;
 		foreach(i,ref element;form.elements.data){
-			if(element.id==(any?"tsor":"rhcn")) form.activeIndex=to!int(i);
+			if(element.id==(any?"rhcs":"rhcn")) form.activeIndex=to!int(i); // (Select Character: the default of the form, the arrow keys still choose in the list)
 			if(element.id.among("rhcs","rhce","rhcd")) element.enabled=any;
 		}
 		forms~=.move(form);
@@ -3793,14 +3799,15 @@ final class SacScene: Scene{
 		info.wizardPreviewTypeName=wizardTypeName(wiz.tag);
 	}
 	void openNewWizardForm(int edited){
-		import campaign: loadCampaignNamed, wizardAvailable;
+		import campaign: loadCampaignNamed, wizardAvailable, customSpellbooksAvailable;
+		bool available(char[4] tag){ return !options.lockCampaignRewards||wizardAvailable(tag); } // (as the registry value of the original, see 0x49fff0)
 		import wiz: displayName;
 		editedWizard=edited;
 		newWizardTypes=null;
-		if(rosterMode!=RosterMode.campaign){ // (all, as with --wizard=; the original has Mithras and Marduk only after a finished campaign)
+		if(rosterMode!=RosterMode.campaign){
 			import cmp: campaignWizards;
-			foreach(ref wizard;campaignWizards) newWizardTypes~=wizard.tag;
-		}else try foreach(tag;loadCampaignNamed(rosterCampaign).wizards) if(wizardAvailable(tag)) newWizardTypes~=tag;
+			foreach(ref wizard;campaignWizards) if(available(wizard.tag)) newWizardTypes~=wizard.tag;
+		}else try foreach(tag;loadCampaignNamed(rosterCampaign).wizards) if(available(tag)) newWizardTypes~=tag;
 		catch(Exception e) stderr.writeln("error reading the campaign ",rosterCampaign,": ",e.msg);
 		string name=edited!=-1?displayName(rosterWizards[edited].wiz.name):newWizardName.length?newWizardName:options.name;
 		newWizardType=edited!=-1?to!int(newWizardTypes.countUntil(rosterWizards[edited].wiz.tag)):0;
@@ -3824,7 +3831,7 @@ final class SacScene: Scene{
 					setElementText(element,name);
 					break;
 				case "+ziw","-ziw": element.visible=element.enabled=newWizardTypes.length>1; break;
-				case "bpse": element.visible=element.enabled=rosterMode==RosterMode.multiplayer; break; // (spells of other gods: only in skirmish games, 0x4a4b0e)
+				case "bpse": element.visible=element.enabled=rosterMode==RosterMode.multiplayer&&(!options.lockCampaignRewards||customSpellbooksAvailable()); break; // (spells of other gods: only in skirmish games, 0x4a4b0e)
 				default: break;
 			}
 		}
