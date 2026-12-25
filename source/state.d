@@ -5685,6 +5685,24 @@ struct Death(B){
 	int auraFrame=0;
 	int numTargets=0;
 	enum maxNumTargets=8;
+	// creatures already struck by this Death, they are not targeted again (e.g. after being revived).
+	// original: DeathSpellRun marks them with its tag and spell object (0x4302bc), the target search (0x492f4e) skips that mark
+	int[maxNumTargets] targets;
+	void addTarget(int id){
+		if(numTargets<maxNumTargets) targets[numTargets]=id;
+		numTargets+=1;
+	}
+	// original: the time runs from the start of the cast (0x430101), every strike adds 120 ticks (0x43028c)
+	enum strikeBonusFrames=2*updateFPS;
+	bool expired(){ return auraFrame>=spell.duration*updateFPS+numTargets*strikeBonusFrames; }
+	auto lastStatus=DeathStatus.walking; // pose at the start of despawning
+	int lastFrame=0;
+	void despawn(){
+		lastStatus=status;
+		lastFrame=frame;
+		status=DeathStatus.despawning;
+		frame=0;
+	}
 	bool pausing=false;
 	int particleEmitter=0; // particle emitter handle (swirlTrailParticles)
 }
@@ -26254,7 +26272,7 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 		bool readyToAttack=false;
 		bool ableToHit=false;
 		if(status==DeathStatus.walking||status==DeathStatus.attacking){
-			target=state.proximity.closestCreatureIgnoringWizards(position+Vector3f(0.0f,0.0f,0.5f*height),state);
+			target=state.proximity.closestCreatureIgnoringWizards(position+Vector3f(0.0f,0.0f,0.5f*height),targets[0..min(numTargets,maxNumTargets)],state);
 			if(target){
 				auto targetScale=state.movingObjectById!((ref obj)=>obj.getScale.length,()=>0.0f)(target);
 				auto targetPosition=centerTarget(target,state).position;
@@ -26325,12 +26343,9 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 				return true;
 			case DeathStatus.walking:
 				frame+=1;
-				if(frame>=numWalkFrames){
-					frame=0;
-					if(auraFrame>=(spell.duration+spell.castingTime(9))*updateFPS||numTargets>=maxNumTargets)
-						status=DeathStatus.despawning;
-				}
-				if(readyToAttack) attack();
+				if(frame>=numWalkFrames) frame=0;
+				if(expired) despawn();
+				else if(readyToAttack) attack();
 				return true;
 			case DeathStatus.attacking:
 				foreach(i;0..2){
@@ -26346,18 +26361,18 @@ bool updateDeath(B)(ref Death!B death,ObjectState!B state){
 								playSpellSoundTypeAt(SoundType.blade,obj.id,state);
 								return true;
 							},()=>false)(target,&death,state)){
-								numTargets+=1;
+								addTarget(target);
 								pausing=true;
 							}
 						}
 					}
 				}
-				if(frame>=numAttackFrames){
+				if(expired) despawn(); // original: at once, also in the middle of an attack (0x43038d)
+				else if(frame>=numAttackFrames){
 					frame=0;
-					if(auraFrame>=(spell.duration+spell.castingTime(9))*updateFPS||numTargets>=maxNumTargets)
-						status=DeathStatus.despawning;
+					status=DeathStatus.walking;
+					if(numTargets>=maxNumTargets) despawn();
 					else if(readyToAttack) attack();
-					else status=DeathStatus.walking;
 				}
 				return true;
 			case DeathStatus.casting:
@@ -33210,12 +33225,14 @@ final class Proximity(B){
 	int closestCreatureInRange(Vector3f position,float range,ObjectState!B state,float maxHeight=float.infinity){
 		return centers.closestInRange!isOfType(version_,position,range,EnemyType.creature,state,maxHeight).id;
 	}
-	int closestCreatureIgnoringWizards(Vector3f position,ObjectState!B state,float maxHeight=float.infinity){
+	int closestCreatureIgnoringWizards(Vector3f position,scope const(int)[] ignored,ObjectState!B state,float maxHeight=float.infinity){
 		float range=10.0f;
 		int result;
 		do{
-			result=centers.closestInRange!((ref entry,type,state,maxHeight){
+			result=centers.closestInRange!((ref entry,ignored,type,state,maxHeight){
 				if(!isOfType(entry,type,state,maxHeight))
+					return false;
+				if(ignored.canFind(entry.id))
 					return false;
 				if(state.movingObjectById!(isWizard,()=>true)(entry.id))
 					return false;
@@ -33223,7 +33240,7 @@ final class Proximity(B){
 				if(state.movingObjectById!((ref obj)=>!!(obj.creatureStats.flags&Flags.cannotDestroyKill),()=>true)(entry.id))
 					return false;
 				return true;
-			})(version_,position,range,EnemyType.creature,state,maxHeight).id;
+			})(version_,position,range,ignored,EnemyType.creature,state,maxHeight).id;
 			range=2.0f*range;
 		}while(!result&&range<2560.0f);
 		return result;

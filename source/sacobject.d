@@ -3495,6 +3495,13 @@ struct SacDeath(B){
 	int attackingFrame(int frame){ return ((spawnEnd-spawnStart)+2*(walkEnd-walkStart))*numTransitionFrames+frame%((attackEnd-attackStart)*numTransitionFrames); }
 	int despawningFrame(int frame){ return ((spawnEnd-spawnStart)+2*(walkEnd-walkStart)+(attackEnd-attackStart)+(walkEnd-walkStart))*numTransitionFrames+frame; }
 
+	// original: the disappearance (0x4cb7a8) starts by morphing from the current pose to the last spawning mesh
+	Tuple!(B.Mesh[],B.Mesh[],float) getDespawningFrame(int frame,int lastFrame){
+		if(frame>=numTransitionFrames) return getFrame(despawningFrame(frame-numTransitionFrames)%numFrames);
+		auto last=getFrame(lastFrame%numFrames);
+		return tuple(last[2]<0.5f?last[0]:last[1],obj.meshes[spawnEnd-1],float(frame)/numTransitionFrames);
+	}
+
 	Tuple!(B.Mesh[],B.Mesh[],float) getFrame(int frame){
 		auto meshes=obj.meshes;
 		auto indices=chain(
