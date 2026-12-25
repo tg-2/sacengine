@@ -1307,6 +1307,8 @@ final class SacMap(B){
 		if(i<0||j<0||j>=tiles.length||i>=tiles[j].length) return 0;
 		return terrainDamage.pathCost[tiles[j][i]];
 	}
+	// whether the texture t (as in textures and minimapMeshes) is a tile of lava or its shore
+	bool isLavaTile(size_t t){ return t<terrainDamage.pathCost.length&&terrainDamage.pathCost[t]>0; }
 	// LAND::GetTileProperties (game3d.dll 0x160420d0), only the bytes used for terrain damage
 	TileDamage terrainDamageAt(Vector3f pos){
 		if(!terrainDamage.any) return TileDamage.init;
