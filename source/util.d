@@ -96,6 +96,7 @@ dchar decodeByte(ubyte b,CodePage page){ // (undefined bytes stay as they are)
 import wadmanager;
 WadManager wadManager;
 bool fileExists(string filename){
+	filename=fixPath(filename); // (as readFile: the names of files in WADs have backslashes on Windows)
 	if(wadManager&&filename in wadManager.files)
 		return true;
 	import std.file:exists;
