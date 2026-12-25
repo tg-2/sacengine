@@ -4815,7 +4815,7 @@ final class SacScene: Scene{
 			// then starts when the button is released, and is finished in the next frame (otherwise the drag was lost)
 			bool released=!eventManager.mouseButtonPressed[MB_LEFT]&&mouseButtonUp[MB_LEFT]!=0;
 			if(eventManager.mouseButtonPressed[MB_LEFT]||released&&mouse.status==MouseStatus.standard){
-				enum rectangleThreshold=3.0f;
+				enum rectangleThreshold=4.0f; // (as in the original, 0x406a8d)
 				if(mouse.status==MouseStatus.standard&&!fpview.active&&!mouse.dragging&&!ctrlLeftCameraDrag&&
 				   mouse.loc.among(MouseLocation.scene,MouseLocation.minimap)){
 					auto position=currentMousePosition();
