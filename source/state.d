@@ -18847,7 +18847,7 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				state.removeObject(creature);
 				return false;
 			case CastingStatus.finished:
-				fadeOutSound(soundId,state); // (original: plays out, but it is longer than most casts)
+				fadeOutSound(soundId,state); // (original: cuts out sharply, see updateSoundEvents)
 				state.setRenderMode!(MovingObject!B,RenderMode.opaque)(creature);
 				auto wizard=state.getWizard(manaDrain.wizard);
 				if(!wizard||wizard.souls<spell.soulCost) goto case CastingStatus.interrupted;
@@ -35931,7 +35931,8 @@ void updateSoundEvents(B)(ObjectState!B state){
 			duration=state.frame-startFrame+soundFadeFrames;
 		}
 		if((*events)[i].endsNaturallyBy(state.frame)) continue;
-		// original: the sounds of an object that is removed stay where they are (0x452052, Sound.dll 0x12002460)
+		// The sounds of an object that is removed stay where they are. In the original, they are not stopped either, but they no
+		// longer follow the object (Sound.dll 0x12002460) and their position becomes (0,0,0) (0x12002e1f), so they usually cut out.
 		with((*events)[i]) if(object&&!soundObjectPosition(object,position,state)) object=0;
 		if(i!=j) (*events)[j]=(*events)[i];
 		j++;
