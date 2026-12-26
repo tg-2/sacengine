@@ -6633,6 +6633,7 @@ struct Pull(PullType which,B){
 	float radius=float.infinity;
 	enum pullSpeed=16.5f;
 	enum numPullFrames=25;
+	enum maxPulls=4;
 	enum minThreadLength=3.0f;
 	int pullFrames=0;
 
@@ -29730,7 +29731,9 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 				// which includes the time between arrival and the first pull. The sacengine distance test is kept.
 				if(boxPointDistance(tobj.hitbox,(*obj).center)<minThreadLength && (pullFrames<=0||thread.z>=-0.5f*minThreadLength))
 					return false;
-				if(tobj.creatureState.movement==CreatureMovement.tumbling){
+				// the target gets away or flies past the caster: pull again. (Not during a pull: this would start a new one in every
+				// frame while the target passes the caster.)
+				if(tobj.creatureState.movement==CreatureMovement.tumbling&&pullFrames<=0){
 					auto dist=thread.length;
 					if(!tobj.creatureStats.effects.fixed && dist>1.05f*radius){
 						/+auto diff=radius*threadDir-thread;
@@ -29752,6 +29755,7 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 					}
 				}
 				radius=min(radius,(tobj.center-(*obj).center).length);
+				if(numPulls>=maxPulls) pullNow=false; // (the last pull ends below)
 				if(pullNow){
 					// original: when the cage reaches its target, CagePullRun (0x41dbee) ends without pulling or knocking down
 					// if the target has movement flag 0x10000 (e.g. the ghost passive)
@@ -29761,6 +29765,10 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 					//velocity.z+=0.7f*thread.length/pullSpeed*tobj.creatureStats.fallingAcceleration;
 					//if(velocity.lengthsqr>pullSpeed^^2) velocity=pullSpeed*velocity.normalized;
 					tobj.stunWithCooldown(stunCooldownFrames,state);
+					// a pull sets the velocity of the target (as in the frames after it), but catapult adds to it if the target is
+					// already in the air
+					if(tobj.creatureState.movement==CreatureMovement.tumbling&&tobj.canCatapult)
+						tobj.creatureState.fallingVelocity=Vector3f(0.0f,0.0f,0.0f);
 					tobj.catapult(side,velocity,state);
 					pullFrames=numPullFrames;
 					static if(type==PullType.cagePull){
@@ -29774,7 +29782,7 @@ bool updatePull(PullType type,B)(ref Pull!(type,B) pull,ObjectState!B state){
 					else tobj.push(velocity,state);
 				}
 				// original: CagePullRun ends right after the push of the 4th pull (FSM event 52 sends the caster back to stance)
-				if(numPulls>=4 && pullFrames<=0)
+				if(numPulls>=maxPulls && pullFrames<=0)
 					return false;
 				return true;
 			},()=>false)(target,&obj,pullNow,state);
