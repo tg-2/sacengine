@@ -2048,7 +2048,7 @@ final class Network(B){
 		return players[host].status==PlayerStatus.readyToResynch;
 	}
 	bool readyToResynch(){
-		if(initializedPlayers.walkLength>1&&initializedPlayers.count!((ref p)=>p.status==PlayerStatus.readyToResynch)<=1) return false; // (alone: after taking over from a host who left)
+		// (also if nobody needs the state of the host: the player who needed it can have dropped, or the host is alone after taking over)
 		if(players[host].status!=PlayerStatus.readyToResynch) return false;
 		return initializedPlayers.all!((ref p)=>p.status.among(PlayerStatus.readyToResynch,PlayerStatus.stateResynched));
 	}
