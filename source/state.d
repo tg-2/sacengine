@@ -16465,12 +16465,14 @@ void absorbHerdGrudges(B)(ref MovingObject!B object,ObjectState!B state){
 	enum range=80.0f;
 	static void absorb(ref CenterProximityEntry entry,MovingObject!B* object,ObjectState!B state){
 		if(entry.isStatic||entry.id==object.id||entry.side!=object.side) return;
-		state.movingObjectById!((ref member,object){
-			if(member.isWizard) return;
-			if(member.sacObject.manaCost!=object.sacObject.manaCost) return;
-			if(member.creatureAI.grudgeMask==0) return;
-			object.creatureAI.grudgeMask|=member.creatureAI.grudgeMask;
-			object.creatureAI.grudgeTimer=max(object.creatureAI.grudgeTimer,member.creatureAI.grudgeTimer);
+		// (only reads the members: copying each creature there and back is slow for the crowds of peasants on some maps)
+		state.movingObjectReadById!((ref members,i,object){
+			auto grudgeMask=members.creatureAIs[i].grudgeMask;
+			if(grudgeMask==0) return;
+			if(members.sacObject.isWizard) return;
+			if(members.sacObject.manaCost!=object.sacObject.manaCost) return;
+			object.creatureAI.grudgeMask|=grudgeMask;
+			object.creatureAI.grudgeTimer=max(object.creatureAI.grudgeTimer,members.creatureAIs[i].grudgeTimer);
 		},(){})(entry.id,object);
 	}
 	state.proximity.centers.eachInRange!absorb(state.proximity.version_,object.position,range,&object,state);
@@ -16502,11 +16504,12 @@ PeasantHerd peasantHerd(B)(ref MovingObject!B object,ObjectState!B state){
 	enum range=40.0f;
 	static void consider(ref CenterProximityEntry entry,MovingObject!B* object,ObjectState!B state,PeasantHerd* herd){
 		if(entry.isStatic||entry.id==object.id||entry.side!=object.side) return;
-		state.movingObjectById!((ref member,object,herd){
-			if(member.isWizard||!member.isAlive) return;
-			if(member.sacObject.manaCost!=object.sacObject.manaCost) return;
-			if(!((member.position-object.position).lengthsqr<=range^^2)) return;
-			herd.sum+=member.position;
+		state.movingObjectReadById!((ref members,i,object,herd){
+			auto position=members.positions[i];
+			if(!((position-object.position).lengthsqr<=range^^2)) return;
+			if(members.sacObject.isWizard||!members.creatureStates[i].mode.isAlive) return;
+			if(members.sacObject.manaCost!=object.sacObject.manaCost) return;
+			herd.sum+=position;
 			++herd.count;
 		},(){})(entry.id,object,herd);
 	}
@@ -16541,22 +16544,28 @@ bool updatePeasantVillageLife(B)(ref MovingObject!B object,bool hadOrder,Command
 	return true;
 }
 
-bool isFriendly(B)(ref MovingObject!B receiver,ref MovingObject!B argument,ObjectState!B state){
-	if(receiver.side!=argument.side&&
-	   state.getStance(receiver.side,argument.side)!=Stance.ally&&
-	   state.getStance(argument.side,receiver.side)!=Stance.ally)
+bool isFriendly(B)(ref MovingObject!B receiver,int side,ObjectState!B state){
+	if(receiver.side!=side&&
+	   state.getStance(receiver.side,side)!=Stance.ally&&
+	   state.getStance(side,receiver.side)!=Stance.ally)
 		return false;
-	return !(0<=argument.side&&(receiver.creatureAI.behaviorFlags&(1<<14))&&
-	         (receiver.creatureAI.grudgeMask&(1u<<argument.side)));
+	return !(0<=side&&(receiver.creatureAI.behaviorFlags&(1<<14))&&
+	         (receiver.creatureAI.grudgeMask&(1u<<side)));
+}
+bool isFriendly(B)(ref MovingObject!B receiver,ref MovingObject!B argument,ObjectState!B state){
+	return isFriendly(receiver,argument.side,state);
 }
 
-bool isEnemy(B)(ref MovingObject!B receiver,ref MovingObject!B argument,ObjectState!B state){
-	if(receiver.side!=argument.side&&
-	   (state.getStance(receiver.side,argument.side)==Stance.enemy||
-	    state.getStance(argument.side,receiver.side)==Stance.enemy))
+bool isEnemy(B)(ref MovingObject!B receiver,int side,ObjectState!B state){
+	if(receiver.side!=side&&
+	   (state.getStance(receiver.side,side)==Stance.enemy||
+	    state.getStance(side,receiver.side)==Stance.enemy))
 		return true;
-	return 0<=argument.side&&(receiver.creatureAI.behaviorFlags&(1<<14))&&
-		(receiver.creatureAI.grudgeMask&(1u<<argument.side));
+	return 0<=side&&(receiver.creatureAI.behaviorFlags&(1<<14))&&
+		(receiver.creatureAI.grudgeMask&(1u<<side));
+}
+bool isEnemy(B)(ref MovingObject!B receiver,ref MovingObject!B argument,ObjectState!B state){
+	return isEnemy(receiver,argument.side,state);
 }
 
 struct PeasantWizardSearch{
@@ -16565,16 +16574,16 @@ struct PeasantWizardSearch{
 }
 
 int closestPeasantWizard(B)(ref MovingObject!B object,float range,ObjectState!B state){
-	static void consider(ref MovingObject!B candidate,MovingObject!B* object,float range,PeasantWizardSearch* search){
-		if(!candidate.isWizard||!candidate.isAlive||candidate.creatureStats.health==0.0f) return;
-		auto distancesqr=(candidate.position-object.position).lengthsqr;
+	static void consider(RenderMode mode)(ref MovingObjects!(B,mode) candidates,int i,MovingObject!B* object,float range,PeasantWizardSearch* search){
+		if(!candidates.sacObject.isWizard||!candidates.creatureStates[i].mode.isAlive||candidates.creatureStatss[i].health==0.0f) return;
+		auto distancesqr=(candidates.positions[i]-object.position).lengthsqr;
 		if(!(distancesqr<range*range)||!(distancesqr<search.distancesqr)) return;
-		search.id=candidate.id;
+		search.id=candidates.ids[i];
 		search.distancesqr=distancesqr;
 	}
 	static void scan(ref CenterProximityEntry entry,MovingObject!B* object,ObjectState!B state,float range,PeasantWizardSearch* search){
 		if(entry.isStatic||entry.id==object.id) return;
-		state.movingObjectById!(consider,(){})(entry.id,object,range,search);
+		state.movingObjectReadById!(consider,(){})(entry.id,object,range,search);
 	}
 	PeasantWizardSearch search;
 	state.proximity.centers.eachInRange!scan(state.proximity.version_,object.position,2.0f*range,&object,state,range,&search);
@@ -16590,20 +16599,24 @@ float peasantAlarmAt(B)(ref MovingObject!B object,Vector3f position,ObjectState!
 	if(!(object.creatureAI.behaviorFlags&(1<<15))) return 0.0f;
 	PeasantAlarmSums sums;
 	enum range=100.0f;
-	static void consider(ref MovingObject!B candidate,MovingObject!B* object,ObjectState!B state,Vector3f position,PeasantAlarmSums* sums){
-		if(candidate.id==object.id||!candidate.isAlive||candidate.creatureStats.health==0.0f) return;
-		auto distance=(candidate.position-position).length;
+	static void consider(RenderMode mode)(ref MovingObjects!(B,mode) candidates,int i,MovingObject!B* object,ObjectState!B state,Vector3f position,PeasantAlarmSums* sums){
+		// (most candidates are other peasants, which are neither: check this first)
+		auto side=candidates.sides[i];
+		auto enemy=isEnemy(*object,side,state)&&state.sid.lastSeenTick(object.side,candidates.ids[i])>=0;
+		auto aggressiveness=candidates.sacObject.isWizard?1000:candidates.sacObject.cre8?candidates.sacObject.cre8.aggressiveness:0;
+		auto support=aggressiveness!=0&&isFriendly(*object,side,state);
+		if(!enemy&&!support) return;
+		if(!candidates.creatureStates[i].mode.isAlive||candidates.creatureStatss[i].health==0.0f) return;
+		auto distance=(candidates.positions[i]-position).length;
 		if(!(distance<range)) return;
 		auto weight=(range-distance)/range;
-		auto contribution=weight*weight*(candidate.creatureStats.meleeAccuracy+candidate.creatureStats.meleeEvasion);
-		if(state.sid.lastSeenTick(object.side,candidate.id)>=0&&isEnemy(*object,candidate,state))
-			sums.enemy+=contribution;
-		auto aggressiveness=candidate.isWizard?1000:candidate.sacObject.cre8?candidate.sacObject.cre8.aggressiveness:0;
-		if(aggressiveness!=0&&isFriendly(*object,candidate,state)) sums.support+=contribution;
+		auto contribution=weight*weight*(candidates.creatureStatss[i].meleeAccuracy+candidates.creatureStatss[i].meleeEvasion);
+		if(enemy) sums.enemy+=contribution;
+		if(support) sums.support+=contribution;
 	}
 	static void scan(ref CenterProximityEntry entry,MovingObject!B* object,ObjectState!B state,Vector3f position,PeasantAlarmSums* sums){
 		if(entry.isStatic||entry.id==object.id) return;
-		state.movingObjectById!(consider,(){})(entry.id,object,state,position,sums);
+		state.movingObjectReadById!(consider,(){})(entry.id,object,state,position,sums);
 	}
 	state.proximity.centers.eachInRange!scan(state.proximity.version_,position,2.0f*range,&object,state,position,&sums);
 	auto threat=0.0005f*sums.enemy;
@@ -17794,102 +17807,47 @@ Vector3f positionAfterCollision(B)(ref MovingObject!B object, Vector3f newPositi
 	auto proximity=state.proximity;
 	auto relativeHitbox=object.relativeHitbox;
 	Vector3f[2] hitbox=[relativeHitbox[0]+newPosition,relativeHitbox[1]+newPosition];
-	bool posChanged=false, needsFixup=false, isColliding=false;
-	auto fixupDirection=Vector3f(0.0f,0.0f,0.0f);
+	bool needsFixup=false, isColliding=false;
+	uint hitFaces=0; // bit set of HitboxFace: the faces of obstacles that were hit
+	float[3] fixupDirections=0.0f;
 	auto ignoreBuildings=object.walksThroughBuildings(state);
-	void handleCollision(bool fixup)(ProximityEntry entry,ObjectState!B state,Vector3f[2] hitbox){
+	bool isTumbling=object.creatureState.movement==CreatureMovement.tumbling;
+	bool testBottomAndTop=object.creatureState.movement==CreatureMovement.flying&&object.creatureState.mode!=CreatureMode.landing;
+	// This runs for every pair of creatures in a crowd, so it avoids branches that cannot be predicted.
+	void handleCollision(bool fixup)(ref ProximityEntry entry,float minOverlap,int face,bool tie,ObjectState!B state,ref Vector3f[2] hitbox){
 		if(!entry.isObstacle) return;
 		if(entry.id==object.id) return;
 		if(!state.isValidTarget(entry.id)) return;
 		if(ignoreBuildings&&state.isValidTarget(entry.id,TargetType.building)) return;
 		isColliding=true;
-		enum CollisionDirection{ // which face of obstacle's hitbox was hit
-			left,
-			right,
-			back,
-			front,
-			bottom,
-			top,
-		}
-		auto collisionDirection=CollisionDirection.left;
-		auto minOverlap=hitbox[1].x-entry.hitbox[0].x;
-		auto cand=entry.hitbox[1].x-hitbox[0].x;
-		if(cand<minOverlap||cand==minOverlap&&state.uniform(2)){
-			minOverlap=cand;
-			collisionDirection=CollisionDirection.right;
-		}
-		cand=hitbox[1].y-entry.hitbox[0].y;
-		if(cand<minOverlap||cand==minOverlap&&state.uniform(2)){
-			minOverlap=cand;
-			collisionDirection=CollisionDirection.back;
-		}
-		cand=entry.hitbox[1].y-hitbox[0].y;
-		if(cand<minOverlap||cand==minOverlap&&state.uniform(2)){
-			minOverlap=cand;
-			collisionDirection=CollisionDirection.front;
-		}
-		final switch(object.creatureState.movement){
-			case CreatureMovement.onGround:
-				break;
-			case CreatureMovement.flying:
-				if(object.creatureState.mode==CreatureMode.landing) break;
-				cand=hitbox[1].z-entry.hitbox[0].z;
-				if(cand<minOverlap||cand==minOverlap&&state.uniform(2)){
-					minOverlap=cand;
-					collisionDirection=CollisionDirection.bottom;
+		if(tie){ // choose at random
+			face=0;
+			minOverlap=hitbox[1].x-entry.hitbox[0].x;
+			foreach(k;1..testBottomAndTop?6:4){
+				auto overlap=k&1?entry.hitbox[1][k/2]-hitbox[0][k/2]:hitbox[1][k/2]-entry.hitbox[0][k/2];
+				if(overlap<minOverlap||overlap==minOverlap&&state.uniform(2)){
+					minOverlap=overlap;
+					face=k;
 				}
-				cand=entry.hitbox[1].z-hitbox[0].z;
-				if(cand<minOverlap||cand==minOverlap&&state.uniform(2)){
-					minOverlap=cand;
-					collisionDirection=CollisionDirection.top;
-				}
-				break;
-			case CreatureMovement.tumbling:
-				static if(!fixup){
-					// Like the original engine: if the creature was above the obstacle, the obstacle's top face stops it,
-					// but its falling velocity is kept (gravity keeps acting until it touches the terrain). Collision fixup
-					// then pushes it off sideways, and it takes fall damage when it lands on the ground.
-					auto previousBottom=hitbox[0].z-oldPosition.z+object.position.z;
-					if(previousBottom>=entry.hitbox[1].z-1e-3f){
-						minOverlap=entry.hitbox[1].z-hitbox[0].z;
-						collisionDirection=CollisionDirection.top;
-					}
-				}
-				object.creatureState.fallingVelocity.x=object.creatureState.fallingVelocity.y=0.0f;
-				break;
+			}
 		}
-		final switch(collisionDirection){
-			case CollisionDirection.left:
-				static if(fixup) fixupDirection.x-=minOverlap;
-				else newPosition.x=min(newPosition.x,object.position.x);
-				break;
-			case CollisionDirection.right:
-				static if(fixup) fixupDirection.x+=minOverlap;
-				else newPosition.x=max(newPosition.x,object.position.x);
-				break;
-			case CollisionDirection.back:
-				static if(fixup) fixupDirection.y-=minOverlap;
-				else newPosition.y=min(newPosition.y,object.position.y);
-				break;
-			case CollisionDirection.front:
-				static if(fixup) fixupDirection.y+=minOverlap;
-				else newPosition.y=max(newPosition.y,object.position.y);
-				break;
-			case CollisionDirection.bottom:
-				static if(fixup) fixupDirection.z-=minOverlap;
-				else newPosition.z=min(newPosition.z,object.position.z);
-				break;
-			case CollisionDirection.top:
-				static if(fixup) fixupDirection.z+=minOverlap;
-				else{
-					if(object.creatureState.movement==CreatureMovement.tumbling)
-						newPosition.z=max(newPosition.z,oldPosition.z+minOverlap); // rest exactly on the top face
-					else newPosition.z=max(newPosition.z,object.position.z);
+		if(isTumbling){
+			object.creatureState.fallingVelocity.x=object.creatureState.fallingVelocity.y=0.0f;
+			static if(!fixup){
+				// Like the original engine: if the creature was above the obstacle, the obstacle's top face stops it,
+				// but its falling velocity is kept (gravity keeps acting until it touches the terrain). Collision fixup
+				// then pushes it off sideways, and it takes fall damage when it lands on the ground.
+				auto previousBottom=hitbox[0].z-oldPosition.z+object.position.z;
+				if(previousBottom>=entry.hitbox[1].z-1e-3f){
+					newPosition.z=max(newPosition.z,oldPosition.z+(entry.hitbox[1].z-hitbox[0].z)); // rest exactly on the top face
+					return;
 				}
-				break;
+			}
 		}
-		static if(!fixup) posChanged=true;
-		else needsFixup=true;
+		static if(fixup){
+			needsFixup=true;
+			fixupDirections[face>>1]+=face&1?minOverlap:-minOverlap;
+		}else hitFaces|=1u<<face;
 	}
 	if(object.creatureState.mode.isReactingToObstacles){ // spawning/dead/firewalking creatures do not participate in collision handling
 		enum blockSlack=0.2f;
@@ -17897,12 +17855,24 @@ Vector3f positionAfterCollision(B)(ref MovingObject!B object, Vector3f newPositi
 		if(blockHitbox[1].x<blockHitbox[0].x) blockHitbox[0].x=blockHitbox[1].x=0.5f*(blockHitbox[0].x+0.5f*blockHitbox[1].x);
 		if(blockHitbox[1].y<blockHitbox[0].y) blockHitbox[0].y=blockHitbox[1].y=0.5f*(blockHitbox[0].y+0.5f*blockHitbox[1].y);
 		if(blockHitbox[1].z<blockHitbox[0].z) blockHitbox[0].z=blockHitbox[1].z=0.5f*(blockHitbox[0].z+0.5f*blockHitbox[1].z);
-		proximity.collide!(handleCollision!false)(blockHitbox,state,blockHitbox);
+		if(testBottomAndTop) proximity.collideFaces!(handleCollision!false,true)(blockHitbox,state,blockHitbox);
+		else proximity.collideFaces!(handleCollision!false,false)(blockHitbox,state,blockHitbox);
 		object.creatureAI.isColliding=isColliding;
+		with(HitboxFace){
+			// (no movement further into the obstacles)
+			if(hitFaces&(1u<<left)) newPosition.x=min(newPosition.x,object.position.x);
+			if(hitFaces&(1u<<right)) newPosition.x=max(newPosition.x,object.position.x);
+			if(hitFaces&(1u<<back)) newPosition.y=min(newPosition.y,object.position.y);
+			if(hitFaces&(1u<<front)) newPosition.y=max(newPosition.y,object.position.y);
+			if(hitFaces&(1u<<bottom)) newPosition.z=min(newPosition.z,object.position.z);
+			if(hitFaces&(1u<<top)) newPosition.z=max(newPosition.z,object.position.z);
+		}
 		hitbox=[relativeHitbox[0]+newPosition-0.5f*blockSlack,relativeHitbox[1]+newPosition+0.5f*blockSlack];
-		proximity.collide!(handleCollision!true)(hitbox,state,hitbox);
+		if(testBottomAndTop) proximity.collideFaces!(handleCollision!true,true)(hitbox,state,hitbox);
+		else proximity.collideFaces!(handleCollision!true,false)(hitbox,state,hitbox);
 		// original: the collision push (push_from 0x44dc00, from the movement integrator 0x469bb6) does nothing for movement flag 0x10000
 		if(needsFixup&&!object.isImmovable){
+			auto fixupDirection=Vector3f(fixupDirections[0],fixupDirections[1],fixupDirections[2]);
 			auto fixupSpeed=object.creatureStats.collisionFixupSpeed/updateFPS;
 			if(fixupDirection.length>fixupSpeed)
 				fixupDirection=fixupDirection.normalized*object.creatureStats.collisionFixupSpeed/updateFPS;
@@ -17915,7 +17885,6 @@ Vector3f positionAfterCollision(B)(ref MovingObject!B object, Vector3f newPositi
 					newPosition+=fixupDirection;
 					break;
 			}
-			posChanged=true;
 		}
 	}
 	return newPosition;
@@ -32894,32 +32863,88 @@ struct ProximityEntry{
 	bool isObstacle=true;
 	bool isProjectileObstacle=true;
 }
+enum HitboxFace{ left, right, back, front, bottom, top } // left, back, bottom: lower bounds
+// The hitboxes of some entries, ordered such that the compiler can use vector instructions: in crowds, each creature overlaps
+// with hundreds of others.
+struct ProximityBounds{
+	enum size=8;
+	float[size][6] faces=[float.infinity,-float.infinity,float.infinity,-float.infinity,float.infinity,-float.infinity]; // (unused: no overlap)
+	void set(int i,ref Vector3f[2] hitbox){
+		static foreach(k;0..3) static foreach(l;0..2)
+			faces[2*k+l][i]=hitbox[l][k];
+	}
+	struct Overlaps{
+		float[size] minOverlap; // distance to leave the entry's hitbox through the closest face
+		int[size] face; // that face (HitboxFace)
+		int[size] tie; // whether the choice of the face was not unique (at any point in the order of the faces)
+		int[size] overlaps; // whether the hitboxes intersect, as boxesIntersect
+	}
+	// returns whether there are any overlaps. bottomAndTop: whether these faces can be chosen
+	// (a pass for each face, over local arrays: this way, LLVM vectorizes it)
+	bool computeOverlaps(bool bottomAndTop)(ref Vector3f[2] hitbox,ref Overlaps result){
+		float[size] minOverlap=void;
+		int[size] face=void, tie=void, overlaps=void;
+		foreach(i;0..size){
+			minOverlap[i]=hitbox[1][0]-faces[0][i];
+			face[i]=0;
+			tie[i]=0;
+			overlaps[i]=minOverlap[i]>0.0f?1:0;
+		}
+		static foreach(k;1..6){{
+			immutable bound=hitbox[k&1?0:1][k/2];
+			foreach(i;0..size){
+				immutable overlap=k&1?faces[k][i]-bound:bound-faces[k][i];
+				overlaps[i]&=overlap>0.0f?1:0;
+				static if(k<4||bottomAndTop){
+					tie[i]|=overlap==minOverlap[i]?1:0;
+					face[i]=overlap<minOverlap[i]?k:face[i];
+					minOverlap[i]=overlap<minOverlap[i]?overlap:minOverlap[i];
+				}
+			}
+		}}
+		result.minOverlap=minOverlap;
+		result.face=face;
+		result.tie=tie;
+		result.overlaps=overlaps;
+		int any=0;
+		foreach(i;0..size) any|=overlaps[i];
+		return any!=0;
+	}
+}
 struct ProximityEntries{
 	int version_=0;
 	Array!ProximityEntry entries; // TODO: be more clever here if many entries
+	Array!ProximityBounds bounds; // hitboxes of the entries, filled when they are first needed (see updateBounds)
+	int numBounds=0;
+	void setVersion(int version_){ // (removes the entries of older versions)
+		if(this.version_==version_) return;
+		entries.length=0;
+		bounds.length=0;
+		numBounds=0;
+		this.version_=version_;
+	}
 	void insert(int version_,ProximityEntry entry){
-		if(this.version_!=version_){
-			entries.length=0;
-			this.version_=version_;
-		}
+		setVersion(version_);
 		entries~=entry;
+	}
+	void updateBounds(){
+		enum size=ProximityBounds.size;
+		if(numBounds==entries.length) return;
+		bounds.length=(entries.length+size-1)/size;
+		foreach(i;numBounds..cast(int)entries.length)
+			bounds[i/size].set(i%size,entries[i].hitbox);
+		numBounds=cast(int)entries.length;
 	}
 }
 auto collide(alias f,T...)(ref ProximityEntries proximityEntries,int version_,Vector3f[2] hitbox,T args){
-	if(proximityEntries.version_!=version_){
-		proximityEntries.entries.length=0;
-		proximityEntries.version_=version_;
-	}
+	proximityEntries.setVersion(version_);
 	foreach(i;0..proximityEntries.entries.length){
 		if(boxesIntersect(proximityEntries.entries[i].hitbox,hitbox))
 			f(proximityEntries.entries[i],args);
 	}
 }
 Tuple!(float,ProximityEntry) collideRay(alias filter=None,T...)(ref ProximityEntries proximityEntries,int version_,Vector3f start,Vector3f direction,float limit,T args){
-	if(proximityEntries.version_!=version_){
-		proximityEntries.entries.length=0;
-		proximityEntries.version_=version_;
-	}
+	proximityEntries.setVersion(version_);
 	auto result=tuple(float.infinity,ProximityEntry.init);
 	foreach(i;0..proximityEntries.entries.length){
 		static if(!is(filter==None))
@@ -32950,6 +32975,30 @@ struct HitboxProximity(B){
 		foreach(j;max(0,lowTile.j+offMapSlack)..min(highTile.j+offMapSlack+1,size))
 			foreach(i;max(0,lowTile.i+offMapSlack)..min(highTile.i+offMapSlack+1,size))
 				data[j][i].insert(version_,entry);
+	}
+}
+// calls f(entry,overlap,face,tie,args) for the entries that intersect the hitbox (the same entries in the same order as in collide),
+// with the closest face of the entry's hitbox and the distance to it. f must not insert entries.
+auto collideFaces(alias f,bool bottomAndTop,T...)(ref ProximityEntries proximityEntries,int version_,ref Vector3f[2] hitbox,ref T args){
+	proximityEntries.setVersion(version_);
+	proximityEntries.updateBounds();
+	auto entries=proximityEntries.entries.data;
+	foreach(b,ref bounds;proximityEntries.bounds.data){
+		ProximityBounds.Overlaps overlaps=void;
+		if(!bounds.computeOverlaps!bottomAndTop(hitbox,overlaps)) continue;
+		foreach(i;0..ProximityBounds.size)
+			if(overlaps.overlaps[i])
+				f(entries[b*ProximityBounds.size+i],overlaps.minOverlap[i],overlaps.face[i],!!overlaps.tie[i],args);
+	}
+}
+auto collideFaces(alias f,bool bottomAndTop,B,T...)(ref HitboxProximity!B proximity,int version_,ref Vector3f[2] hitbox,ref T args){
+	with(proximity){
+		auto lowTile=getTile(hitbox[0]), highTile=getTile(hitbox[1]);
+		if(lowTile.j+offMapSlack<0||lowTile.i+offMapSlack<0||highTile.j+offMapSlack>=size||highTile.i+offMapSlack>=size)
+			offMap.collideFaces!(f,bottomAndTop)(version_,hitbox,args);
+		foreach(j;max(0,lowTile.j+offMapSlack)..min(highTile.j+offMapSlack+1,size))
+			foreach(i;max(0,lowTile.i+offMapSlack)..min(highTile.i+offMapSlack+1,size))
+				data[j][i].collideFaces!(f,bottomAndTop)(version_,hitbox,args);
 	}
 }
 auto collide(alias f,B,T...)(ref HitboxProximity!B proximity,int version_,Vector3f[2] hitbox,T args){
@@ -33385,6 +33434,9 @@ final class Proximity(B){
 }
 auto collide(alias f,B,T...)(Proximity!B proximity,Vector3f[2] hitbox,T args){
 	return proximity.hitboxes.collide!(f,B,T)(proximity.version_,hitbox,args);
+}
+auto collideFaces(alias f,bool bottomAndTop,B,T...)(Proximity!B proximity,ref Vector3f[2] hitbox,ref T args){
+	return proximity.hitboxes.collideFaces!(f,bottomAndTop,B,T)(proximity.version_,hitbox,args);
 }
 auto collideRay(alias filter=None,B,T...)(Proximity!B proximity,Vector3f start,Vector3f direction,float limit,T args){
 	return proximity.hitboxes.collideRay!filter(proximity.version_,start,direction,limit,args);

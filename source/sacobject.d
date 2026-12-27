@@ -304,9 +304,20 @@ final class SacObject(B){
 		/+return saxsi.saxs.hitboxBones
 			.map!(i=>saxsi.saxs.bones[i].hitbox[].map!(x=>x*transforms[i]))
 			.joiner.map!(v=>rotate(rotation,v)).bbox;+/
-		return saxsi.saxs.hitboxBones
-			.mapf(closure!((i,saxsi,transforms)=>saxsi.saxs.bones[i].hitbox[].mapf(closure!((x,i,transforms)=>x*transforms[i])(i,transforms)))(saxsi,transforms))
-			.joiner.mapf(closure!((v,rotation)=>rotate(rotation,v))(rotation)).bbox.scaleBox(scale);
+		// (plain loops: this runs for every creature in every frame, in addToProximity)
+		auto small=Vector3f(float.max,float.max,float.max);
+		auto large=-small;
+		foreach(i;saxsi.saxs.hitboxBones){
+			foreach(ref x;saxsi.saxs.bones[i].hitbox){
+				auto p=rotate(rotation,x*transforms[i]);
+				static foreach(k;0..3){
+					small[k]=min(small[k],p[k]);
+					large[k]=max(large[k],p[k]);
+				}
+			}
+		}
+		Vector3f[2] result=[small,large];
+		return result.scaleBox(scale);
 	}
 
 	Vector3f[2] hitbox(Quaternionf rotation,float scale,AnimationState animationState,int frame)@nogc in{

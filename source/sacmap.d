@@ -1728,6 +1728,7 @@ final class SacMap(B){
 		sweepVisible.assumeSafeAppend();
 		auto sr2=sightRange^^2;
 		auto eyeZ=position.z+eyeHeight;
+		auto cosFacing=cos(facing), sinFacing=sin(facing);
 		auto numEntries=(2*r+1)*(2*r+1); // rings 0..r
 		foreach(k,ref e;sweepTable[0..numEntries]){
 			// horizon of the line of sight where it crosses the previous ring
@@ -1758,11 +1759,17 @@ final class SacMap(B){
 			sweepHorizon[k]=d2>0.0f&&height!=noHorizon?max(crossHorizon,(height-eyeZ)/distance):crossHorizon;
 			if(d2>sr2) continue;
 			if(directional&&d2>0.25f*sr2){
-				auto a=acos(max(-1.0f,min(1.0f,cos(atan2(-offx,offy)-facing))));
-				if(a>=0.5f*pi!float){ continue; }
-				else if(a>0.25f*pi!float){
-					auto range=(0.5f+2.0f/pi!float*(0.5f*pi!float-a))*sightRange;
-					if(d2>range*range) continue;
+				// decide the clear cases without the (slow) angle: the cosine is accurate to much better than the tolerance
+				enum tolerance=1e-3f, cosQuarter=0.70710678f; // cos(π/4)
+				auto cosine=(offy*cosFacing-offx*sinFacing)/distance;
+				if(cosine<-tolerance) continue;
+				if(!(cosine>cosQuarter+tolerance)){
+					auto a=acos(max(-1.0f,min(1.0f,cos(atan2(-offx,offy)-facing))));
+					if(a>=0.5f*pi!float){ continue; }
+					else if(a>0.25f*pi!float){
+						auto range=(0.5f+2.0f/pi!float*(0.5f*pi!float-a))*sightRange;
+						if(d2>range*range) continue;
+					}
 				}
 			}
 			if(d2>=1.0f){
