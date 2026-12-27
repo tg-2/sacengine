@@ -61,6 +61,7 @@ enum MainMenuJoinStatus{
 	joined,
 	failed,
 	startFailed, // (not joining: a game started from the main menu could not be started, see DagonBackend.startFailed)
+	aborted, // (not joining: a running game was aborted, see SacScene.abortGame)
 }
 
 // gamma correction (Options, graphics: Gamma Correction): the original sets the display's gamma to the slider value (Sacrifice.exe
@@ -467,6 +468,7 @@ final class SacScene: Scene{
 		//assert(this.state is null);
 	}do{
 		this.state=state;
+		numSlowFrames=-1;
 		renderer.loadGodFilms(state?state.current.triggers:null);
 		deferredEnvPass.landFloorTexture=0;
 		deferredEnvPass.landTintTexture=0;
@@ -2031,8 +2033,8 @@ final class SacScene: Scene{
 			foreach(char c;text) info.mainMenuJoinText~=c;
 		}
 		with(MainMenuJoinStatus)
-		if(status==failed||status==startFailed){
-			line(status==failed?formTexts.get("onGJ","Failed to join game."):"Failed to start game.");
+		if(status.among(failed,startFailed,aborted)){
+			line(status==failed?formTexts.get("onGJ","Failed to join game."):status==startFailed?"Failed to start game.":"Game aborted.");
 			if(detail.length) line(detail);
 		}else{
 			if(status>=finding) line("Finding game...");
@@ -2145,7 +2147,7 @@ final class SacScene: Scene{
 		openMainMenuReturnScreen();
 		if(startFailedPending){ // (see startFailed: the error is shown over the screen that started the game)
 			startFailedPending=false;
-			setMainMenuJoinStatus(MainMenuJoinStatus.startFailed,startFailedDetail);
+			setMainMenuJoinStatus(startFailedStatus,startFailedDetail);
 			startFailedDetail=null;
 			openMainMenuDialog("iojG");
 		}
@@ -2161,10 +2163,31 @@ final class SacScene: Scene{
 	// back to the screen that started it, with the error in the form Gjoi (as a failed join, its button closes it)
 	bool startFailedPending=false;
 	string startFailedDetail=null;
-	void startFailed(string detail){
+	MainMenuJoinStatus startFailedStatus;
+	void startFailed(string detail,MainMenuJoinStatus status=MainMenuJoinStatus.startFailed){
 		startFailedPending=true;
 		startFailedDetail=detail;
+		startFailedStatus=status;
 		leaveGame();
+	}
+	// a running game that cannot go on: as startFailed (from the command line: quits)
+	void abortGame(string reason){
+		stderr.writeln("game aborted: ",reason);
+		startFailed(reason,MainMenuJoinStatus.aborted);
+	}
+	// games that run at less than 0.5 FPS are aborted, so that the player does not get stuck in them (e.g. far too many creatures on
+	// the map). a single slow frame is not enough, it can have other reasons (compiling shaders, the window was dragged on Windows,
+	// the computer was asleep), and without the focus the system may hold up the rendering.
+	// Controller.run gives up on its own if the simulation is too slow, as the frame would never end
+	int numSlowFrames=-1; // (in a row; -1: the last frame does not count, it was at least partly not in the game or without the focus)
+	void checkFrameTime(Duration dt)in{ // (dt: of the last frame)
+		assert(controller&&controller.hasStarted);
+	}do{
+		if(!DagonBackend.hasFocus) numSlowFrames=-1;
+		else numSlowFrames=dt>maxFrameTime||numSlowFrames==-1?numSlowFrames+1:0;
+		if(leaveGamePending||startFailedPending) return; // (already leaving)
+		if(controller.tooSlow||numSlowFrames>=2)
+			abortGame(text("The game is too slow (more than ",maxFrameTime.total!"seconds"," seconds per frame)."));
 	}
 	// campaign (single player): the results of the mission are stored when the victory/defeat form opens (Sacrifice.exe 0x450f70),
 	// after a victory OK continues with the next mission; "End mission" continues right away, without a form
@@ -6331,6 +6354,7 @@ final class SacScene: Scene{
 				controller.run(); // (the simulation steps and the network)
 				frameprof.markLogic("run");
 				updateCampaign();
+				checkFrameTime(dt);
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
 						if(audio){
