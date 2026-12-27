@@ -48,6 +48,7 @@ struct BodyPart(B){
 	uint[3][] faces;
 	B.Texture texture;
 	size_t seamFaceStart, seamFaceCount;
+	bool hasExplicitFaces;
 }
 
 struct Saxs(B){
@@ -223,6 +224,7 @@ Saxs!B loadSaxs(B)(string filename){
 		//writeln(i,": ",bodyPart.flags," ",bodyPart.unknown0," ",bodyPart.unknown1);
 		//if(bodyPart.flags==0&&bodyPart.unknown0[].all!(x=>x==0)&&bodyPart.unknown1[].all!(x=>x==0)) faces=[];
 		bodyParts~=BodyPart!B(vertices,faces,texture);
+		bodyParts[$-1].hasExplicitFaces=bodyPart.explicitFaces.length!=0;
 	}
 	foreach(i,ref seamBody;seamBodies){
 		if(!seamBody.records.length) continue;
@@ -270,6 +272,31 @@ B.Mesh[] createMeshes(B)(Saxs!B saxs){
 	return meshes;
 }
 
+// Makes the normals of a part with explicit faces (capes, wings, ...) point to the visible side of its faces. fromSXMD
+// mirrors the model: the faces built from rings are reversed to make up for it, but explicit faces are not (their
+// textures are on the correct side this way), so the normals in the file point away from the viewer. (In a few models,
+// e.g. sawm, they are the other way around, therefore the direction is checked for each vertex.)
+void orientNormals(B)(ref Saxs!B saxs,ref BodyPart!B bodyPart,Vector3f[] normals){
+	auto ap=new Vector3f[](saxs.bones.length);
+	ap[0]=Vector3f(0,0,0);
+	foreach(i,ref bone;saxs.bones[1..$]) ap[i+1]=ap[bone.parent]+bone.position;
+	Vector3f position(uint vertex){
+		auto result=Vector3f(0,0,0);
+		foreach(k;bodyPart.vertices[vertex].indices)
+			result+=(ap[saxs.positions[k].bone]+saxs.positions[k].offset)*saxs.positions[k].weight;
+		return result;
+	}
+	auto faceNormals=new Vector3f[](normals.length);
+	faceNormals[]=Vector3f(0,0,0);
+	foreach(ref face;bodyPart.faces){
+		auto p=position(face[0]);
+		auto normal=cross(position(face[1])-p,position(face[2])-p);
+		foreach(vertex;face) faceNormals[vertex]+=normal;
+	}
+	foreach(i,ref normal;normals)
+		if(dot(normal,faceNormals[i])<=0.0f) normal=-normal;
+}
+
 B.BoneMesh[] createBoneMeshes(B)(Saxs!B saxs,Pose normalPose){
 	auto meshes=new B.BoneMesh[](saxs.bodyParts.length);
 	foreach(i,ref bodyPart;saxs.bodyParts){
@@ -285,6 +312,7 @@ B.BoneMesh[] createBoneMeshes(B)(Saxs!B saxs,Pose normalPose){
 			meshes[i].texcoords[j]=vertex.uv;
 			meshes[i].normals[j]=saxs.positions[vertex.indices[0]].normal;
 		}
+		if(bodyPart.hasExplicitFaces) orientNormals(saxs,bodyPart,meshes[i].normals);
 		meshes[i].indices[]=bodyPart.faces[];
 		B.finalizeBoneMesh(meshes[i]);
 	}
