@@ -90,16 +90,21 @@ class SacSpell(B){
 	ushort spellOrder;
 	float range;
 	float manaCost;
+	int castingTicks(int level){ // in ticks of the original (60 per second)
+		int maxTicks=0;
+		if(cre8) maxTicks=cre8.castingTime;
+		if(spel) maxTicks=spel.castingTime;
+		if(strc) maxTicks=strc.castingTime;
+		if(tag==SpellTag.basilisk) maxTicks=19*maxTicks/20; // according to Tree's measurements, no special case in the original's code
+		// original: on loading (0x44ef50), castingTime is reduced to 3/4 and minCastingTime is replaced by half of the result
+		maxTicks=3*maxTicks/4;
+		int minTicks=maxTicks/2;
+		// original (0x481d30): interpolates from castingTime to minCastingTime within 5 levels, rounds down, at least one tick
+		int bonus=min(5,max(0,level-spellOrder/100));
+		return max(1,(5*maxTicks-bonus*(maxTicks-minTicks))/5);
+	}
 	float castingTime(int level){
-		int spellFrames=0;
-		if(cre8) spellFrames=cre8.castingTime;
-		if(spel) spellFrames=spel.castingTime;
-		if(strc) spellFrames=strc.castingTime;
-		if(tag==SpellTag.basilisk) spellFrames=19*spellFrames/20;
-		int spellLevel=spellOrder/100;
-		auto bonus=min(5,max(0,level-spellLevel));
-		auto frames=(spellFrames*10-spellFrames*bonus)/10;
-		return frames/(1.35f*60.0f);
+		return castingTicks(level)/60.0f;
 		/+switch(tag){
 			case "htlm":
 				static assert(manalithCastingTimes.length==10);
