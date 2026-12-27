@@ -164,8 +164,9 @@ struct BoneBatch(B){
 		group.instances~=instance;
 	}
 
-	// draw what was added with the material, one draw call per mesh (culling: false to draw without face culling)
-	void flush(B.Material material,B.RenderContext rc,bool culling=true){
+	// draw what was added with the material, one draw call per mesh (culling: false to draw without face culling,
+	// darkening: true to multiply the background by one minus the color instead of the blending of the material)
+	void flush(B.Material material,B.RenderContext rc,bool culling=true,bool darkening=false){
 		if(!numGroups) return;
 		if(!poses) poses=B.makePoseTable(poseValues.data,1);
 		else B.setPoseTableValues(poses,poseValues.data);
@@ -177,7 +178,7 @@ struct BoneBatch(B){
 			}
 			if(!group.buffer) group.buffer=B.makeBoneInstanceBuffer();
 			B.setBoneInstances(group.buffer,group.instances.data);
-			B.drawCreatures(material,poses,group.buffer,group.mesh,null,rc,culling);
+			B.drawCreatures(material,poses,group.buffer,group.mesh,null,rc,culling,darkening);
 			group.instances.length=0;
 		}
 		numGroups=0;

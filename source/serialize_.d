@@ -513,6 +513,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Ani
 void serialize(alias sink,B)(ref AnimateDeadEffect!B animateDeadEffect){ serializeStruct!sink(animateDeadEffect); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==AnimateDeadEffect!B)){ deserializeStruct(result,state,data); }
 
+void serialize(alias sink,B)(ref ReviveRays!B rays){ serializeStruct!sink(rays); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==ReviveRays!B)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(ref EruptCasting!B eruptCasting){ serializeStruct!sink(eruptCasting); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==EruptCasting!B)){ deserializeStruct(result,state,data); }
 

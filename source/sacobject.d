@@ -17,6 +17,7 @@ import dlib.math.portable;
 import std.exception, std.algorithm, std.range, std.path;
 import state:updateFPS,updateAnimFactor;
 import ritualvisuals: ritualStreamerLength,numRitualBoltSegments;
+import animatedeadvisuals: animateDeadStreamerLength;
 
 enum animFPS=30;
 
@@ -1400,6 +1401,32 @@ SuperImage darkeningImage(SuperImage glow){
 		result.data[4*i..4*i+3]=0;
 		result.data[4*i+3]=cast(ubyte)(255.0f*(1.0f-(1.0f-glow.data[n*i]/255.0f)^^2.2f)+0.5f);
 	}
+	return result;
+}
+
+// the same for a colored glow, to be drawn with darkening=true (BoneBatch.flush) and energy 1: the background is
+// multiplied by one minus the (linear) color
+SuperImage darkeningImage(SuperImage glow,ubyte[3] color){
+	import dlib.image: image;
+	auto result=image(glow.width,glow.height,4);
+	auto n=glow.channels;
+	foreach(i;0..glow.width*glow.height){
+		foreach(c;0..3){
+			auto source=glow.data[n*i+c]/255.0f*color[c]/255.0f;
+			result.data[4*i+c]=cast(ubyte)(255.0f*(1.0f-(1.0f-source)^^2.2f)^^(1.0f/2.2f)+0.5f);
+		}
+		result.data[4*i+3]=0; // (keeps the alpha channel of the background)
+	}
+	return result;
+}
+
+// (texture times vertex color in the original)
+SuperImage coloredImage(SuperImage source,ubyte[3] color){
+	import dlib.image: image;
+	auto result=image(source.width,source.height,3);
+	auto n=source.channels;
+	foreach(i;0..source.width*source.height)
+		foreach(c;0..3) result.data[3*i+c]=cast(ubyte)(source.data[n*i+c]*color[c]/255);
 	return result;
 }
 
@@ -2861,19 +2888,64 @@ struct SacRainbow(B){
 	}
 }
 
-struct SacAnimateDead(B){
+struct SacAnimateDead(B){ // (see animatedeadvisuals.d)
+	// streamers: 8 frames, 15 per second, the texture extends over the whole streamer
 	B.Texture texture;
 	B.Material material;
 	static B.Texture loadTexture(){
 		return B.makeTexture(loadTXTR("extracted/Daniel/DanC.WAD!/char.FLDR/and2.TXTR"));
 	}
 	B.BoneMesh[] frames;
-	enum numSegments=31;
-	enum animationDelay=2;
-	enum numFrames=8*animationDelay*updateAnimFactor;
-	auto getFrame(int i){ return frames[i/(animationDelay*updateAnimFactor)]; }
+	auto getFrame(int frame){ return frames[frame/4%$]; }
 	static B.BoneMesh[] createMeshes(){
-		return makeLineMeshes!B(numSegments,1,8,0.0f,0.6f,false,true,false);
+		return makeLineMeshes!B(animateDeadStreamerLength-1,1,8,0.0f,1.0f,false,true,false);
+	}
+	// sparks
+	B.Texture sparkTexture;
+	B.Material sparkMaterial;
+	static B.Texture loadSparkTexture(){
+		return B.makeTexture(loadTXTR("extracted/Daniel/DanC.WAD!/char.FLDR/cfx1.TXTR"));
+	}
+	B.Mesh[] sparks;
+	static B.Mesh[] createSparks(){ return makeSpriteMeshes!B(4,4,1.0f,1.0f); }
+}
+
+struct SacReviveRays(B){ // (see animatedeadvisuals.d)
+	// Animate Dead: "iadd" is 0 in aded.SPEL, so the material flags are 0x1a010401 (zero, one minus source color). The color
+	// is not given ("deri", "nrgi", "ulbi"), with the default values at 0x41b42c, the rays remove red and green light.
+	B.Texture darkTexture;
+	B.Material darkMaterial;
+	// Breath of Life: material flags 0x1a012009 (additive), the color is given in blif.SPEL
+	B.Texture goldenTexture;
+	B.Material goldenMaterial;
+	static SuperImage loadImage(){ return loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/rayz.TXTR"); }
+	static B.Texture loadDarkTexture(){ return B.makeTexture(darkeningImage(loadImage(),[255,207,63])); }
+	static B.Texture loadGoldenTexture(){ return B.makeTexture(coloredImage(loadImage(),[255,224,63])); }
+	B.BoneMesh ray;
+	static B.BoneMesh createRay(){
+		enum uSize=0.25f, inset=0.5f/128; // (first of four frames)
+		auto mesh=B.makeBoneMesh(3*4,3*2*2);
+		enum sqrt34=sqrt(0.75f);
+		immutable Vector3f[4] offsets=[Vector3f(0.0f,0.0f,0.0f),Vector3f(0.0f,1.0f,0.0f),Vector3f(sqrt34,-0.5f,0.0f),Vector3f(-sqrt34,-0.5f,0.0f)];
+		static immutable float[3] vs=[inset,0.25f,1.0f-inset];
+		foreach(i;0..3) foreach(k;0..4){
+			int vertex=4*i+k;
+			foreach(l;0..3){
+				mesh.vertices[l][vertex]=offsets[k];
+				mesh.boneIndices[vertex][l]=i;
+			}
+			mesh.weights[vertex]=Vector3f(1.0f,0.0f,0.0f);
+			mesh.texcoords[vertex]=Vector2f(k==0?inset:uSize-inset,vs[i]);
+		}
+		int numFaces=0;
+		foreach(i;0..2) foreach(k;1..4){
+			uint c=4*i, r=c+k;
+			mesh.indices[numFaces++]=[c,r,c+4];
+			mesh.indices[numFaces++]=[r,r+4,c+4];
+		}
+		mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+		B.finalizeBoneMesh(mesh);
+		return mesh;
 	}
 }
 

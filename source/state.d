@@ -13,7 +13,7 @@ import sacmap, sacobject, animations, sacspell;
 import stats;
 import bots.shiny, bots.warlord;
 import trig_state;
-import ritualvisuals;
+import ritualvisuals, animatedeadvisuals;
 import weather;
 enum int updateFPS=60;
 static assert(updateFPS%animFPS==0);
@@ -2856,7 +2856,6 @@ alias particleFunctions=AliasSeq!(
 	spellCloudParticles,
 	boonParticles,
 	sparkleParticles,
-	animateDeadParticles,
 	meanstalkSpawnParticles,
 	gnomeHitParticles,
 	warmongerHitParticles,
@@ -4577,19 +4576,31 @@ struct AnimateDead(B){
 	OrderTarget caster,creature;
 	int lifetime;
 	SacSpell!B spell;
+	// visuals (see animatedeadvisuals.d)
+	uint visualSeed;
+	Vector3f sparkPosition,size; // center and size of the bounding box of the corpse
 	int frame=0;
 	int soundTimer;
 	int soundId=0; // looping sound (loopSoundAt)
 }
-struct AnimateDeadEffect(B){
-	OrderTarget start;
-	Vector3f startDirection;
+struct AnimateDeadEffect(B){ // streamer
+	Vector3f[3] points;
 	OrderTarget end;
-	Vector3f endDirection;
-	float relativeLength;
 	SacSpell!B spell;
 	int frame=0;
-	enum totalFrames=128;
+	enum totalFrames=animateDeadStreamerFrames+animateDeadStreamerLength;
+}
+enum ReviveRayType{
+	dark, // Animate Dead
+	golden, // Breath of Life
+}
+struct ReviveRays(B){ // (see animatedeadvisuals.d)
+	ReviveRayType type;
+	OrderTarget creature;
+	Vector3f size; // of the bounding box of the creature
+	uint visualSeed;
+	Vector3f position; // follows the creature
+	int frame=0;
 }
 
 struct EruptCasting(B){
@@ -7436,6 +7447,14 @@ struct Effects(B){
 	void removeAnimateDeadEffect(int i){
 		if(i+1<animateDeadEffects.length) animateDeadEffects[i]=move(animateDeadEffects[$-1]);
 		animateDeadEffects.length=animateDeadEffects.length-1;
+	}
+	Array!(ReviveRays!B) reviveRays;
+	void addEffect(ReviveRays!B rays){
+		reviveRays~=move(rays);
+	}
+	void removeReviveRays(int i){
+		if(i+1<reviveRays.length) reviveRays[i]=move(reviveRays[$-1]);
+		reviveRays.length=reviveRays.length-1;
 	}
 	Array!(EruptCasting!B) eruptCastings;
 	void addEffect(EruptCasting!B eruptCasting){
@@ -13309,23 +13328,6 @@ bool castAnimateDead(B)(int creature,ManaDrain!B manaDrain,SacSpell!B spell,Obje
 	state.addEffect(AnimateDeadCasting!B(manaDrain,spell));
 	return true;
 }
-void animateAnimateDead(B)(ref MovingObject!B obj,SacSpell!B spell,ObjectState!B state){
-	state.emitParticles!animateDeadParticles(obj.hitbox);
-}
-@particleLifetime(31) @particleType(ParticleType.castCharnel2) void animateDeadParticles(B)(Vector3f[2] hitbox,ParticleContext!B state){
-	enum numParticles=128;
-	auto sacParticle=SacParticle!B.get(ParticleType.castCharnel2);
-	auto center=boxCenter(hitbox);
-	foreach(i;0..numParticles){
-		auto position=state.uniform(scaleBox(hitbox,1.2f));
-		auto velocity=Vector3f(position.x-center.x,position.y-center.y,0.0f).normalized;
-		velocity.z=state.uniform(0.0f,2.0f);
-		auto scale=2.0f;
-		int lifetime=31;
-		int frame=0;
-		state.addParticle(Particle!B(sacParticle,position,velocity,scale,lifetime,frame));
-	}
-}
 bool animateDead(B)(int wizard,int creature,SacSpell!B spell,ObjectState!B state){
 	if(state.isValidTarget(creature,TargetType.soul)){
 		auto creatureId=state.soulById!((ref soul)=>soul.creatureId,()=>0)(creature);
@@ -13336,17 +13338,18 @@ bool animateDead(B)(int wizard,int creature,SacSpell!B spell,ObjectState!B state
 	auto start=OrderTarget(TargetType.creature,wizard,Vector3f.init);
 	start.updateAnimateDeadTarget(state);
 	if(isNaN(start.position.x)) return false;
+	Vector3f size;
 	auto end=OrderTarget(TargetType.creature,creature,Vector3f.init);
 	end.updateAnimateDeadTarget(state);
 	if(isNaN(end.position.x)) return false;
-	auto reviveTime=state.movingObjectById!((ref obj,spell,state){
-		obj.animateAnimateDead(spell,state);
+	auto reviveTime=state.movingObjectById!((ref obj,size,state){
+		*size=boxSize(obj.hitbox);
 		obj.revive(state);
 		return cast(int)(obj.creatureStats.reviveTime*updateFPS);
-	},()=>-1)(creature,spell,state);
+	},()=>-1)(creature,&size,state);
 	if(reviveTime==-1) return false;
 	playSpellSoundTypeAt(SoundType.animate,creature,state);
-	state.addEffect(AnimateDead!B(start,end,reviveTime));
+	state.addEffect(AnimateDead!B(start,end,reviveTime,spell,cast(uint)state.uniform(int.max),end.position,size));
 	return true;
 }
 
@@ -17422,11 +17425,11 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			auto fast=object.creatureState.mode!=CreatureMode.reviving;
 			if(fast) reviveTime/=2;
 			object.creatureState.timer+=1;
-			object.creatureState.facing+=(fast?2.0f*pi!float:4.0f*pi!float)/reviveTime;
+			object.creatureState.facing+=fast?2.0f*pi!float/reviveTime:animateDeadTurnSpeed(object.creatureState.timer);
 			while(object.creatureState.facing>pi!float) object.creatureState.facing-=2*pi!float;
 			if(object.creatureState.timer<reviveTime/2){
 				object.creatureState.movement=CreatureMovement.flying;
-				object.position.z+=object.creatureStats.reviveHeight/(reviveTime/2);
+				object.position.z+=fast?object.creatureStats.reviveHeight/(reviveTime/2):animateDeadLiftSpeed(object.creatureState.timer);
 			}
 			object.rotation=facingQuaternion(object.creatureState.facing);
 			if(object.creatureState.timer>=reviveTime){
@@ -22386,36 +22389,31 @@ bool updateAnimateDeadCasting(B)(ref AnimateDeadCasting!B animateDeadCasting,Obj
 	}
 }
 
-void updateAnimateDeadCaster(B)(ref OrderTarget target,ObjectState!B state){
-	if(state.isValidTarget(target.id,TargetType.creature)){
-		auto cand=state.movingObjectById!((ref obj){
-			auto hbox=obj.sacObject.hitbox(Quaternionf.identity(),obj.scale,AnimationState.stance1,0);
-			auto offset=Vector3f(0.5f*(hbox[0].x+hbox[1].x),0.5f*(hbox[0].y+hbox[1].y),0.2f*hbox[0].z+0.8f*hbox[1].z);
-			return obj.position+rotate(obj.rotation,offset);
-		},()=>Vector3f.init)(target.id);
-		if(!isNaN(cand.x)) target.position=cand;
-	}
-}
 void updateAnimateDeadTarget(B)(ref OrderTarget target,ObjectState!B state){
 	if(state.isValidTarget(target.id,TargetType.creature)){
 		auto cand=state.movingObjectById!(center,()=>Vector3f.init)(target.id);
 		if(!isNaN(cand.x)) target.position=cand;
 	}
 }
-void animateDeadEffect(B)(OrderTarget start,OrderTarget end,SacSpell!B spell,ObjectState!B state){
-	auto distance=(end.position-start.position).length;
-	auto startDirection=2.0f*(Vector3f(0.0f,0.0f,3.0f)+2.0f*state.uniformDirection()).normalized*distance;
-	auto endDirection=2.0f*(Vector3f(0.0f,0.0f,-3.0f)+2.0f*state.uniformDirection()).normalized*distance;
-	float relativeLength=state.uniform(0.15f,0.5f);
-	state.addEffect(AnimateDeadEffect!B(start,startDirection,end,endDirection,relativeLength,spell));
+void animateDeadStreamer(B)(ref AnimateDead!B animateDead,ObjectState!B state){ // original: AnimateDeadStreamerRun 0x42f040
+	with(animateDead){
+		auto side=Vector3f(1.0f,0.0f,0.0f);
+		if(state.isValidTarget(caster.id,TargetType.creature)){
+			side=state.movingObjectById!((ref obj,position){
+				*position=obj.position;
+				return rotate(obj.rotation,Vector3f(1.0f,0.0f,0.0f));
+			},()=>Vector3f(1.0f,0.0f,0.0f))(caster.id,&caster.position);
+		}
+		auto points=animateDeadStreamerPoints(caster.position,creature.position,side,state.uniform(-5.0f,5.0f));
+		state.addEffect(AnimateDeadEffect!B(points,creature,spell));
+	}
 }
 bool updateAnimateDead(B)(ref AnimateDead!B animateDead,ObjectState!B state){
 	with(animateDead){
-		caster.updateAnimateDeadCaster(state);
 		creature.updateAnimateDeadTarget(state);
 		if(frame<=lifetime){
-			if(frame%(updateFPS/30)==0&&!state.uniform(2))
-				animateDeadEffect(caster,creature,spell,state);
+			if(frame<lifetime&&frame%animateDeadStreamerPeriod==animateDeadStreamerDelay&&state.isValidTarget(creature.id,TargetType.creature))
+				animateDead.animateDeadStreamer(state);
 			if(--soundTimer<=0){
 				if(state.isValidTarget(creature.id,TargetType.creature)){
 					soundTimer=playSoundAt!true("9cas",creature.id,state);
@@ -22427,13 +22425,29 @@ bool updateAnimateDead(B)(ref AnimateDead!B animateDead,ObjectState!B state){
 			loopSoundAt(soundId,"0cas",creature.position,state); // original: AnimateDeadRun
 			if(frame==lifetime&&state.isValidTarget(creature.id,TargetType.creature)) playSoundAt("emna",creature.position,state);
 		}
+		if(frame==lifetime-reviveRayLead) addReviveRays(ReviveRayType.dark,creature.id,state);
 		return ++frame<=lifetime;
 	}
 }
 bool updateAnimateDeadEffect(B)(ref AnimateDeadEffect!B animateDeadEffect,ObjectState!B state){
 	with(animateDeadEffect){
-		end.updateAnimateDeadTarget(state);
-		return ++frame<=totalFrames;
+		if(frame<animateDeadStreamerFrames) end.updateAnimateDeadTarget(state);
+		return ++frame<totalFrames;
+	}
+}
+void addReviveRays(B)(ReviveRayType type,int creature,ObjectState!B state){ // original: ResurrectAuraRun 0x41b650
+	if(!state.isValidTarget(creature,TargetType.creature)) return;
+	auto target=OrderTarget(TargetType.creature,creature,Vector3f(0.0f,0.0f,0.0f));
+	target.updateAnimateDeadTarget(state);
+	auto size=state.movingObjectById!((ref obj)=>boxSize(obj.hitbox),()=>Vector3f(1.0f,1.0f,1.0f))(creature);
+	state.addEffect(ReviveRays!B(type,target,size,cast(uint)state.uniform(int.max),target.position));
+}
+bool updateReviveRays(B)(ref ReviveRays!B rays,ObjectState!B state){
+	with(rays){
+		creature.updateAnimateDeadTarget(state);
+		position+=0.2f*(creature.position-position);
+		if(frame<reviveRayStopFrame&&!state.isValidTarget(creature.id,TargetType.creature)) frame=reviveRayFrames-min(frame,reviveRayFadeFrames); // (shrink from the current size)
+		return ++frame<reviveRayFrames;
 	}
 }
 
@@ -30261,6 +30275,12 @@ bool updateBreathOfLife(B)(ref BreathOfLife!B breathOfLife,ObjectState!B state){
 			case BreathOfLifeStatus.reviving:
 				if(!state.isValidTarget(target.id,TargetType.creature))
 					return false;
+				auto remaining=state.movingObjectById!((ref obj){
+					if(obj.creatureState.mode!=CreatureMode.fastReviving) return -1;
+					return cast(int)(obj.creatureStats.reviveTime*updateFPS)/2-obj.creatureState.timer;
+				},()=>-1)(target.id);
+				if(remaining==reviveRayLead&&!state.obj.opaqueObjects.effects.reviveRays.data.any!((ref rays)=>rays.creature.id==target.id))
+					addReviveRays(ReviveRayType.golden,target.id,state);
 				return state.movingObjectById!((ref obj,state){
 					return obj.animateBreathOfLifeReviving(state);
 				},()=>false)(target.id,state);
@@ -30897,6 +30917,13 @@ void updateEffects(B)(ref Effects!B effects,ObjectState!B state){
 	for(int i=0;i<effects.animateDeadEffects.length;){
 		if(!updateAnimateDeadEffect(effects.animateDeadEffects[i],state)){
 			effects.removeAnimateDeadEffect(i);
+			continue;
+		}
+		i++;
+	}
+	for(int i=0;i<effects.reviveRays.length;){
+		if(!updateReviveRays(effects.reviveRays[i],state)){
+			effects.removeReviveRays(i);
 			continue;
 		}
 		i++;
