@@ -39,6 +39,31 @@ struct GameTimer{
 	}
 }
 
+// a game that needs more time than this for a frame is aborted (see Controller.tooSlow and SacScene.checkFrameTime)
+enum maxFrameTime=2.seconds;
+
+// for loops that simulate until the current frame is reached: the timer goes on meanwhile, so if the steps take longer than the
+// time they simulate (e.g. far too many creatures on the map), such a loop never ends
+struct CatchUpTimer{
+	private MonoTime start,last;
+	private Duration longestStep;
+	private int numSteps=0;
+	static CatchUpTimer opCall(){
+		CatchUpTimer r;
+		r.start=r.last=MonoTime.currTime;
+		return r;
+	}
+	// call after each step, returns whether to give up: more than maxFrameTime has passed and the simulation is slower than the game.
+	// the longest step does not count, it can have other reasons (loading an asset, the computer was asleep)
+	bool tooSlow(){
+		auto now=MonoTime.currTime;
+		longestStep=max(longestStep,now-last);
+		last=now;
+		numSteps++;
+		auto elapsed=now-start-longestStep;
+		return elapsed>maxFrameTime&&numSteps-1<elapsed*updateFPS/1.seconds;
+	}
+}
 
 final class Controller(B){
 	GameState!B state;
@@ -145,6 +170,8 @@ final class Controller(B){
 			timer.start();
 		}
 	}
+
+	bool tooSlow=false; // the simulation cannot keep up with the game, which has to be left (see CatchUpTimer)
 
 	bool hasStarted=false;
 	void start(){
@@ -269,10 +296,15 @@ final class Controller(B){
 		if(recording) recording.replaceState(state.committed,state.commands);
 		if(currentFrame<state.committedFrame)
 			timer.setFrame(state.committedFrame);
+		auto catchUp=CatchUpTimer();
 		while(state.currentFrame<currentFrame){
 			updateCommitted(0);
 			state.step();
 			B.processEvents();
+			if(catchUp.tooSlow()){
+				tooSlow=true;
+				return;
+			}
 		}
 		if(lateJoining&&controlledSlot!=-1){
 			B.focusCamera(state.slots[controlledSlot].wizard);
@@ -340,6 +372,7 @@ final class Controller(B){
 	bool updateNetwork(){
 		if(network){
 			network.update(this);
+			if(tooSlow) return true; // (see replaceState)
 			if(network.isHost){ // handle new connections
 				network.synchronizeMap(null);
 				if(network.hasGameInitData){
@@ -544,6 +577,7 @@ final class Controller(B){
 	bool run()in{
 		assert(hasStarted);
 	}do{
+		if(tooSlow) return true;
 		bool oldPlayAudio=playAudio;
 		//playAudio=state.firstUpdatedFrame<=state.currentFrame;
 		playAudio=false;
@@ -566,6 +600,7 @@ final class Controller(B){
 		playAudio=oldPlayAudio;
 		int numSteps=0;
 		auto fpSw=frameprof.timer();
+		auto catchUp=CatchUpTimer();
 		while(state.currentFrame<currentFrame){
 			state.step();
 			if(playback){
@@ -576,6 +611,10 @@ final class Controller(B){
 				if(!network) recording.stepCommitted(state.current);
 			}
 			numSteps+=1;
+			if(catchUp.tooSlow()){
+				tooSlow=true;
+				return true;
+			}
 		}
 		if(playback) showPlaybackChatMessages();
 		frameprof.reportCatchUp(state.currentFrame,numSteps,fpSw.peek);
