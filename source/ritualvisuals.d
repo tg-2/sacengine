@@ -38,6 +38,9 @@ struct VisualRandom{
 // Bolts and streamers are lines with three fins around each point (CROSSLINE, Game3d.dll 0x160257f0): one matrix per
 // point, the mesh has fins of length 1 around the z axis (makeLineMesh in sacobject.d).
 void linePose(Matrix4f[] pose,scope const(Vector3f)[] points,float width,float endWidth){
+	linePose(pose,points,(size_t i)=>i==0||i+1==points.length?endWidth:width);
+}
+void linePose(Matrix4f[] pose,scope const(Vector3f)[] points,scope float delegate(size_t) width){
 	auto up=Vector3f(0.0f,0.0f,1.0f);
 	foreach(i,ref matrix;pose){
 		if(i>=points.length){ matrix=pose[points.length-1]; continue; } // (shorter lines: the last points coincide)
@@ -52,7 +55,7 @@ void linePose(Matrix4f[] pose,scope const(Vector3f)[] points,float width,float e
 			if(sideLength>1e-4f) up=cross(side/sideLength,direction);
 			else if(abs(direction.z)>0.5f) up=Vector3f(1.0f,0.0f,0.0f);
 		}else direction=Vector3f(0.0f,0.0f,1.0f);
-		auto w=i==0||i+1==points.length?endWidth:width;
+		auto w=width(i);
 		auto x=w*cross(direction,up), y=-w*up;
 		matrix=Matrix4f.identity;
 		matrix.a11=x.x, matrix.a21=x.y, matrix.a31=x.z;

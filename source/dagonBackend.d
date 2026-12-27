@@ -7464,7 +7464,7 @@ static:
 		return 1.0f;
 	}
 	float materialEnergy(Material material){ return ("energy" in material.inputs).asFloat; }
-	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc,bool culling=true){
+	void drawCreatures(Material material,PoseTable poses,BoneInstanceBuffer buffer,BoneMesh mesh,Texture slimeTexture,RenderContext rc,bool culling=true,bool darkening=false){
 		GenericMaterialBackend backend;
 		if(rc.shadowMode){
 			if(!castsShadow(material)) return;
@@ -7477,6 +7477,7 @@ static:
 		rc.overrideMaterialBackend=backend;
 		material.bind(rc);
 		if(!culling) disableCulling();
+		if(darkening) enableDarkening();
 		if(auto b=cast(InstancedBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedShadelessBoneBackend)backend){ b.setPoseTable(poses); b.setSlimeTexture(slimeTexture); }
 		else if(auto b=cast(InstancedBoneShadowBackend)backend) b.setPoseTable(poses);
@@ -7616,6 +7617,15 @@ static:
 			glBlendFunci(1, GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		}else glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		if(drawingHudTexture) glBlendEquationSeparate(GL_FUNC_ADD,GL_MAX);
+	}
+
+	void enableDarkening(){ // multiply the background by one minus the source color
+		glEnablei(GL_BLEND, 0);
+		glEnablei(GL_BLEND, 1);
+		if(glBlendFunci){
+			glBlendFunci(0, GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
+			glBlendFunci(1, GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
+		}else glBlendFunc(GL_ZERO, GL_ONE_MINUS_SRC_COLOR);
 	}
 
 	void enableAdditive(){

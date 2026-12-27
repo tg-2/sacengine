@@ -23,7 +23,7 @@ import trig_state: genericTriggerText, triggerResourceFilename, triggerSpeechEmo
 import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor, TrigEmotion, Trigger, TrigActorGod, TrigSpeechWithTextAction, TrigSpeechGodSaysTextWithSampleAction;
 import util;
 import menutunnel: MenuTunnel;
-import ritualvisuals;
+import ritualvisuals, animatedeadvisuals;
 import smk;
 import core.time: MonoTime;
 
@@ -672,7 +672,30 @@ struct Renderer(B){
 		mat.energy=10.0f;
 		mat.diffuse=texture;
 		auto meshes=typeof(return).createMeshes();
-		return SacAnimateDead!B(texture,mat,meshes);
+		auto sparkTexture=typeof(return).loadSparkTexture();
+		auto sparkMat=B.makeMaterial(B.shadelessMaterialBackend);
+		sparkMat.depthWrite=false;
+		sparkMat.blending=B.Blending.Additive;
+		sparkMat.energy=10.0f;
+		sparkMat.diffuse=sparkTexture;
+		auto sparks=typeof(return).createSparks();
+		return SacAnimateDead!B(texture,mat,meshes,sparkTexture,sparkMat,sparks);
+	}
+	SacReviveRays!B reviveRays;
+	SacReviveRays!B createReviveRays(){
+		auto darkTexture=typeof(return).loadDarkTexture();
+		auto darkMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
+		darkMat.depthWrite=false;
+		darkMat.blending=B.Blending.Transparent; // (drawn with darkening=true)
+		darkMat.energy=1.0f;
+		darkMat.diffuse=darkTexture;
+		auto goldenTexture=typeof(return).loadGoldenTexture();
+		auto goldenMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
+		goldenMat.depthWrite=false;
+		goldenMat.blending=B.Blending.Additive;
+		goldenMat.energy=4.0f;
+		goldenMat.diffuse=goldenTexture;
+		return SacReviveRays!B(darkTexture,darkMat,goldenTexture,goldenMat,typeof(return).createRay());
 	}
 	SacHellmouthProjectile!B hellmouthProjectile;
 	SacHellmouthProjectile!B createHellmouthProjectile(){
@@ -1359,6 +1382,7 @@ struct Renderer(B){
 		meanstalk=createMeanstalk();
 		rainbow=createRainbow();
 		animateDead=createAnimateDead();
+		reviveRays=createReviveRays();
 		hellmouthProjectile=createHellmouthProjectile();
 		dragonfire=createDragonfire();
 		soulWind=createSoulWind();
@@ -2618,28 +2642,38 @@ struct Renderer(B){
 					}
 					foreach(j;0..objects.rainbowEffects.length) renderRainbow(objects.rainbowEffects[j]);
 				}
-				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.animateDeadEffects.length){
-					auto material=self.animateDead.material;
+				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&(objects.animateDeads.length||objects.animateDeadEffects.length)){
+					auto batch=&self.meshBatch;
 					auto bones=&self.boneBatch;
-					scope(success) bones.flush(material,rc,false);
-					void renderAnimateDead(ref AnimateDeadEffect!B animateDead){
-						Matrix4x4f[self.animateDead.numSegments+1] pose;
-						auto start=animateDead.start.position, end=animateDead.end.position;
-						auto direction=(end-start).normalized;
-						auto frame=animateDead.frame;
-						auto relativeLength=animateDead.relativeLength;
-						auto startProgress=(1.0f+relativeLength)*float(frame)/animateDead.totalFrames;
-						auto endProgress=startProgress-relativeLength;
-						foreach(i,ref x;pose){
-							auto relativeProgress=float(i)/self.animateDead.numSegments;
-							auto progress=max(0.0f,min((1.0f-relativeProgress)*startProgress+relativeProgress*endProgress,1.0f));
-							auto location=cintp2([[animateDead.start.position,animateDead.startDirection],[animateDead.end.position,animateDead.endDirection]],progress);
-							x=Transformation(rotationBetween(Vector3f(0.0f,0.0f,1.0f),location[1].normalized),location[0]).getMatrix4f;
+					foreach(ref animateDead;objects.animateDeads.data) with(animateDead){
+						if(frame>=ritualSparkLifetime) continue;
+						foreach(k;0..numAnimateDeadSparks){
+							RitualSprite spark;
+							if(animateDeadSpark(visualSeed,k,frame,sparkPosition,0.5f*size,spark))
+								batch.add(self.animateDead.sparks[spark.frame],modelSpriteTransformationScaled(spark.position,spark.size,rc));
 						}
-						auto mesh=self.animateDead.getFrame(frame%self.animateDead.numFrames);
-						bones.add(mesh,modelTransformation(Vector3f(0.0f,0.0f,0.0f),Quaternionf.identity()),pose[],rc.information);
 					}
-					foreach(j;0..objects.animateDeadEffects.length) renderAnimateDead(objects.animateDeadEffects[j]);
+					batch.flush(self.animateDead.sparkMaterial,rc);
+					foreach(ref streamer;objects.animateDeadEffects.data){
+						Matrix4f[animateDeadStreamerLength] pose;
+						if(animateDeadStreamerPose(pose,streamer.points,streamer.end.position,streamer.frame))
+							bones.add(self.animateDead.getFrame(streamer.frame),Matrix4f.identity,pose[],rc.information);
+					}
+					bones.flush(self.animateDead.material,rc,false);
+				}
+				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.reviveRays.length){
+					auto bones=&self.boneBatch;
+					static foreach(type;[ReviveRayType.dark,ReviveRayType.golden]){
+						foreach(ref rays;objects.reviveRays.data) if(rays.type==type){
+							foreach(k;0..numReviveRays){
+								Matrix4f[3] pose;
+								if(reviveRayPose(pose,rays.visualSeed,k,rays.frame,rays.position,rays.size))
+									bones.add(self.reviveRays.ray,Matrix4f.identity,pose[],rc.information);
+							}
+						}
+						static if(type==ReviveRayType.dark) bones.flush(self.reviveRays.darkMaterial,rc,false,true);
+						else bones.flush(self.reviveRays.goldenMaterial,rc,false);
+					}
 				}
 				static if(mode==RenderMode.transparent) if(!rc.shadowMode&&objects.hellmouthProjectiles.length){
 					auto material=self.hellmouthProjectile.material;
