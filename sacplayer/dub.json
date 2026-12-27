@@ -1,0 +1,21 @@
+{
+	"name": "sacplayer",
+	"description": "Joins a network game as a player, without graphics: the Warlord bot plays, another program can give it goals",
+	"copyright": "Copyright © 2026, tg",
+	"license": "GPL-3.0",
+	"targetType": "executable",
+	"targetPath": ".",
+	"buildRequirements": ["requireBoundsCheck","requireContracts"],
+	"sourcePaths": ["."],
+	"importPaths": [".", "../source", "../mods/xmas/source"],
+	"stringImportPaths": ["../.git"],
+	"dflags": ["-i=-std", "-i=-core", "-i=-dagon", "-i=-dlib", "-i=-derelict", "-i=-dmech"],
+	"versions": ["SacEngineMPG123"],
+	"dependencies": {
+		"derelict-mpg123": "~>0.1.2",
+		"derelict-ft": "~>2.0.0-beta.2",
+		"derelict-al": "~>2.0.0-beta.2",
+		"dlib": {"path": "../dlib", "version": "*"},
+		"dagon": {"path": "../dagon", "version": "*"}
+	}
+}
