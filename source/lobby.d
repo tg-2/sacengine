@@ -241,7 +241,7 @@ struct LobbyData{
 		Array!LobbySlot newSlots;
 		newSlots.length=numSlots;
 		foreach(i;0..min(numSlots,gameSlots,slots.length)) swap(newSlots[i],slots[i]);
-		foreach(i;numSlots..slots.length)
+		foreach(i;min(numSlots,gameSlots)..slots.length) // (also if the new map has more slots)
 			if(slots[i].type==LobbySlotType.human) newSlots~=move(slots[i]);
 		slots=move(newSlots);
 		gameSlots=numSlots;
@@ -1422,13 +1422,18 @@ class Lobby(B){
 	enum lobbySlotLimit=12; // (including the slots that are added for observers)
 	// the lobby screen is shown in network games, a local game only stops in the lobby with --lobby
 	bool lobbyShown(ref Options options){ return network||options.lobby; }
+	// nobody joins a local game: its lobby has one slot for this player to observe the computer players
+	int maxLobbySlots(int gameSlots,ref Options options){
+		if(network) return max(gameSlots,lobbySlotLimit);
+		return lobbyShown(options)?gameSlots+1:gameSlots;
+	}
 	void initializeLobby(ref Options options)in{
 		assert(isHost&&!lobbyInitialized);
 	}do{
 		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
 		data.slots.length=max(network&&!options.observer?1:0,options.numSlots);
 		data.gameSlots=to!int(data.slots.length);
-		data.maxSlots=network?max(data.gameSlots,lobbySlotLimit):data.gameSlots; // (nobody joins a local game)
+		data.maxSlots=maxLobbySlots(data.gameSlots,options);
 		data.map.assign(options.map);
 		data.settings=LobbySettings(options,!!network);
 		findAltars!B(data.altars,data.gameSlots,options);
@@ -1526,7 +1531,7 @@ class Lobby(B){
 		int numSlots=0;
 		foreach(i;0..altars.length) if(altars[i]) numSlots=to!int(i)+1;
 		if(numSlots>0&&numSlots<maxMapSlots){ // (otherwise the altars are not known)
-			data.setGameSlots(numSlots,network?max(numSlots,lobbySlotLimit):numSlots);
+			data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
 			options.numSlots=numSlots;
 		}
 		findAltars!B(data.altars,data.gameSlots,options);
