@@ -23,7 +23,7 @@ struct Cre8{
 	uint manaCost;
 	float range; // unused
 	uint unknown5; // unused. but it seems spell fails to cast if unknown5>5.
-	ushort minCastingTime; // casting time floor from level scaling: castFrames=castingTime+(minCastingTime-castingTime)*0.2*clamp(level-spellLevel,0,5). equals castingTime/2 in all data.
+	ushort minCastingTime; // unused: the original replaces it on loading, see SacSpell.castingTicks
 	ushort castingTime;
 	ushort spellOrder;
 	ushort unknown9; // unused?
@@ -220,7 +220,7 @@ struct Spel{
 	uint manaCost;
 	float range;
 	SpelFlags flags;
-	ushort minCastingTime; // casting time floor from level scaling: castFrames=castingTime+(minCastingTime-castingTime)*0.2*clamp(level-spellLevel,0,5)
+	ushort minCastingTime; // unused: the original replaces it on loading, see SacSpell.castingTicks
 	ushort castingTime;
 	ushort spellOrder;
 	ushort unknown9; // ?
@@ -279,7 +279,7 @@ struct Strc{
 	uint manaCost;
 	float range;
 	SpelFlags flags;
-	ushort minCastingTime; // casting time floor from level scaling: castFrames=castingTime+(minCastingTime-castingTime)*0.2*clamp(level-spellLevel,0,5)
+	ushort minCastingTime; // unused: the original replaces it on loading, see SacSpell.castingTicks
 	ushort castingTime;
 	ushort spellOrder;
 	ushort unknown9; // ?

@@ -11661,7 +11661,7 @@ int getCastingNumFramesFromCycles(B)(ref MovingObject!B object,int cycles,bool s
 	return start+max(0,cycles*mid-mid/2);
 }
 int getCastingNumFrames(B)(ref MovingObject!B object,SacSpell!B spell,WizardInfo!B* wizard,ObjectState!B state){
-	auto result=cast(int)floor(updateFPS*spell.castingTime(wizard.level));
+	auto result=updateFPS*spell.castingTicks(wizard.level)/60;
 	if(!state.fasterCastingTimes) return result;
 	bool stationary=spell.stationary||object.creatureState.movementDirection==MovementDirection.none;
 	int cycles(int cycles){
@@ -11999,10 +11999,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 	int numFrames=getCastingNumFrames(object,spell,wizard,state);
 	if(!object.startCasting(numFrames,spell.stationary,state)) return false;
 	if(castStarted) *castStarted=true;
-	auto drainSpeed=spell.isBuilding?125.0f:500.0f;
-	auto numManaDrainFrames=min(numFrames,cast(int)ceil(spell.manaCost*(updateFPS/drainSpeed)));
-	auto manaCostPerFrame=spell.manaCost/numManaDrainFrames;
-	auto manaDrain=ManaDrain!B(caster,manaCostPerFrame,numManaDrainFrames);
+	auto manaDrain=ManaDrain!B(caster,spell.manaCost/numFrames,numFrames); // original (0x455d10): drained evenly over the casting time
 	(*wizard).applyCooldown(spell,state);
 	final switch(spell.type){
 		case SpellType.creature:
@@ -12218,10 +12215,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 		return object.startCasting(numFrames,spell.stationary,state)?numFrames:-1;
 	},()=>-1)(caster,spell,wizard,state);
 	if(numFrames==-1) return (*wizard).queueSpell(spell,target,state);
-	auto drainSpeed=spell.isBuilding?125.0f:500.0f;
-	auto numManaDrainFrames=min(numFrames,cast(int)ceil(spell.manaCost*(updateFPS/drainSpeed)));
-	auto manaCostPerFrame=spell.manaCost/numManaDrainFrames;
-	auto manaDrain=ManaDrain!B(caster,manaCostPerFrame,numManaDrainFrames);
+	auto manaDrain=ManaDrain!B(caster,spell.manaCost/numFrames,numFrames); // original (0x455d10): drained evenly over the casting time
 	(*wizard).applyCooldown(spell,state);
 
 	final switch(spell.type){
