@@ -2532,6 +2532,8 @@ struct WizardInfo(B){
 	int lastAltarApproachFrame=int.max;
 	int lastAltarDesecratedFrame=int.max;
 
+	int side=-1; // (the wizard info is kept when the wizard is removed from the world)
+
 	SacSpell!B queuedSpell;
 	OrderTarget queuedTarget;
 
@@ -2574,7 +2576,9 @@ WizardInfo!B makeWizard(B)(int id,string name,int level,int souls,float experien
 		wizard.creatureStats.maxMana+=100*level;
 		// TODO: boons
 	},(){ assert(0); })(id,level,state);
+	if(!name.length) name=state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(id);
 	auto wizard=WizardInfo!B(id,name,level,souls,experience,minLevel,maxLevel,xpRate,move(spellbook));
+	wizard.side=state.movingObjectById!(.side,()=>-1)(id,state);
 	if(originalLevel<minLevel){
 		wizard.level=minLevel;
 		wizard.experience=0.0f;
@@ -2704,7 +2708,9 @@ string getSideName(B)(int side,ObjectState!B state){
 		if(wiz.name.length) return wiz.name;
 		return state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(wiz.id);
 	}
-	return null;
+	string name=null; // the wizard was removed from the world
+	state.eachWizard!((ref wiz,side,name){ if(wiz.side==side) *name=wiz.name; })(side,&name);
+	return name;
 }
 auto each(alias f,B,T...)(ref WizardInfos!B wizards,T args){
 	foreach(i;0..wizards.length)
@@ -35572,11 +35578,10 @@ Teams computeTeams(B)(ObjectState!B state){
 
 int numTeamKills(B)(int team,ObjectState!B state){
 	int numKills=0;
-	foreach(i;0..to!int(state.sides.sides.length)){
-		if(!((team>>i)&1)) continue;
-		if(auto wiz=state.getWizardForSide(i))
-			numKills+=wiz.wizardStatistics.foesKilled;
-	}
+	state.eachWizard!((ref wiz,team,numKills){ // (includes wizards that were removed from the world)
+		if(0<=wiz.side&&wiz.side<32&&(team>>wiz.side)&1)
+			*numKills+=wiz.wizardStatistics.foesKilled;
+	})(team,&numKills);
 	return numKills;
 }
 
