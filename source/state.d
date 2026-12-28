@@ -4040,6 +4040,7 @@ struct Ritual(B){
 	bool stopped=false;
 	Vector3f shrinePosition;
 	bool drainHeld=false; // desecration: the drain is waiting for the dead target wizard to be gone
+	bool createdDuringCinematic=false; // original: altar process +0x60, set from the flag of cinematics at the start (0x448559)
 	// visuals (see ritualvisuals.d), they start at liftTime and fade out once the ritual has stopped
 	int stopFrame=-1;
 	Vector3f victimPosition, victimCenter, victimExtent; // (remembered when the victim is gone)
@@ -9776,7 +9777,9 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			object.creatureState.timer2=0;
 			break;
 		case CreatureMode.deadToGhost:
-			object.creatureStats.mana=0.0f;
+			// (mana that a trigger has given to the dying wizard, see giveResourceToMovingObject)
+			object.creatureStats.mana=min(object.creatureStats.effects.scriptedGhostMana,object.creatureStats.maxMana);
+			object.creatureStats.effects.scriptedGhostMana=0.0f;
 			object.frame=0;
 			object.animationState=AnimationState.corpseRise;
 			state.updateRenderModeLater(object.id);
@@ -14501,8 +14504,9 @@ void removeOrdersBeforeCinematicIdle(B)(ref MovingObject!B object,bool removeIdl
 
 bool orderDuringCinematic(B)(ref MovingObject!B object,Order order,ObjectState!B state){
 	removeOrdersBeforeCinematicIdle(object,false,state,false);
-	auto idle=object.creatureAI.order.command==CommandType.cinematicIdle?object.creatureAI.order:object.cinematicIdleOrder;
-	object.creatureAI.orderQueue.pushFront(idle);
+	// (after a teleport of a trigger there is no idle order, see clearOrdersForScriptedTeleport)
+	if(object.creatureAI.order.command==CommandType.cinematicIdle)
+		object.creatureAI.orderQueue.pushFront(object.creatureAI.order);
 	object.creatureAI.order=order;
 	object.creatureAI.blockedDestination=Vector3f.init;
 	return true;
@@ -14648,6 +14652,17 @@ void clearOrderQueue(B)(ref MovingObject!B object,ObjectState!B state){
 	}
 	object.creatureAI.orderQueue.clear();
 	object.clearOrder(state);
+}
+
+// original (0x4427af): a teleport of a trigger removes all orders except for one to guard an object, during cinematics also the idle order
+// below them. The next order is then the only one, so an order to guard or to follow does not end when the creature arrives (0x46d8b0)
+void clearOrdersForScriptedTeleport(B)(ref MovingObject!B object,ObjectState!B state){
+	if(object.creatureAI.order.command.among(CommandType.guard,CommandType.retreat,CommandType.capture)) return;
+	object.clearPeasantAutonomousOrder();
+	object.stop(state);
+	object.creatureAI.orderQueue.clear();
+	object.creatureAI.order=Order.init;
+	object.creatureAI.blockedDestination=Vector3f.init;
 }
 
 bool hasOrders(B)(ref MovingObject!B object,ObjectState!B state){
@@ -16976,6 +16991,9 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 				}
 				target.position=target.center(state);
 			}
+			// original (orders 0x23 and 0x24, 0x46df50): the creature only turns. It has to be told to walk on every tick (0x45b620), so it
+			// stands still from the first tick of this order
+			object.stopMovement(state);
 			if(!object.turnToFaceTowards(target.position,state))
 				object.clearOrder(state);
 			break;
@@ -19496,7 +19514,7 @@ bool updateSacDocCarry(B)(ref SacDocCarry!B sacDocCarry,ObjectState!B state){
 	static bool update(ref MovingObject!B sacDoc,SacDocCarry!B* sacDocCarry,ObjectState!B state){
 		void freeSoul(){ freeSoulImpl(sacDocCarry,state); }
 		with(sacDocCarry){
-			bool shrineDestroyed=!state.isValidTarget(targetShrine,TargetType.building);
+			bool shrineDestroyed=!state.isValidTarget(targetShrine,TargetType.building)||sacrificeAborted(type,caster,targetShrine,state);
 			final switch(status){
 				case SacDocCarryStatus.fall:
 					if(sacDoc.animationState==cast(AnimationState)SacDoctorAnimationState.bounce){
@@ -19545,7 +19563,7 @@ bool updateSacDocCarry(B)(ref SacDocCarry!B sacDocCarry,ObjectState!B state){
 							auto creaturePositionScaleNumSouls=state.movingObjectById!((ref obj,spell,state)=>tuple(obj.position,obj.getScale,obj.sacObject.numSouls),()=>Tuple!(Vector3f,Vector2f,int).init)(creature,spell,state);
 							auto creaturePosition=creaturePositionScaleNumSouls[0], scale=creaturePositionScaleNumSouls[1], numSouls=creaturePositionScaleNumSouls[2];
 							auto creatureTarget=OrderTarget(TargetType.creature,creature,creaturePosition);
-							if(!spell.isApplicable(summarize(creatureTarget,side,state))||isNaN(creaturePosition.x)){
+							if(shrineDestroyed||!spell.isApplicable(summarize(creatureTarget,side,state))||isNaN(creaturePosition.x)){
 								sacDoc.kill(state);
 								return false;
 							}
@@ -19681,6 +19699,17 @@ void updateRitualVisuals(B)(ref Ritual!B ritual,ObjectState!B state){
 			}
 		}
 	}
+}
+
+// original (0x448512, sac doctors that carry a victim: 0x4494e0): a sacrifice is aborted once its caster is gone (not only dead), which
+// happens when a trigger teleports a wizard away. Different from the original, a desecration of an altar that has lost its wizard goes on
+// without its caster: otherwise an altar without an owner stays on the map if the caster leaves early, e.g. because speeches are skipped
+bool sacrificeAborted(B)(RitualType type,int caster,int shrine,ObjectState!B state){
+	if(!caster||state.isValidTarget(caster,TargetType.creature)) return false;
+	if(type!=RitualType.desecrate) return true;
+	auto side=state.staticObjectById!((ref obj,state)=>obj.side(state),()=>-1)(shrine,state);
+	auto owner=side==-1?null:state.getWizardForSide(side);
+	return side==-1||owner&&state.isValidTarget(owner.id,TargetType.creature);
 }
 
 bool stopRitual(B)(ref Ritual!B ritual,ObjectState!B state,bool targetDead=false){
@@ -19848,6 +19877,7 @@ bool startRitual(B)(RitualType type,int side,SacSpell!B spell,int caster,int shr
 	// original (0x465600): 0.48 ticks (1/60 s) of drain per point of maximum health
 	static assert(updateFPS==60);
 	if(type==RitualType.convert) ritual.drainLeft=48*cast(int)state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature)/100;
+	ritual.createdDuringCinematic=state.trig.cinematics;
 	state.addEffect(ritual);
 	setOccupied(shrine,true,state);
 	if(targetWizard) state.movingObjectById!((ref obj){ obj.creatureStats.effects.numDesecrations+=1; },(){})(targetWizard);
@@ -19876,6 +19906,7 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 		if(type==RitualType.convert||!targetDead||!isNaN(shrinePositionIsAltar[0].x)) shrinePosition=shrinePositionIsAltar[0];
 		auto isAltar=shrinePositionIsAltar[1];
 		if(isNaN(shrinePosition.x)) return ritual.stopRitual(state);
+		if(sacrificeAborted(type,caster,shrine,state)) return ritual.stopRitual(state);
 		foreach(id;sacDoctors){
 			if(state.movingObjectById!((ref obj)=>obj.creatureState.mode==CreatureMode.dying,()=>false)(id))
 				return ritual.stopRitual(state);
@@ -19936,7 +19967,8 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 							sacDoc.creatureState.mode=CreatureMode.moving;
 							sacDoc.setCreatureState(state);
 						}
-						if(!sacDoc.hasOrders(state)){
+						// (rituals go on during cinematics, only the start of a drain waits, see below)
+						if(!sacDoc.hasOrders(state)||sacDoc.creatureAI.order.command==CommandType.cinematicIdle){
 							auto ord=Order(CommandType.move,OrderTarget(TargetType.terrain,0,position));
 							ord.targetFacing=sacDoc.facingTowards(shrinePosition,state);
 							sacDoc.order(ord,state);
@@ -19980,7 +20012,9 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 						}
 					},(){})(id,k,shrinePosition,&ritual,state);
 				}
-				if(progress>=drainStart&&progress<drainEnd){
+				// original (0x448a3e): during cinematics no drain starts, unless the ritual itself was started during cinematics
+				if(progress==drainStart&&state.trig.cinematics&&!createdDuringCinematic) advance=false;
+				else if(progress>=drainStart&&progress<drainEnd){
 					// original (0x448190): while the target wizard is not alive, the drain counter is reset to 60 ticks on every
 					// tick, so the ritual stays in the drain until the wizard is gone; the drain then ends 60 ticks later and,
 					// as the wizard is gone, the ritual finishes (stage 97 -> 240: the victim is gibbed)

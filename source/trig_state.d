@@ -1380,6 +1380,10 @@ void giveResourceToMovingObject(B)(ref MovingObject!B obj,TrigResource resource,
 		case mana:
 			obj.giveMana(amount,state);
 			obj.creatureStats.mana=max(obj.creatureStats.mana,0.0f);
+			// A wizard loses its mana at the end of its death animation (0x4825ab). Different from the original, it keeps what triggers give it
+			// during the animation: in EV10 they revive Marduk for the last scene this way, but his longest animation outlasted them, so
+			// that only an invisible ghost was there
+			if(amount>0&&obj.isWizard&&obj.creatureState.mode==CreatureMode.dying) obj.creatureStats.effects.scriptedGhostMana+=amount;
 			break;
 		case health:
 			if(amount>0) obj.healOverTime(amount,obj.side,state);
@@ -1619,6 +1623,7 @@ void teleportByAction(B)(ref MovingObject!B obj,Vector3f position,ObjectState!B 
 	obj.position.z=state.getGroundHeight(position);
 	obj.creatureState.fallingVelocity=Vector3f(0.0f,0.0f,0.0f);
 	obj.stop(state);
+	obj.clearOrdersForScriptedTeleport(state);
 	animateTeleport(false,obj.hitbox,state);
 	fadeInCreature(obj,state);
 }
