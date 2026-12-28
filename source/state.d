@@ -9792,6 +9792,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			object.creatureStats.mana=min(object.creatureStats.effects.scriptedGhostMana,object.creatureStats.maxMana);
 			object.creatureStats.effects.scriptedGhostMana=0.0f;
 			object.frame=0;
+			object.creatureState.timer=0; // (casting leaves it negative, which would delay the first movement of the ghost)
 			object.animationState=AnimationState.corpseRise;
 			state.updateRenderModeLater(object.id);
 			break;
