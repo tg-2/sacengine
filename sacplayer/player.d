@@ -13,7 +13,7 @@ import dlib.math;
 import std.stdio, std.format, std.math: isNaN;
 import std.string, std.conv, std.algorithm, std.range, std.exception;
 import std.file: exists, rename, remove, readText, mkdirRecurse, append, fileWrite=write;
-import std.path: buildPath;
+import std.path: buildPath, baseName, extension, stripExtension;
 import std.datetime: Clock;
 import core.time, core.thread;
 import std.typecons: tuple;
@@ -230,7 +230,26 @@ final class Player{
 			}
 			w.formattedWrite("  %-3s %4.0f,%4.0f  %4.0f / %4.0f  %s%s\n",p.name,p.pos.x,p.pos.y,distance2D(p.pos,v.home),distance2D(p.pos,me.pos),owner,threat>0.0f?format("  UNDER ATTACK (strength %.0f)",threat):"");
 		}
-		w.put("\nenemies seen in the last 43 s:\n");
+		string godOf(int s){ // (the manaliths show it as well)
+			auto wizard=now.getWizardForSide(s);
+			if(!wizard) return "?";
+			God result=God.none; int most=0;
+			foreach(g;1..6){
+				int number=0;
+				foreach(entry;wizard.getSpells()) foreach(ref known;defaultSpells[g]) if(known.tag==entry.spell.tag){ number++; break; }
+				if(number>most){ most=number; result=cast(God)g; }
+			}
+			return text(result);
+		}
+		w.formattedWrite("\ngods: you %s",godOf(side));
+		foreach(s;0..cast(int)now.sid.sides.length){
+			if(s==side||now.sid.sides[s].state!=SideState.playing||now.getStance(side,s)!=Stance.enemy) continue;
+			auto wizard=now.getWizardForSide(s);
+			if(!wizard) continue;
+			w.formattedWrite(", %s (enemy) %s, level %d, will probably summon %s",sideName(s),godOf(s),wizard.level,
+				wizard.getSpells().filter!(e=>e.spell.type==SpellType.creature&&e.spell.tag!=SpellTag.manahoar&&e.level<=wizard.level&&taste(e.spell.tag)>=30.0f).map!(e=>tagName(e.spell.tag)).join(", "));
+		}
+		w.put("\n\nenemies seen in the last 43 s:\n");
 		bool[int] sides;
 		foreach(ref e;v.enemies.data) if(!e.wild) sides[e.side]=true;
 		foreach(s;sides.keys.sort){
@@ -285,7 +304,7 @@ final class Player{
 		else if(souls>lastArmySouls||lastArmySouls==-1) lastArmySouls=souls;
 	}
 	void readChat(){
-		void show(ref ChatMessage!B m){ log(format("chat, %s: %s",m.content.title.data,m.content.message.data),m.content.type==ChatMessageType.standard&&m.senderSlot!=lobby.controller.controlledSlot); }
+		void show(ref ChatMessage!B m){ log(format("chat, %s: %s",m.content.title.data,m.content.message.data),m.content.type.among(ChatMessageType.standard,ChatMessageType.observer)&&m.senderSlot!=lobby.controller.controlledSlot); }
 		auto network=lobby.network;
 		if(network){
 			auto data=network.networkState.chatMessages.messages.data;
@@ -337,6 +356,15 @@ final class Player{
 		foreach(t;__traits(allMembers,SpellTag)) if(__traits(getMember,SpellTag,t)==tag) return t;
 		return null;
 	}
+	string say(string line){ // (also possible for observers, and after the game)
+		auto text=line.strip["say".length..$].strip;
+		if(!text.length||text.length>200) return "say: 1 to 200 characters";
+		auto c=lobby.controller;
+		auto wizard=side==-1?null:now.getWizardForSide(side);
+		bool observing=!wizard||now.isDefeated(side)||!now.isValidTarget(wizard.id); // (chat as in the game: outside of the game state then)
+		c.addCommand(Command!B(observing?-1:side,makeChatMessage!B(c.controlledSlot,-1,ChatMessageType.standard,observing?options.name:playerName(side),text,now.frame)));
+		return null;
+	}
 	string give(string line,ref WarlordView!B v){ // answer
 		auto words=line.split;
 		if(!words.length) return null;
@@ -370,14 +398,9 @@ final class Player{
 				else{ goals.objective=WarlordObjective.hold; goals.id=0; goals.position=place; }
 				paused=false;
 				return format("goal: help, %s",where(goals.position));
+			case "leave": leaving=true; return "leaving";
 			case "stop": paused=true; return "the bot gives no more orders until the next goal or auto";
-			case "say":
-				auto text=line.strip["say".length..$].strip;
-				if(!text.length||text.length>200) return "say: 1 to 200 characters";
-				auto c=lobby.controller;
-				auto name=getSideName(c.controlledSide,now);
-				c.addCommand(Command!B(c.controlledSide,makeChatMessage!B(c.controlledSlot,-1,ChatMessageType.standard,name.length?name:"Claude",text,now.frame)));
-				return null;
+			case "say": return say(line);
 			case "attack","destroy","defend","build","hold","collect","convert","hunt","raid","guard": break;
 			default: return format("unknown goal: %s",words[0]);
 		}
@@ -416,18 +439,48 @@ final class Player{
 		auto answer=give(line,v);
 		log(format("order '%s'%s",line,answer.length?" -> "~answer:""));
 	}
-	void readOrders(ref WarlordView!B v){
-		if(later.length&&goals.objective==WarlordObjective.none&&!goals.raid&&!paused){ auto next=later[0]; later=later[1..$]; follow(next,v); }
+	string[] early, lobbyLines; // orders and chat messages from the time in the lobby
+	string[] takeOrders(){
 		auto name=buildPath(folder,"orders.txt");
-		if(!exists(name)) return;
+		if(!exists(name)) return null;
 		string content;
 		try{ auto taken=name~".taken"; rename(name,taken); content=readText(taken); remove(taken); } // (somebody may still be writing to it)
-		catch(Exception) return;
-		foreach(line;content.lineSplitter){
-			line=line.strip;
-			if(!line.length||line[0]=='#') continue;
+		catch(Exception) return null;
+		return content.lineSplitter.map!(l=>l.strip).filter!(l=>l.length&&l[0]!='#').map!(l=>l.idup).array;
+	}
+	// for observers, and for players who are out of the game: only chat and leaving
+	void readChatOrders(){
+		foreach(line;takeOrders){
+			auto command=line.split[0].toLower;
+			if(command=="leave") leaving=true;
+			auto answer=command=="leave"?"leaving":command=="say"?say(line):"not possible, only say TEXT and leave";
+			log(format("order '%s'%s",line,answer.length?" -> "~answer:""));
+		}
+	}
+	bool leaving=false;
+	int waitingSince=-1;
+	bool unfinished(string line,ref WarlordView!B v){ // the building at this place is still rising (or falling)
+		auto words=line.split;
+		Vector3f pos;
+		if(words.length!=2||!words[0].toLower.among("guard","build","defend","destroy","raid")||!parsePlace(words[1],pos)) return false;
+		bool place=false;
+		foreach(ref p;places) if(distance2D(p.pos,pos)<25.0f) place=true;
+		if(!place) return false;
+		foreach(ref s;v.sites.data) if(distance2D(s.pos,pos)<25.0f) return false;
+		return true;
+	}
+	void readOrders(ref WarlordView!B v){
+		bool waits=later.length&&unfinished(later[0],v)&&(waitingSince==-1||now.frame-waitingSince<20*updateFPS);
+		if(!waits) waitingSince=-1;
+		else if(waitingSince==-1) waitingSince=now.frame;
+		if(!waits&&later.length&&goals.objective==WarlordObjective.none&&!goals.raid&&!paused){ auto next=later[0]; later=later[1..$]; follow(next,v); }
+		auto orders=early~takeOrders; early=null;
+		foreach(line;orders){
 			auto parts=line.toLower.startsWith("say ")||line.toLower.startsWith("help ")?[line.idup]:line.idup.split(" then ");
-			if(!parts[0].split[0].toLower.among("say","make","bold","raids")) later=parts[1..$]; // (a new goal replaces the old ones)
+			if(!parts[0].split[0].toLower.among("say","make","bold","raids","leave")) { // (a new goal replaces the old ones)
+				later=parts[1..$];
+				if(unfinished(parts[0],v)){ later=parts; goals.objective=WarlordObjective.none; paused=false; log(format("order '%s' -> as soon as the building there is ready",parts[0])); continue; }
+			}
 			follow(parts[0],v);
 		}
 	}
@@ -452,6 +505,9 @@ final class Player{
 					if(!open){ goals.guard=0; if(goals.objective==WarlordObjective.hold) goals.objective=WarlordObjective.none; log("the guardian is there, or the manalith is lost"); }
 				}
 				if(lastReport==-1||s.frame-lastReport>=updateFPS){ lastReport=s.frame; noticeEvents(v); readChat(); report(v); }
+			}else{
+				readChatOrders();
+				if(s.frame-lastReport>=updateFPS){ lastReport=s.frame; readChat(); }
 			}
 			if(playing&&!paused){
 				Array!(Command!B) commands;
@@ -465,6 +521,7 @@ final class Player{
 		auto s=now;
 		if(lastReport!=-1&&s.frame-lastReport<updateFPS) return;
 		lastReport=s.frame;
+		readChatOrders();
 		readChat();
 		if(!places.length) s.eachBuilding!((ref Building!B b,ObjectState!B s,Player player,int* altars,int* founts){
 			if(b.isAltar) player.places~=Place(text("A",++*altars),b.position(s));
@@ -513,16 +570,55 @@ final class Player{
 	}
 	int[string] owners; bool[int] ghosts; int[int] armies; // (for the log of an observer)
 	int altars=0, founts=0;
-	bool gameOver(){
-		if(side==-1){ // observer: no enemies are left
-			auto s=now;
-			if(s.frame<10*updateFPS) return false;
-			foreach(i;0..cast(int)s.sid.sides.length) foreach(k;0..i)
-				if(s.sid.sides[i].state==SideState.playing&&s.sid.sides[k].state==SideState.playing&&s.getWizardForSide(i)&&s.getWizardForSide(k)&&s.getStance(i,k)==Stance.enemy) return lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost;
-			return true;
-		}
-		return side!=-1&&now.sid.sides[side].state!=SideState.playing||lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost;
+	bool gameOver(){ // no enemies are left (not only for this player)
+		auto s=now;
+		if(lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost) return true;
+		if(s.frame<10*updateFPS) return false;
+		foreach(i;0..cast(int)s.sid.sides.length) foreach(k;0..i)
+			if(s.sid.sides[i].state==SideState.playing&&s.sid.sides[k].state==SideState.playing&&s.getWizardForSide(i)&&s.getWizardForSide(k)&&s.getStance(i,k)==Stance.enemy) return false;
+		return true;
 	}
+	string match; // folder of this game, once it is over
+	void save(){
+		auto time=Clock.currTime();
+		match=buildPath(folder,"games",format("%04d-%02d-%02d-%02d-%02d",time.year,cast(int)time.month,time.day,time.hour,time.minute));
+		mkdirRecurse(match);
+		auto summary=statistics.summary(lobby.controller.state,&playerName);
+		fileWrite(buildPath(match,"summary.txt"),summary);
+		writeFile("summary.txt",summary);
+		fileWrite(buildPath(match,"decisions.txt"),statistics.decisions(lobby.controller.state,&playerName,&where));
+		saveRecording();
+		log("the match is in "~match,true);
+		saveLog();
+	}
+	void saveRecording(){
+		if(auto recording=lobby.controller.recording){
+			recording.finalize(lobby.controller.state.commands);
+			recording.save(recordTo.length?recordTo:buildPath(match,"game.rcp"),options.compressRecording);
+			recording.finalized=false; // (it goes on until this player leaves)
+		}
+	}
+	void saveLog(){
+		auto logName=buildPath(folder,"log.txt");
+		if(exists(logName)) fileWrite(buildPath(match,"log.txt"),readText(logName));
+	}
+	int team=-1; // in the lobby, -1: the smallest one once all others have chosen
+	bool wrongTeam(T)(ref T data,int own){
+		if(data.slots[own].observer) return false;
+		if(team!=-1) return data.slots[own].team!=team;
+		int[3] sizes=0;
+		foreach(i,ref slot;data.slots.data){
+			if(i==own||slot.observer||!slot.type.among(LobbySlotType.human,LobbySlotType.computer)) continue;
+			if(slot.team<0||slot.team>=sizes.length) return false;
+			sizes[slot.team]++;
+		}
+		int smallest=int.max, teams=0;
+		foreach(size;sizes) if(size){ smallest=min(smallest,size); teams++; }
+		if(teams<2) return false;
+		auto current=data.slots[own].team;
+		return current<0||current>=sizes.length||!sizes[current]||sizes[current]>smallest;
+	}
+	int stay=120; // seconds in the game after its end, to talk about it
 	void run(){
 		B.onLobbyChat=(string s)=>log("lobby chat: "~s,true);
 		bool closed=false;
@@ -530,7 +626,21 @@ final class Player{
 		B.onLobby=(LobbyView view){
 			if(!view.data||view.me<0) return;
 			auto slot=view.data.slotOf(view.me);
-			if(slot==-1||!view.data.slots[slot].notReady||B.lobbyActions.length) return; // (players are ready by themselves once they have the map)
+			if(slot==-1||B.lobbyActions.length) return;
+			foreach(line;takeOrders){ // (chat at once, everything else when the game starts)
+				if(line.toLower.startsWith("say ")) lobbyLines~=line["say ".length..$].strip;
+				else early~=line;
+			}
+			if(lobbyLines.length){
+				auto message=LobbyAction(LobbyActionType.chat);
+				foreach(char c;lobbyLines[0]) message.text~=c;
+				lobbyLines=lobbyLines[1..$];
+				if(view.allowed(message)) B.lobbyActions~=message;
+				return;
+			}
+			auto next=LobbyAction(LobbyActionType.nextTeam,slot);
+			if(wrongTeam(*view.data,slot)&&view.allowed(next)){ B.lobbyActions~=next; return; }
+			if(!view.data.slots[slot].notReady) return; // (players are ready by themselves once they have the map)
 			B.lobbyActions~=LobbyAction(LobbyActionType.toggleReady,slot);
 		};
 		lobby=new Lobby!B();
@@ -545,32 +655,26 @@ final class Player{
 		if(closed) return;
 		lobby.start(options);
 		log("the game has started",true);
-		int after=0;
-		while(true){
+		int after=0; bool out_=false;
+		while(!leaving){
 			lobby.controller.run();
 			if(lobby.controller.waitingOnNetwork||lobby.network&&!lobby.network.playing){ Thread.sleep(5.msecs); if(lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost) break; continue; }
 			if(now.frame%updateFPS==0) foreach(k;0..cast(int)now.sid.sides.length) playerName(k);
 			if(options.observer) observe();
 			else think();
-			statistics.update(now);
-			if(gameOver&&!after){ log(side==-1?"the game is over":format("the game is over: %s",now.sid.sides[side].state),true); after=now.frame; }
-			if(after&&now.frame-after>5*updateFPS) break;
+			if(!after) statistics.update(now);
+			if(!out_&&side!=-1&&now.sid.sides[side].state!=SideState.playing){ out_=true; log(format("the game is over for you: %s",now.sid.sides[side].state),true); }
+			if(gameOver&&!after){
+				after=max(1,now.frame);
+				log("the game is over",true);
+				save();
+				if(stay) log(format("still in the game for %d seconds, to talk (say TEXT, leave)",stay));
+			}
+			if(after&&(now.frame-after>stay*updateFPS||lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost)) break;
 			Thread.sleep(2.msecs);
 		}
-		auto time=Clock.currTime();
-		auto match=buildPath(folder,"games",format("%04d-%02d-%02d-%02d-%02d",time.year,cast(int)time.month,time.day,time.hour,time.minute));
-		mkdirRecurse(match);
-		if(auto recording=lobby.controller.recording){
-			recording.finalize(lobby.controller.state.commands);
-			recording.save(recordTo.length?recordTo:buildPath(match,"game.rcp"),options.compressRecording);
-		}
-		auto summary=statistics.summary(lobby.controller.state,&playerName);
-		fileWrite(buildPath(match,"summary.txt"),summary);
-		writeFile("summary.txt",summary);
-		fileWrite(buildPath(match,"decisions.txt"),statistics.decisions(lobby.controller.state,&playerName,&where));
-		auto logName=buildPath(folder,"log.txt");
-		if(exists(logName)) fileWrite(buildPath(match,"log.txt"),readText(logName));
-		log("the match is in "~match,true);
+		if(!match.length) save(); // (the connection was lost, or the player has left)
+		else{ saveRecording(); saveLog(); } // (with the chat after the game)
 	}
 }
 
@@ -598,13 +702,31 @@ int ask(string folder,string[] orders,int seconds){
 	return 0;
 }
 
+// the files of the game, whatever the case of their names is (the original game has e.g. "Char.wad", the engine looks for "char")
+void indexData(){
+	import std.file: dirEntries, SpanMode, isDir;
+	auto index(string folder,string prefix){
+		int number=0;
+		foreach(entry;dirEntries(folder,SpanMode.shallow)){
+			auto name=baseName(entry.name).stripExtension;
+			if(entry.isDir||icmp(extension(entry.name),".wad")!=0) continue;
+			wadManager.indexWAD(entry.name,buildPath(prefix,icmp(name,"daniel")==0?"Daniel":name.toLower));
+			number++;
+		}
+		return number;
+	}
+	int number=index("data","extracted");
+	foreach(entry;dirEntries("data",SpanMode.shallow)) if(entry.isDir&&icmp(baseName(entry.name),"local")==0) number+=index(entry.name,buildPath("extracted","local"));
+	writeln(number," files of the game");
+}
+
 int main(string[] args){
 	version(Windows){ import core.sys.windows.windows; SetConsoleOutputCP(CP_UTF8); }
 	Options options={ settings: { commit: commit } };
 	options.name="Claude";
 	options.slot=int.min;
 	string folder="claude";
-	string[] orders; int seconds=-1;
+	string[] orders; int seconds=-1, stay=120, team=-1;
 	God god=God.none;
 	foreach(opt;args[1..$]){
 		string value(string prefix){ return opt[prefix.length..$]; }
@@ -615,6 +737,8 @@ int main(string[] args){
 		else if(opt.startsWith("--folder=")) folder=value("--folder=");
 		else if(opt.startsWith("--commit=")) options.commit=value("--commit=");
 		else if(opt.startsWith("--record=")) options.recordingFilename=value("--record=");
+		else if(opt.startsWith("--stay=")) stay=value("--stay=").to!int;
+		else if(opt.startsWith("--team=")) team=value("--team=").to!int-1;
 		else if(opt.startsWith("--wait=")) seconds=value("--wait=").to!int;
 		else if(opt.startsWith("--zerotier=")) options.zerotierNetwork=value("--zerotier=").to!ulong(16);
 		else if(opt=="--observe") options.observer=true;
@@ -635,7 +759,7 @@ int main(string[] args){
 	options.wizard=cast(char[4])wizards[0];
 	options.enableParticles=false;
 	wadManager=new WadManager;
-	wadManager.indexWADs("data");
+	indexData();
 	initNTTData(true,options.voiceFolder,options.codePage);
 	import hotkeys_: initHotkeys;
 	initHotkeys();
@@ -644,6 +768,8 @@ int main(string[] args){
 	auto player=new Player;
 	player.options=options;
 	player.folder=folder;
+	player.stay=stay;
+	player.team=team;
 	player.recordTo=recordTo;
 	scope(exit) if(player.lobby&&player.lobby.network) player.lobby.network.shutdown();
 	player.run();
