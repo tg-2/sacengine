@@ -2197,9 +2197,9 @@ final class SacCursor(B){
 	B.Texture sparkleTexture;
 	B.Material sparkleMaterial;
 	B.Mesh[] sparkleMeshes;
-	enum numSparkleFrames=updateAnimFactor*2*4*4;
+	enum numSparkleFrames=updateAnimFactor*4*4;
 	B.Mesh getSparkleMesh(int frame){
-		return sparkleMeshes[frame/(2*updateAnimFactor)];
+		return sparkleMeshes[frame/updateAnimFactor];
 	}
 	this(){
 		textures[Cursor.normal]=B.makeInterfaceTexture(loadTXTR("extracted/main/MAIN.WAD!/curs.FLDR/Cnor.ICON"));
