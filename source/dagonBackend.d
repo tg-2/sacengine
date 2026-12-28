@@ -1490,9 +1490,10 @@ final class SacScene: Scene{
 		int slider=-1, sliderEnd=-1, numSliders=0;
 		foreach(i,ref element;elements){
 			if(i>=sliderEnd) slider=-1;
-			if(i>0&&element.type==.form.ElementType.form){ // (slider subform)
-				slider=min(numSliders++,cast(int)gameSettingsSliders.length-1);
+			if(i>0&&element.type==.form.ElementType.form){
 				sliderEnd=to!int(i)+1+element.numChildren;
+				slider=-1;
+				if(isGameSettingsSliderSubform(elements,i)&&numSliders<gameSettingsSliders.length) slider=cast(int)numSliders++;
 				continue;
 			}
 			dg(to!int(i),slider);

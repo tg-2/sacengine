@@ -155,7 +155,7 @@ struct LobbySettings{
 		if(options.synchronizeLevel) options.level=level;
 		if(options.synchronizeLevelBounds) options.minLevel=minLevel, options.maxLevel=maxLevel;
 		if(options.synchronizeSouls) options.souls=souls;
-		if(options.synchronizeXpRate) options.xpRate=xpRate;
+		if(options.synchronizeXpRate&&xpRate>=0.0f) options.xpRate=xpRate; // (xpRate==-1: up to each player, not a rate of -1)
 		options.friendlyFire=friendlyFire;
 		options.collectAlliedSouls=collectAlliedSouls;
 		options.alwaysGib=alwaysGib;
@@ -423,6 +423,40 @@ void findAltars(B)(ref Array!bool altars,int numSlots,ref Options options){
 		stderr.writeln("warning: failed to find the altars of the map (",e.msg,")");
 		altars.data[]=true;
 	}
+}
+
+enum maxMapSlots=32; // (sides)
+// game slots implied by a map's altars: the last slot with an altar plus one (slots between altars stay, locked); -1 if unknown
+int gameSlotsFromAltars(const(bool)[] altars){
+	int numSlots=0;
+	foreach(i,a;altars) if(a) numSlots=to!int(i)+1;
+	return numSlots>0&&numSlots<maxMapSlots?numSlots:-1;
+}
+int mapGameSlots(B)(ref Options options){
+	if(options.gameMode==GameMode.scenario||!options.map.length) return -1;
+	Array!bool altars;
+	findAltars!B(altars,maxMapSlots,options);
+	return gameSlotsFromAltars(altars.data);
+}
+// local file of the host's map by content hash: the current local map, the host's path with local separators, or
+// maps/<file name>. Returns the path of the best candidate (matching hash first) and its hash in localHash (0: none found).
+string findLocalMap(string currentMap,string hostMap,int hostHash,out int localHash){
+	localHash=0;
+	import std.file: exists;
+	import std.path: baseName, buildPath;
+	version(Windows){ auto localHostMap=hostMap; }else{ auto localHostMap=hostMap.replace("\\","/"); }
+	string[] candidates;
+	foreach(candidate;[currentMap,localHostMap,buildPath("maps",baseName(localHostMap))])
+		if(candidate.length&&!candidates.canFind(candidate)) candidates~=candidate;
+	string best;
+	bool haveHash=false;
+	foreach(candidate;candidates){
+		if(!exists(candidate)) continue;
+		auto hash=mapFileHash(candidate);
+		if(!haveHash){ best=candidate; localHash=hash; haveHash=true; }
+		if(hash==hostHash){ localHash=hash; return candidate; }
+	}
+	return best;
 }
 
 // maps that the host can choose in the lobby: those of --map-list, else those directly in the folder maps (as the original), by name
@@ -977,13 +1011,10 @@ class Lobby(B){
 				if(!network.waitingOnData&&!network.hasMapData){
 					auto mapName=network.hostSettings.map;
 					network.updateSetting!"map"(mapName);
-					auto hash=network.hostSettings.mapHash;
-					version(Windows){}else mapName=mapName.replace("\\","/"); // hack
-					import std.file: exists;
-					if(exists(mapName)){
-						options.map=mapName; // (loaded when the game starts)
-						options.mapHash=mapFileHash(mapName);
-					}
+					int localHash=0;
+					auto localMap=findLocalMap(options.map,mapName,network.hostSettings.mapHash,localHash);
+					if(localMap) options.map=localMap; // (local file of this map, if one was found)
+					options.mapHash=localHash; // (0 when none found: never advertise a stale hash from another map or lobby)
 					network.updateSetting!"mapHash"(options.mapHash);
 					network.updateStatus(PlayerStatus.mapHashed);
 				}
@@ -1008,15 +1039,10 @@ class Lobby(B){
 		//writeln(50);
 		if(options.refuseGreenSouls)
 			enforce(network.settings.refuseGreenSouls,"host attempted to override --refuse-green-souls");
-		auto localMapName=options.map;
-		options.settings=network.settings;
-		version(Windows){
-			if(localMapName!=options.map) localMapName=options.map;
-		}else{
-			auto networkMapName=options.map.replace("\\","/");
-			if(localMapName.replace("\\","/")!=networkMapName) localMapName=networkMapName;
-		}
+		auto localMapName=options.map, localMapHash=options.mapHash; // (this player's verified local copy, not the host's path)
+		options.settings=network.settings; // (Options aliases settings: also overwrites options.map and options.mapHash)
 		options.map=localMapName;
+		options.mapHash=localMapHash;
 		slot=network.slot;
 		if(!isHost) network.updateStatus(PlayerStatus.pendingGameInit); // TODO: tie this to thumbs up
 		return true;
@@ -1218,7 +1244,7 @@ class Lobby(B){
 			with(LobbyState)
 			if(state.among(synched,commitHashReady,waitingForClients,readyToLoad,readyToStart)){
 				if(!synchronizeSettings(options)){
-					if(!isHost&&lobbyFollowed&&!gameStarting) followLobby(options); // (the host changed the map, this player hashes or gets it)
+					if(!isHost&&!gameStarting) followLobby(options); // (show the lobby and map download progress also before the first map hash is ready; also when the host changes the map)
 					return false;
 				}
 			}
@@ -1431,9 +1457,11 @@ class Lobby(B){
 		assert(isHost&&!lobbyInitialized);
 	}do{
 		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
-		data.slots.length=max(network&&!options.observer?1:0,options.numSlots);
-		data.gameSlots=to!int(data.slots.length);
+		int mapSlots=mapGameSlots!B(options); // (a map already chosen before entering the lobby sets the game slots just like /map)
+		data.gameSlots=mapSlots>0?mapSlots:max(network&&!options.observer?1:0,options.numSlots);
+		data.slots.length=max(network&&!options.observer?1:0,data.gameSlots);
 		data.maxSlots=maxLobbySlots(data.gameSlots,options);
+		if(mapSlots>0) options.numSlots=data.gameSlots;
 		data.map.assign(options.map);
 		data.settings=LobbySettings(options,!!network);
 		findAltars!B(data.altars,data.gameSlots,options);
@@ -1516,7 +1544,6 @@ class Lobby(B){
 		return name.length?name:"Anonymous";
 	}
 	// the host changes the map (/map): the slots of the game follow the slots of the new map that have an altar
-	enum maxMapSlots=32; // (sides)
 	void changeMap(string map,ref Options options)in{
 		assert(isHost);
 	}do{
@@ -1526,11 +1553,8 @@ class Lobby(B){
 			network.changeMap(options.map,options.mapHash,mapData);
 		}
 		data.map.assign(map);
-		Array!bool altars;
-		findAltars!B(altars,maxMapSlots,options);
-		int numSlots=0;
-		foreach(i;0..altars.length) if(altars[i]) numSlots=to!int(i)+1;
-		if(numSlots>0&&numSlots<maxMapSlots){ // (otherwise the altars are not known)
+		int numSlots=mapGameSlots!B(options);
+		if(numSlots>0){ // (otherwise the altars are not known)
 			data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
 			options.numSlots=numSlots;
 		}
@@ -2051,8 +2075,8 @@ class Lobby(B){
 				data.applyRules();
 			}
 		}
-		import std.path: baseName;
-		auto mapFilename=baseName(options.map)==baseName(data.map.data)?options.map:null; // (preview: only once this player has the map)
+		import std.file: exists;
+		auto mapFilename=options.map.length&&options.mapHash!=0&&options.mapHash==network.hostSettings.mapHash&&exists(options.map)?options.map:null; // (preview: only a verified local copy of this player's map)
 		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,mapFilename));
 	}
 	// the host can start the game once no player in a slot is still connecting or downloading the map

@@ -1002,11 +1002,30 @@ final class SacFormPicture(B){
 		}
 		return pictures[tag]=texture;
 	}
-	static B.Texture[string] mapPreviews;
+	static struct MapPreviewCache{
+		B.Texture texture;
+		bool fileExists;
+		ulong size;
+		import std.datetime: SysTime;
+		SysTime modified;
+	}
+	static MapPreviewCache[string] mapPreviews;
 	static B.Texture mapPreview(string filename){ // (null: the map has no preview)
-		if(auto r=filename in mapPreviews) return *r;
+		// (also cache "no preview", but not permanently for a file that was missing or replaced meanwhile, e.g. downloaded after joining)
+		import std.file: exists, getSize, getTimes;
+		bool fileExists=exists(filename);
+		ulong size=0;
+		import std.datetime: SysTime;
+		SysTime modified;
+		if(fileExists){
+			SysTime accessTime;
+			try{ size=getSize(filename); getTimes(filename,accessTime,modified); }
+			catch(Exception e){ fileExists=false; }
+		}
+		if(auto r=filename in mapPreviews)
+			if((*r).fileExists==fileExists&&(!fileExists||(*r).size==size&&(*r).modified==modified)) return (*r).texture;
 		B.Texture texture=null;
-		try{
+		if(fileExists) try{
 			import loading: mapPreviewRGB, mapPreviewSize;
 			if(auto rgb=mapPreviewRGB(filename)){
 				import dlib.image: image;
@@ -1018,7 +1037,8 @@ final class SacFormPicture(B){
 			import std.stdio: stderr;
 			stderr.writeln("warning: failed to load map preview (",e.msg,")");
 		}
-		return mapPreviews[filename]=texture;
+		mapPreviews[filename]=MapPreviewCache(texture,fileExists,size,modified);
+		return texture;
 	}
 }
 
@@ -1053,6 +1073,17 @@ bool setKnobPosition(ref ElementState element,float position){
 	if(position==element.knobPosition) return false;
 	element.knobPosition=position;
 	return true;
+}
+
+// whether the subform at index (as flattened by sacFormInstance, index > 0) is a game settings slider subform: those
+// contain the slider control "dils" (reversed "slid"); other subforms in the form are not settings sliders
+bool isGameSettingsSliderSubform(const(ElementState)[] elements,size_t index){
+	if(index>=elements.length||elements[index].type!=ElementType.form) return false;
+	size_t end=index+1+elements[index].numChildren;
+	if(end>elements.length) end=elements.length;
+	foreach(j;index+1..end)
+		if(elements[j].type==ElementType.slider&&elements[j].id=="dils") return true;
+	return false;
 }
 // slider: moves the knob by a number of steps (by tenths without steps)
 bool moveKnob(ref ElementState element,int steps){

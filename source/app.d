@@ -1002,7 +1002,7 @@ int run(string[] args){
 					recordingSaved=true;
 				}
 				if(lobby&&lobby.network) lobby.network.shutdown();
-				if(lobby) lobby.data.settings.persist(*activeOptions);
+				if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)) lobby.data.settings.persist(*activeOptions);
 				lobby=null;
 				if(!campaignMap) campaign=null; // (otherwise the next mission follows)
 				B.setRestartGame(null,null);

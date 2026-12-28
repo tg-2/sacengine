@@ -3315,7 +3315,7 @@ final class Network(B){
 		mapData.length=data.length;
 		mapData.data[]=data[];
 		foreach(i,ref player;players.data)
-			if(i!=me&&player.status.among(PlayerStatus.mapHashed,PlayerStatus.pendingGameInit))
+			if(i!=me&&player.status.among(PlayerStatus.mapHashed,PlayerStatus.pendingGameInit,PlayerStatus.waitingOnData))
 				requestStatusUpdate(cast(int)i,PlayerStatus.commitHashReady);
 		updateStatus(PlayerStatus.commitHashReady);
 	}
@@ -3346,7 +3346,7 @@ final class Network(B){
 			}
 			return mapHashed;//&&requiredAndActivePlayers.all!((ref p)=>p.settings.map==name&&p.settings.mapHash==hash);
 		}else{
-			if(settings.map!=hostSettings.map){ // (the host changed the map in the lobby: this player hashes the new one first, data of the old one is dropped)
+			if(settings.map.replace("\\","/")!=name.replace("\\","/")){ // (the host changed the map in the lobby: this player hashes the new one first, data of the old one is dropped)
 				clearMapData();
 				return false;
 			}
@@ -3357,24 +3357,25 @@ final class Network(B){
 				static assert(typeof(crc32).sizeof==int.sizeof);
 				if(*cast(int*)&crc32==hash){
 					import std.path: buildPath, baseName, setExtension;
-					version(Windows){}else name=name.replace("\\","/"); // hack
-					name=buildPath("maps",baseName(name));
+					auto localName=name;
+					version(Windows){}else localName=localName.replace("\\","/"); // hack
+					auto downloadPath=buildPath("maps",baseName(localName)); // local file, not the host's path (which need not exist here)
 					import file=std.file: exists, rename;
-					if(file.exists(name)){
+					if(file.exists(downloadPath)){
 						import std.format:format;
-						auto newName=setExtension(name,format(".%08x.scp",settings.mapHash));
-						file.rename(name,newName);
-						stderr.writeln("existing map '",name,"' moved to '",newName,"'");
+						auto newName=setExtension(downloadPath,format(".%08x.scp",settings.mapHash));
+						file.rename(downloadPath,newName);
+						stderr.writeln("existing map '",downloadPath,"' moved to '",newName,"'");
 						stderr.flush();
 					}
-					mapData.data.toFile(name);
-					stderr.writeln("downloaded map '",name,"'");
+					mapData.data.toFile(downloadPath);
+					stderr.writeln("downloaded map '",downloadPath,"'");
 					stderr.flush();
-					if(load!is null) load(name);
+					if(load!is null) load(downloadPath);
 				}
 				clearMapData();
 			}
-			return mapHashed&&settings.map==name&&settings.mapHash==hash;
+			return mapHashed&&settings.map.replace("\\","/")==name.replace("\\","/")&&settings.mapHash==hash;
 		}
 	}
 	void load(int i)in{
