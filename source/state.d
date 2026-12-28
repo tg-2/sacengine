@@ -16325,6 +16325,9 @@ bool useAbility(B)(ref MovingObject!B object,SacSpell!B ability,OrderTarget targ
 		case SpellTag.devour:
 			return shoot();
 		case SpellTag.webPull,SpellTag.cagePull:
+			// original: a target with a shield is refused at the start of the ability (and by every pull, see updatePull),
+			// not only when the order is given: the caster may still have to walk, or the order was queued
+			if(!object.creatureState.mode.isUsingAbility&&!object.creatureState.mode.isPulling&&!object.checkAbility(ability,target,state)) return false;
 			return shoot();
 		case SpellTag.stickyBomb:
 			return shoot();
