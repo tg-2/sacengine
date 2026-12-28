@@ -5652,7 +5652,6 @@ final class SacScene: Scene{
 	override void onLogicsUpdate(Duration dt){
 		assert(dt==1.seconds/60);
 		updateHUD(dt);
-		updateMouseSparkles();
 		if(!state) mouse.frame+=1;
 
 		if(state&&camera.target){
@@ -6620,23 +6619,45 @@ final class SacScene: Scene{
 			default: assert(target.location!=TargetLocation.scene); break;
 		}
 	}
-	void addMouseSparkle(){
+	void addMouseSparkle(Vector2f position,int frame){
+		if(frame>=SacCursor!DagonBackend.numSparkleFrames) return;
 		auto size=options.cursorSize;
 		float scale=size==-1?32*info.hudScaling:size;
 		import std.random:uniform;
 		auto offset=scale*Vector2f(uniform(-0.25f,0.25f),uniform(-0.25f,0.25f));
-		info.mouseSparkles~=RenderInfo!DagonBackend.MouseSparkle(mouse.x+offset.x,mouse.y+offset.y);
+		info.mouseSparkles~=RenderInfo!DagonBackend.MouseSparkle(position.x+offset.x,position.y+offset.y,frame);
 	}
-	void updateMouseSparkles(){
+	// sparkles behind the moving mouse, as in the original (Sacrifice.exe 0x406430, 0x406d80): in each game tick (1/60 s) in which
+	// the mouse moves, a sparkle appears with a chance of 1/4 outside of the game (0x40abdc) and 1/2 in the X-menu (0x461858)
+	long mouseSparkleRemainder=0; // (hnsecs times 60)
+	Vector2f lastSparklePosition;
+	bool hasLastSparklePosition=false;
+	void updateMouseSparkles(Duration dt){
+		mouseSparkleRemainder+=dt.total!"hnsecs"*60;
+		enum tick=10_000_000L;
+		auto allTicks=mouseSparkleRemainder/tick;
+		if(allTicks<=0) return;
+		mouseSparkleRemainder-=allTicks*tick;
+		auto ticks=cast(int)min(allTicks,60);
 		for(int i=0;i<info.mouseSparkles.length;){
-			if(++info.mouseSparkles[i].frame>=SacCursor!DagonBackend.numSparkleFrames){
+			if((info.mouseSparkles[i].frame+=ticks)>=SacCursor!DagonBackend.numSparkleFrames){
 				swap(info.mouseSparkles[i],info.mouseSparkles[$-1]);
 				info.mouseSparkles.length=info.mouseSparkles.length-1;
 			}else i++;
 		}
+		auto position=Vector2f(mouse.x,mouse.y), last=lastSparklePosition;
+		auto moved=hasLastSparklePosition&&(position.x!=last.x||position.y!=last.y);
+		lastSparklePosition=position;
+		hasLastSparklePosition=true;
+		int rarity=!state?4:mouse.status==MouseStatus.xmenu&&!mouse.dragging?2:0;
+		if(!moved||!rarity) return;
+		import std.random:uniform;
+		foreach(i;0..ticks) // (distributed over the way of the mouse since the last update)
+			if(uniform(0,rarity)==0)
+				addMouseSparkle(last+(position-last)*(float(i)/ticks),ticks-i);
 	}
 	void updateCursor(Duration dt){
-		updateMouseSparkles();
+		updateMouseSparkles(dt);
 		updateMouseTarget();
 		auto otarget=OrderTarget(mouse.target);
 		if(mouse.dragging) mouse.cursor=Cursor.drag;
@@ -6647,11 +6668,6 @@ final class SacScene: Scene{
 				break;
 			case MouseStatus.xmenu:
 				mouse.cursor=Cursor.normal;
-				if(eventManager.mouseRelX||eventManager.mouseRelY){
-					import std.random:uniform;
-					if(uniform(0,2)==0)
-						addMouseSparkle();
-				}
 				if(options.xmenu) updateXmenu();
 				break;
 			case MouseStatus.rectangleSelect:
