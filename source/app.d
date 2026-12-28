@@ -957,7 +957,16 @@ int run(string[] args){
 				setMultiplayerConnection(false);
 				return joinFromMainMenu(address,multiplayerOptions);
 			},
-			cancelJoin: (){ abortJoining(multiplayerOptions); },
+			cancelJoin: (){
+				abortJoining(multiplayerOptions);
+				if(!lobby) return;
+				// already joined, but the lobby is not shown yet (e.g. the map is on its way): leave it, otherwise this player stays in the
+				// lobby of the others and cannot join another one
+				if(lobby.network) lobby.network.shutdown();
+				lobby=null;
+				B.setLobbyNetwork(null,-1);
+				B.setRestartGame(null,null);
+			},
 			// Internet: a dedicated server (see internet.d), its games are joined (and hosted) through it
 			connectInternet: options.server.length?(){
 				import secure: KeyPair;
