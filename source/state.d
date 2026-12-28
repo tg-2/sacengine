@@ -34844,6 +34844,7 @@ final class Sides(B){
 		foreach(i,side;sides) if(auto r=dg(i,side)) return r;
 		return 0;
 	}
+	SideColor color(int side){ return sides[side].color; }
 	Color4f sideColor(int side){
 		auto c=sideColors[sides[side].color];
 		if(side==31) static foreach(i;0..3) c[i]*=0.5f;
@@ -37338,6 +37339,7 @@ final class GameState(B){
 	void replaceState(scope ubyte[] serialized){ .replaceState(states,commands,serialized); }
 	void replaceState(ObjectState!B replacement){ .replaceState(states,replacement); }
 
+	// the slots by the color of their side (white, blue, green, yellow, ...; most maps, but not all, have their sides in this order)
 	int canonicalSlotOrder(int index){
 		if(index<0||index>=32) return index;
 		int[32] slotIndices=-1;
@@ -37346,7 +37348,13 @@ final class GameState(B){
 			if(slots[i].controlledSide!=-1)
 				slotIndices[numRelevant++]=i;
 		if(index>=numRelevant) return index;
-		sort!((i,j)=>slots[i].controlledSide<slots[j].controlledSide)(slotIndices[0..numRelevant]);
+		auto sides=current.sides;
+		bool less(int i,int j){
+			auto a=slots[i].controlledSide, b=slots[j].controlledSide;
+			auto c=sides.color(a), d=sides.color(b);
+			return c!=d?c<d:a<b;
+		}
+		sort!less(slotIndices[0..numRelevant]);
 		return slotIndices[index];
 	}
 
