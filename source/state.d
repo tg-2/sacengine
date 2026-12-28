@@ -325,7 +325,7 @@ struct CreatureState{
 	auto rotationSpeedLimit=float.infinity; // for xy-plane only, in radians _per frame_
 	auto rotationSpeedCurrent=0.0f; // signed, in radians _per frame_
 	auto pitchingSpeedLimit=float.infinity; // _in radians _per frame_
-	int timer; // used for: constraining revive time to be at least 5s, time until casting finished
+	int timer; // used for: constraining revive time to be at least 5s, time until casting finished, time until a thrown flying creature may recover
 	int timer2; // used for: time until incantation finished, corpse particle emitter handle
 	int tumbleAttackerSide=-1; // side that caused tumbling state
 }
@@ -9862,6 +9862,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 					object.animationState=sacObject.hasFlyDamage?AnimationState.flyDamage:AnimationState.hover;
 					break;
 				case CreatureMovement.tumbling:
+					if(sacObject.canFly&&!sacObject.mustFly) object.creatureState.timer=tumbleCheckFrames;
 					if(!object.animationState.among(AnimationState.knocked2Floor,AnimationState.getUp) && !object.isSacDoctor){
 						object.frame=0;
 						object.animationState=AnimationState.stance1;
@@ -10573,6 +10574,8 @@ bool damageStun(B)(ref MovingObject!B object, Vector3f attackDirection, ObjectSt
 bool isImmovable(B)(ref MovingObject!B object){
 	return object.sacObject.hasGhostAbility||object.creatureStats.effects.ghost;
 }
+enum tumbleCheckFrames=17*updateFPS/60; // original: 60 ticks per second
+enum minTumbleSpeed=6.0f; // original: (0.1 per tick)^^2=0.01 (0x4bfad8)
 bool canCatapult(B)(ref MovingObject!B object){
 	return object.creatureState.mode.canCatapult&&!object.isImmovable;
 }
@@ -17488,8 +17491,18 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			auto fasterStandupTimes=state.fasterStandupTimes;
 			auto immobilized=object.creatureStats.effects.immobilized;
 			with(AnimationState) assert(immobilized||object.isSacDoctor||object.animationState.among(stance1,knocked2Floor,falling,tumble,hitFloor,getUp,damageFront,damageRight,damageBack,damageLeft,damageTop,flyDamage));
-			if(object.creatureState.movement==CreatureMovement.tumbling&&object.creatureState.fallingVelocity.z<=0.0f){
-				if(sacObject.canFly && !immobilized){
+			bool recovers=false;
+			if(object.creatureState.movement==CreatureMovement.tumbling&&sacObject.canFly&&!immobilized){
+				// original: a creature that has been in the air for more than 15 ticks starts to fall (0x45a8b0). In the next tick,
+				// it either starts to tumble until it hits the ground, or it recovers if it can fly. This depends only on its
+				// horizontal speed (CreatureCheckTumble 0x455760). Creatures that must fly have no falling states (ofly.FSMC).
+				bool checkTumble=!sacObject.mustFly&&object.creatureState.timer>0&&--object.creatureState.timer==0;
+				recovers=checkTumble&&object.creatureState.fallingVelocity.xy.lengthsqr<=minTumbleSpeed^^2||
+					object.creatureState.fallingVelocity.z<=0.0f&&(sacObject.mustFly||
+						object.animationState!=AnimationState.tumble&&object.creatureState.fallingVelocity.xy==Vector2f(0.0f,0.0f));
+			}
+			if(object.creatureState.movement==CreatureMovement.tumbling&&(recovers||object.creatureState.fallingVelocity.z<=0.0f)){
+				if(recovers){
 					object.creatureState.movement=CreatureMovement.flying;
 					object.frame=0;
 					object.animationState=AnimationState.hover;
