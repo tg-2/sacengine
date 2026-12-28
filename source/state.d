@@ -34791,6 +34791,14 @@ final class Sides(B){
 	private uint existingSides=1u<<neutralSide;
 	private int[32] scenarioSides=-1;
 	private int[32] multiplayerSides=-1;
+	private int[32] slots=-1; // (set by initGame)
+
+	SideColor color(int side){ return sides[side].color; }
+	int slotOfSide(int side){ return 0<=side&&side<32?slots[side]:-1; } // (-1: nobody controls it)
+	void setSlots(scope SlotInfo[] slots){
+		this.slots[]=-1;
+		foreach(i,ref slot;slots) if(0<=slot.controlledSide&&slot.controlledSide<32) this.slots[slot.controlledSide]=cast(int)i;
+	}
 
 	this(Side[] sids...){
 		static int num=0;
@@ -36761,6 +36769,7 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 		if(0<=wiz.side&&wiz.side<32) // TODO: support?
 			altarSides|=1<<wiz.side;
 	}
+	state.sides.setSlots(slots.data);
 	foreach(ref side;state.sid.sides.data){
 		side.damageFactor=gameInit.damageFactor;
 		if(side.sideType!=SideType.human) side.damageFactor*=gameInit.botDamageFactor;

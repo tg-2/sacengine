@@ -16,7 +16,7 @@ import bots.shiny: SideType;
 import ntts: Creature;
 import animations: AnimationState;
 import dlib.math, dlib.math.portable;
-import std.algorithm: among, canFind, min, max;
+import std.algorithm: among, canFind, max, min, move, startsWith;
 private alias SpellType=sacspell.SpellType; // (conflicts with spells.SpellType)
 
 enum WarlordMode{
@@ -919,9 +919,12 @@ void planWarlord(B)(ref WarlordAI ai,ref WarlordGoals goals,ObjectState!B state,
 void think(B)(ref WarlordAI ai,ObjectState!B state,int side,Array!(Command!B)* commands=null,WarlordGoals* goals=null){
 	WarlordView!B v;
 	v.commands=commands;
+	WarlordGoals called;
+	if(goals) called=*goals;
 	v.goals=goals;
 	v.collect(ai,state,side);
 	if(!v.present) return;
+	if((!goals||goals.objective==WarlordObjective.none)&&v.listen(ai,state,called)) v.goals=&called;
 	ai.chooseMode(v,state);
 	ai.planTeleport(v,state);
 	v.hunting=ai.objective==WarlordObjective.hunt;
@@ -945,7 +948,227 @@ void think(B)(ref WarlordAI ai,ObjectState!B state,int side,Array!(Command!B)* c
 	v.useAbilities(ai,state);
 	ai.commandSquads(v,state);
 	ai.commandArmy(v,state);
+	v.talk(ai,state);
 }
+
+// ---- short messages to and from allies ----
+// (there is no memory for them: what was said is in the messages of the game)
+
+private enum{
+	talkGap=7,       // seconds between messages
+	callTime=45,     // for this many seconds, the bot does what an ally asks for
+	holdTimeCalled=15, // (or stays somewhere)
+	answerFrames=45, // before the answer
+}
+
+// everybody on the side of the bot who is in the game, never the enemies or observers
+int allySlots(B)(ref WarlordView!B v,ObjectState!B state){
+	int slots=0;
+	foreach(side;0..32){
+		auto slot=state.sides.slotOfSide(side);
+		if(0<=slot&&slot<31&&(side==v.side||state.getStance(v.side,side)==Stance.ally)) slots|=1<<slot;
+	}
+	return slots;
+}
+bool hasHumanAlly(B)(ref WarlordView!B v,ObjectState!B state){ // (bots do not talk to each other)
+	foreach(side;0..32)
+		if(side!=v.side&&state.sides.slotOfSide(side)!=-1&&state.sideType(side)==SideType.human&&state.getStance(v.side,side)==Stance.ally&&state.sid.sides[side].state==SideState.playing) return true;
+	return false;
+}
+
+void tell(B)(ref WarlordView!B v,ObjectState!B state,string text,int pause,int gap=talkGap){
+	auto slot=state.sides.slotOfSide(v.side);
+	if(slot==-1) return;
+	foreach_reverse(ref m;state.obj.opaqueObjects.chatMessages.messages.data){
+		if(state.frame-m.startFrame>=max(pause,gap)*updateFPS) break;
+		if(m.senderSlot!=slot||m.content.type!=ChatMessageType.standard) continue;
+		if(state.frame-m.startFrame<gap*updateFPS||m.content.message.data==text) return;
+	}
+	auto message=makeChatMessage!B(slot,v.allySlots(state),ChatMessageType.standard,getSideName(v.side,state),text,state.frame);
+	if(v.commands) *v.commands~=Command!B(v.side,move(message));
+	else sendChatMessage(move(message),state);
+}
+
+bool isWordCharacter(char c){ return c>='a'&&c<='z'||c>='0'&&c<='9'||c>127; }
+string shortName(B)(int side,ObjectState!B state){ // "Tree-Hugger" is "tree"
+	import std.string: toLower;
+	auto name=getSideName(side,state).toLower;
+	size_t end=0;
+	while(end<name.length&&isWordCharacter(name[end])) end++;
+	return end>=2?name[0..end]:name;
+}
+string colorName(B)(int side,ObjectState!B state){ // ("you can dess green")
+	import std.conv: text;
+	return text(state.sides.color(side));
+}
+// as players call the places: "my altar", "tg's altar lith", "mid lith"
+string spoken(B)(ref WarlordView!B v,Vector3f pos,ObjectState!B state,int listener=-1){
+	string best="?";
+	float distance=noDistance;
+	auto middle=Vector3f(0.0f,0.0f,0.0f);
+	int altars=0;
+	foreach(ref s;v.sites.data) if(s.altar){
+		middle+=s.pos;
+		altars++;
+		auto d=distance2D(s.pos,pos);
+		if(d<distance){ distance=d; best=s.own?"my altar":s.side==listener?"your altar":shortName(s.side,state)~"'s altar"; }
+	}
+	if(distance<20.0f) return best;
+	if(altars>2&&distance>200.0f&&distance2D(middle*(1.0f/altars),pos)<150.0f) return "mid lith";
+	return best~" lith";
+}
+
+void talk(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state){
+	if(state.frame%updateFPS>=thinkPeriod||!v.hasHumanAlly(state)) return;
+	if(v.self.ghost){ v.tell(state,"im dead",40,0); return; }
+	if(v.homeDesecrated) v.tell(state,"they dess me, help",30,2);
+	if(ai.teleportSite) foreach(ref s;v.sites.data) if(s.component==ai.teleportSite) v.tell(state,"i tp to "~v.spoken(s.pos,state),20,2);
+	if(state.frame-ai.objectiveFrame>=updateFPS) with(WarlordObjective) foreach(ref s;v.sites.data){
+		if(s.id!=ai.objectiveId) continue;
+		if(ai.objective==defend&&s.threat>raidThreat&&distance2D(s.pos,v.self.pos)>60.0f) v.tell(state,"they are at "~v.spoken(s.pos,state)~", i go",45);
+		if(ai.objective==siege) v.tell(state,v.desecrating?"i dess "~shortName(s.side,state):"going for "~v.spoken(s.pos,state)~", come",60);
+	}
+	foreach(ref s;v.sites.data){ // somebody else has to do it
+		if(!s.own&&!s.ally||s.threat<4.0f*raidThreat||s.id==ai.objectiveId||distance2D(s.pos,v.self.pos)<120.0f) continue;
+		v.tell(state,"they are at "~v.spoken(s.pos,state)~(s.own?", can you def?":""),60,10);
+	}
+	if(v.battle&&v.localEnemy>400.0f&&v.pressure>1.6f*v.localOwn) v.tell(state,"need help at "~v.spoken(v.self.pos,state),40);
+}
+
+// the last call of a human ally: "help", "def mid", "they are at altar lith", "go back", "stay", "attack tg"
+bool listen(B)(ref WarlordView!B v,ref WarlordAI ai,ObjectState!B state,ref WarlordGoals called){
+	auto own=state.sides.slotOfSide(v.side);
+	if(own==-1||v.self.ghost) return false;
+	bool answered=false, refused=false;
+	foreach_reverse(ref m;state.obj.opaqueObjects.chatMessages.messages.data){
+		auto age=state.frame-m.startFrame;
+		if(age>callTime*updateFPS) break;
+		if(m.content.type!=ChatMessageType.standard) continue;
+		if(m.senderSlot==own){
+			if(m.content.message.data.startsWith("ok")) answered=true;
+			if(m.content.message.data.startsWith("cant")) refused=true;
+			continue;
+		}
+		if(m.senderSlot<0||!m.visibleToSlot(own,state)) continue;
+		int from=-1;
+		foreach(side;0..32) if(side!=v.side&&state.sides.slotOfSide(side)==m.senderSlot) from=side;
+		if(from==-1||state.sideType(from)!=SideType.human||state.getStance(v.side,from)!=Stance.ally) continue;
+		string answer;
+		if(!v.understand(m.content.message.data,from,state,called,answer)) continue; // (not a call)
+		if(called.objective==WarlordObjective.hold&&age>holdTimeCalled*updateFPS||refused) return false;
+		if(age<answerFrames) return false; // (he has to read it first)
+		if(!answered&&age<answerFrames+3*updateFPS) v.tell(state,answer,0,0);
+		return called.objective!=WarlordObjective.none;
+	}
+	return false;
+}
+
+// what an ally asks for, false if he does not ask this bot for anything
+bool understand(B)(ref WarlordView!B v,scope const(char)[] message,int from,ObjectState!B state,ref WarlordGoals called,out string answer){
+	enum maxWords=10;
+	char[64] buffer;
+	if(message.length>buffer.length) return false; // (a conversation)
+	foreach(i,char c;message) buffer[i]=c>='A'&&c<='Z'?cast(char)(c-'A'+'a'):c;
+	auto text=buffer[0..message.length];
+	const(char)[][maxWords] words;
+	int num=0;
+	for(size_t i=0;i<text.length;){
+		if(!isWordCharacter(text[i])){ i++; continue; }
+		auto start=i;
+		while(i<text.length&&isWordCharacter(text[i])) i++;
+		if(num==maxWords) return false;
+		words[num++]=text[start..i];
+	}
+	bool has(scope const(string)[] list...){
+		foreach(w;words[0..num]) foreach(x;list) if(w==x) return true;
+		return false;
+	}
+	if(!num||words[0]=="ok"||words[0]=="k"||words[0]=="cant") return false; // (an answer)
+	if(has("i","ill","ide","lece","im")&&!has("help","halp","need","you","u","pomoz","pomocy","pomoc")) return false; // (he tells what he does himself)
+	// for another ally?
+	auto distance=distance2D(v.self.pos,v.home), callerPosition=v.home;
+	foreach(ref f;v.friends.data) if(f.wizard&&f.side==from){ callerPosition=f.pos; distance=distance2D(f.pos,v.self.pos); }
+	bool other=false, me=false;
+	foreach(side;0..32){
+		if(side==from||state.sides.slotOfSide(side)==-1||state.getStance(v.side,side)!=Stance.ally) continue;
+		auto name=shortName(side,state);
+		if(name.length>=2) foreach(w;words[0..num]) if(w==name) (side==v.side?me:other)=true;
+	}
+	// places
+	Vector3f place;
+	bool named=false;
+	if(has("mid","midzie","srodek","middle")){
+		auto middle=Vector3f(0.0f,0.0f,0.0f);
+		int altars=0;
+		foreach(ref s;v.sites.data) if(s.altar){ middle+=s.pos; altars++; }
+		if(altars){ place=middle*(1.0f/altars); named=true; }
+	}
+	if(!named) foreach(ref s;v.sites.data){
+		if(!s.altar||s.own&&me) continue;
+		auto name=shortName(s.side,state);
+		bool his=s.side==from&&has("my","moj","mojego","mnie"), mine=s.own&&has("your","ur","twoj","twojego");
+		auto color=colorName(s.side,state);
+		foreach(w;words[0..num]) if(w==name||color.length&&w==color) his=true;
+		if(his||mine){ place=s.pos; named=true; }
+	}
+	if(!named&&has("altar","oltarz","oltarzu","home","base")) foreach(ref s;v.sites.data) if(s.altar&&s.side==from){ place=s.pos; named=true; }
+	void set(WarlordObjective objective,int id,Vector3f position){ called.objective=objective; called.id=id; called.position=position; }
+	bool closest(Vector3f goal){ // (one of the bots is enough)
+		if(me) return true;
+		foreach(ref f;v.friends.data) if(f.wizard&&f.side!=from&&state.sideType(f.side).isTalkingBot&&distance2D(f.pos,goal)<distance2D(v.self.pos,goal)) return false;
+		return true;
+	}
+	called.objective=WarlordObjective.none;
+	called.guard=0;
+	if(has("back","cofaj","cofnij","wracaj","retreat")){
+		if(other&&!me) return false;
+		set(WarlordObjective.hold,0,v.home);
+		answer="ok back";
+	}else if(has("stay","wait","czekaj","zostan","stoj")){
+		if(other&&!me) return false;
+		set(WarlordObjective.hold,0,v.self.pos);
+		answer="ok i stay";
+	}else if(has("help","halp","pomoz","pomocy","pomoc","tp")){
+		if(other&&!me||!closest(callerPosition)) return false;
+		if(v.homeDesecrated){ answer="cant, they dess me"; return true; }
+		float threat=0.0f, best=300.0f;
+		Vector3f danger;
+		foreach(ref s;v.sites.data) if(s.own&&s.threat>threat&&distance2D(s.pos,callerPosition)>200.0f){ threat=s.threat; danger=s.pos; }
+		if(threat>4.0f*raidThreat&&threat>0.7f*v.localOwn){ answer="cant, they are at "~v.spoken(danger,state,from); return true; }
+		set(WarlordObjective.hold,0,callerPosition);
+		foreach(ref s;v.sites.data) if((s.own||s.ally)&&distance2D(s.pos,callerPosition)<best){ best=distance2D(s.pos,callerPosition); set(WarlordObjective.defend,s.id,s.pos); }
+		answer=v.self.mana>=850.0f&&distance>teleportGain?"ok i tp":"ok coming";
+	}else if(has("def","defend","bron","broni","obron")||named&&has("they","enemies","enemy","oni","sa","attacked","bija")){ // ("they are at altar lith")
+		if(other&&!me&&!named) return false;
+		bool manalith=has("lith","liths","manalith","manalit");
+		float best=0.0f;
+		foreach(ref s;v.sites.data){
+			if(!s.own&&!s.ally||manalith&&s.altar) continue;
+			auto value=1.0f+s.threat+(named?1000.0f/(1.0f+distance2D(s.pos,place)/50.0f):200.0f/(1.0f+distance2D(s.pos,v.self.pos)/50.0f));
+			if(value>best){ best=value; set(WarlordObjective.defend,s.id,s.pos); }
+		}
+		if(best==0.0f||!closest(called.position)){ called.objective=WarlordObjective.none; return false; }
+		answer="ok i def "~v.spoken(called.position,state,from);
+	}else if(has("attack","push","atak","atakuj","dawaj","dess","go")){
+		if(other&&!me) return false;
+		float best=noDistance;
+		foreach(ref s;v.sites.data){
+			if(!s.altar||!s.enemy) continue;
+			auto way=distance2D(s.pos,named?place:v.self.pos);
+			if(way<best){ best=way; set(WarlordObjective.siege,s.id,s.pos); }
+		}
+		if(best==noDistance) return false;
+		if(named&&best>150.0f){ // ("go mid")
+			set(WarlordObjective.hold,0,place);
+			answer="ok i go there";
+			return true;
+		}
+		if(v.mainSouls<4){ called.objective=WarlordObjective.none; answer="cant, no army"; return true; }
+		answer="ok going to "~v.spoken(called.position,state,from);
+	}else return false;
+	return true;
+}
+private bool isTalkingBot(SideType type){ return type==SideType.warlordBot; }
 
 void setMode(ref WarlordAI ai,WarlordMode mode,int frame){
 	if(ai.mode==mode) return;
