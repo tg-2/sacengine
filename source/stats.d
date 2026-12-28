@@ -47,6 +47,7 @@ struct Effects{
 	bool stealth=false;
 	bool lifeShield=false;
 	int numDesecrations=0;
+	float scriptedGhostMana=0.0f; // mana that triggers have given to the wizard while it was dying
 	bool desecrateCarried=false;
 	bool desecrationVictim=false;
 	bool isGuardian=false;
