@@ -5564,7 +5564,7 @@ struct Renderer(B){
 			y+=scale*font.lineHeight;
 		});
 	}
-	// text broken into lines at '\n' and between words to fit into width (a single word that is too long stays on its own line)
+	// text broken into lines at '\n' and between words to fit into width (a single word that is too long is broken between letters)
 	static void wrapLines(SacFont!B font,const(char)[] text,float width,scope void delegate(const(char)[] line) sink){
 		void line(const(char)[] l){
 			while(l.length&&l[$-1]==' ') l=l[0..$-1];
@@ -5576,9 +5576,26 @@ struct Renderer(B){
 				while(wordStart<paragraph.length&&paragraph[wordStart]==' ') wordStart++;
 				auto wordEnd=wordStart;
 				while(wordEnd<paragraph.length&&paragraph[wordEnd]!=' ') wordEnd++;
-				if(lineEnd!=size_t.max&&font.getTextWidth(paragraph[lineStart..wordEnd])>width){
+				bool firstWord=lineEnd==size_t.max;
+				if(!firstWord&&font.getTextWidth(paragraph[lineStart..wordEnd])>width){
 					line(paragraph[lineStart..lineEnd]);
 					lineStart=wordStart;
+					firstWord=true;
+				}
+				if(firstWord){
+					import std.utf: decode;
+					float wordWidth=0.0f;
+					for(size_t i=lineStart;i<wordEnd;){
+						auto next=i;
+						auto letterWidth=font.getCharWidth(decode(paragraph,next));
+						if(i>lineStart&&wordWidth+letterWidth>width){
+							line(paragraph[lineStart..i]);
+							lineStart=i;
+							wordWidth=0.0f;
+						}
+						wordWidth+=letterWidth;
+						i=next;
+					}
 				}
 				lineEnd=wordEnd;
 				if(wordEnd>=paragraph.length){
