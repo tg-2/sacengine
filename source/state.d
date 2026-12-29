@@ -15238,6 +15238,9 @@ void loadOnTick(B)(ref MovingObject!B object,OrderTarget target,SacSpell!B range
 				if(object.creatureStats.mana>=drainedMana){
 					webPull(object,target.id,rangedAttack,state);
 					object.drainMana(rangedAttack.manaCost,state);
+					// original: mana and cooldown are charged together when the ability starts (0x45c360 -> 0x45c210). (A pull does not
+					// get to the shoot tick, where the cooldown of the other ranged abilities is set, see useAbility.)
+					object.creatureStats.effects.abilityCooldown=cast(int)(rangedAttack.cooldown*updateFPS);
 				}
 				break;
 			case SpellTag.cagePull:
@@ -15245,6 +15248,7 @@ void loadOnTick(B)(ref MovingObject!B object,OrderTarget target,SacSpell!B range
 				if(object.creatureStats.mana>=drainedMana){
 					cagePull(object,target.id,rangedAttack,state);
 					object.drainMana(drainedMana,state);
+					object.creatureStats.effects.abilityCooldown=cast(int)(rangedAttack.cooldown*updateFPS);
 				}
 				break;
 			case SpellTag.mutantShoot:
