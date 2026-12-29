@@ -80,14 +80,14 @@ void libztDestroy(){
 	}
 	libzt=null;
 }
-void* ztSymbol(string symbolName){
+void* ztSymbol(const(char)* symbolName){ // (does not allocate: a connection can be closed by the GC, see ~ZerotierTCPConnection)
 	//writeln(symbolName);
 	libztInit();
 	enforce(!!libzt,"libzt not initialized");
 	version(Windows){
-		return GetProcAddress(libzt, symbolName.toStringz());
+		return GetProcAddress(libzt, symbolName);
 	}else{
-		return dlsym(libzt, symbolName.toStringz());
+		return dlsym(libzt, symbolName);
 	}
 }
 enum load=q{
