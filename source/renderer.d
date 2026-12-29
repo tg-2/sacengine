@@ -357,7 +357,7 @@ struct Renderer(B){
 		auto mat=B.makeMaterial(B.buildingPortalMaterialBackend);
 		mat.depthWrite=false;
 		mat.blending=B.Blending.Transparent; // (original: material 0xa011008)
-		mat.energy=1.0f;
+		mat.energy=4.0f;
 		mat.diffuse=texture;
 		return SacBuildingPortal!B(texture,mat,typeof(return).createMesh());
 	}
