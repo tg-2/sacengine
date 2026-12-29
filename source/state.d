@@ -10609,6 +10609,7 @@ void catapult(B)(ref MovingObject!B object, int attackerSide, Vector3f velocity,
 	if(object.creatureState.movement!=CreatureMovement.tumbling){
 		object.creatureState.movement=CreatureMovement.tumbling;
 		object.creatureState.tumbleAttackerSide=attackerSide;
+		object.creatureState.speed=0.0f; // otherwise, it continues to run at its old speed after landing
 		if(!object.creatureStats.effects.fixed)
 			object.creatureState.fallingVelocity=velocity;
 		if(!spirit) object.setCreatureState(state);
