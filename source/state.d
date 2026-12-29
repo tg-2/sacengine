@@ -4439,10 +4439,12 @@ struct SlimeCasting(B){
 	SacSpell!B spell;
 	int creature;
 	int castingTime;
-	bool finishedCasting=false;
-	float progress=0.0f;
-	enum heightOffset=10.0f;
-	enum progressThreshold=0.85f;
+	float progress=0.0f; // size
+	int fallTimer=-1; // -1: the caster is still casting
+	float height(){ return fallTimer==-1?1.0f:float(fallTimer)/fallTime; }
+	enum heightOffset=15.0f;
+	enum growthDelay=3*updateFPS/2; // original: 0x481960
+	enum fallTime=updateFPS/2; // original: 0x432550
 }
 struct Slime(B){
 	int creature;
@@ -12094,8 +12096,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 				case SpellTag.ringsOfFire:
 					return stunOnFailedCast(object,state,castRingsOfFire(target.id,manaDrain,spell,state));
 				case SpellTag.slime:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
-					return stunOnFailedCast(object,state,castSlime(target.id,manaDrain,spell,castingTime,state));
+					return stunOnFailedCast(object,state,castSlime(target.id,manaDrain,spell,state));
 				case SpellTag.graspingVines:
 					return stunOnFailedCast(object,state,castGraspingVines(target.id,manaDrain,spell,state));
 				case SpellTag.soulMole:
@@ -12311,8 +12312,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 				case SpellTag.ringsOfFire:
 					return stunOnFailedCast(caster,state,castRingsOfFire(target.id,manaDrain,spell,state));
 				case SpellTag.slime:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
-					return stunOnFailedCast(caster,state,castSlime(target.id,manaDrain,spell,castingTime,state));
+					return stunOnFailedCast(caster,state,castSlime(target.id,manaDrain,spell,state));
 				case SpellTag.graspingVines:
 					return stunOnFailedCast(caster,state,castGraspingVines(target.id,manaDrain,spell,state));
 				case SpellTag.soulMole:
@@ -13229,12 +13229,12 @@ bool ringsOfFire(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!
 	return true;
 }
 
-bool castSlime(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,int castingTime,ObjectState!B state){
+bool castSlime(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState!B state){
 	if(!state.movingObjectById!((ref obj){
 		if(obj.creatureStats.effects.ccProtected||!obj.creatureState.mode.canCC) return false;
 		return true;
 	},()=>false)(target)) return false;
-	state.addEffect(SlimeCasting!B(manaDrain,spell,target,castingTime));
+	state.addEffect(SlimeCasting!B(manaDrain,spell,target,manaDrain.timer));
 	return true;
 }
 bool slime(B)(int target,SacSpell!B spell,ObjectState!B state){
@@ -21891,20 +21891,22 @@ void animateSlimeCasting(B)(ref MovingObject!B wizard,ObjectState!B state){
 
 bool updateSlimeCasting(B)(ref SlimeCasting!B slimeCast,ObjectState!B state){
 	with(slimeCast){
-		progress=min(1.0f,progress+1.0f/castingTime);
-		if(progress==1.0f){
-			slime(creature,spell,state);
-			return false;
+		if(fallTimer==-1){
+			final switch(manaDrain.update(state)){
+				case CastingStatus.underway:
+					progress=min(1.0f,float(castingTime-manaDrain.timer)/(castingTime+growthDelay));
+					state.movingObjectById!(animateSlimeCasting,(){})(manaDrain.wizard,state);
+					return true;
+				case CastingStatus.interrupted: return false;
+				case CastingStatus.finished:
+					progress=1.0f;
+					fallTimer=fallTime;
+					return true;
+			}
 		}
-		final switch(finishedCasting?CastingStatus.finished:manaDrain.update(state)){
-			case CastingStatus.underway:
-				state.movingObjectById!(animateSlimeCasting,(){})(manaDrain.wizard,state);
-				return true;
-			case CastingStatus.interrupted: return false;
-			case CastingStatus.finished:
-				finishedCasting=true;
-				return progress<1.0f;
-		}
+		if(fallTimer-->0) return true;
+		slime(creature,spell,state);
+		return false;
 	}
 }
 
