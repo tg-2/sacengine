@@ -282,7 +282,7 @@ final class SacScene: Scene{
 	static FormSound formElementSound(char[4] form,char[4] id){
 		switch(form){
 			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
-			case "cniw","rniw","esol","nsol": return id=="vsbo"?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
+			case "cniw","rniw","esol","nsol": return id.among("vsbo","lcnc")?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
 			case "jbom","tsih": return FormSound.click;
 			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
@@ -2193,6 +2193,7 @@ final class SacScene: Scene{
 	// campaign (single player): the results of the mission are stored when the victory/defeat form opens (Sacrifice.exe 0x450f70),
 	// after a victory OK continues with the next mission; "End mission" continues right away, without a form
 	bool campaignContinues=false;
+	bool missionWon(){ return campaignActive&&controller&&state.current.isVictorious(controller.controlledSide); }
 	@property bool campaignActive(){
 		return mainMenuActions.campaignActive&&mainMenuActions.campaignActive()&&state&&state.current.trig.campaign;
 	}
@@ -2340,7 +2341,11 @@ final class SacScene: Scene{
 	void gameMenuElementClicked(char[4] form,char[4] id){
 		switch(id){
 			case "lcnc": closeGameMenu(); break; // back to the game
-			case "tixe": closeGameMenu(); leaveGame(); break; // exit
+			case "tixe": // exit
+				closeGameMenu();
+				campaignContinues=missionWon(); // (after Resume Game in the victory form)
+				leaveGame();
+				break;
 			case "rrus": // surrender (asks first)
 				if(!canSurrender()) break;
 				rememberMenuFocus();
@@ -6170,6 +6175,8 @@ final class SacScene: Scene{
 	// open (0x451c70). Its handler is 0x450f70: the picture plays the defeat/victory theme when the form is opened; OK and
 	// Restart fade the screen and the volume out (1/60 per 1/60 s), then leave the game (the original returns to its menu,
 	// sacengine has none) or start it again (the original loads the mission again); Observe closes the form and tells everybody that the player is now an observer.
+	// sacengine adds Resume Game to the victory forms (SacForm.victory): closes the form, the player goes on playing (and chatting);
+	// Exit in the game menu then leaves the game as OK does
 	bool endFormOpen=false;
 	char[4] endFormAction=0; // "__ko" or "ttsr" once it was clicked (only the first click counts, 0x4dcda0)
 	float screenFade=0.0f; // black over the screen (0x4d5db8)
@@ -6179,12 +6186,11 @@ final class SacScene: Scene{
 	}
 	void openEndForm(bool victory){
 		bool network=controller&&controller.network;
-		char[4] tag=network?(victory?"rniw":"nsol"):(victory?"cniw":"esol");
 		closeTriggerAskForm();
 		triggerAskFormOpen=false;
 		forms.length=0;
 		formsReplaced();
-		auto form=sacFormInstance!DagonBackend(tag);
+		auto form=victory?sacFormInstance(SacForm!DagonBackend.victory(network)):sacFormInstance!DagonBackend(network?"nsol":"esol");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
@@ -6213,6 +6219,7 @@ final class SacScene: Scene{
 		switch(id){
 			case "__ko","ttsr": endFormAction=id; break;
 			case "vsbo": observeAfterDefeat(); break;
+			case "lcnc": closeEndForm(); break; // resume (after a victory)
 			default: break;
 		}
 	}
@@ -6246,7 +6253,7 @@ final class SacScene: Scene{
 			restartGame();
 			return;
 		}
-		campaignContinues=campaignActive&&state.current.isVictorious(controller.controlledSide);
+		campaignContinues=missionWon();
 		leaveGame(); // (as the original: back to the main menu; a game from the command line quits)
 	}
 	bool delegate() canRestartGame=null;

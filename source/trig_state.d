@@ -417,7 +417,13 @@ void updateTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
 	// original: 0x4526a5, no triggers once the mission is over (defeated sides are not enough for this, because here they also include
 	// those that have lost their altar, whose triggers still have to end the mission)
 	auto playerSide=state.sides.scenarioSide(0);
-	if(state.isVictorious(playerSide)||0<=playerSide&&playerSide<32&&triggerState.missionLostSides&(1u<<playerSide)) return;
+	if(state.isVictorious(playerSide)||0<=playerSide&&playerSide<32&&triggerState.missionLostSides&(1u<<playerSide)){
+		// (0x451d10, by the form that is opened; also if the mission did not end by "End mission in victory/defeat". No trigger could
+		// end the cinematics or take the answer any more, but the player can go on playing, see SacForm.victory)
+		endCinematics(triggerState,state);
+		triggerState.asks.length=0;
+		return;
+	}
 	if(triggerState.gameTimer>0){
 		triggerState.gameTimer-=1;
 		if(triggerState.gameTimer==0) hideValue(triggerState,TriggerState!B.displayedTimer); // retail: deferred callback hides the timer

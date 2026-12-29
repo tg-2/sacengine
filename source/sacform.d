@@ -965,6 +965,28 @@ final class SacForm(B){
 		});
 	}
 
+	// victory forms (winr in network games, winc otherwise) with the button "Resume Game" (cncl) of the game menu (gmnu) above the
+	// original's buttons, where the defeat form of network games (losn) has Observe; the buttons move down and the form grows accordingly
+	enum victoryButtonSpacing=24;
+	private static SacForm!B[2] victoryForms;
+	static SacForm!B victory(bool network){
+		if(victoryForms[network]) return victoryForms[network];
+		return victoryForms[network]=derived(network?"rniw":"cniw",(ref FormHeader header,ref Element[] elements){
+			auto first=elements.countUntil!(e=>e.type==ElementType.button);
+			auto menuElements=forms["unmg"].elements;
+			auto menuIndex=menuElements.countUntil!(e=>e.id=="lcnc");
+			enforce(first!=-1&&menuIndex!=-1,"form element not found");
+			auto resume=elements[first];
+			resume.id="lcnc";
+			resume.text=menuElements[menuIndex].text;
+			resume.mouseover=menuElements[menuIndex].mouseover;
+			foreach(ref e;elements) if(e.type==ElementType.button) e.top+=victoryButtonSpacing;
+			elements=elements[0..first]~resume~elements[first..$];
+			header.height+=victoryButtonSpacing;
+			header.default_=resume.id;
+		});
+	}
+
 	// loading screen (igam) widened to width (at least 640): the main bar spans the whole width, the rest stays centered
 	private static SacForm!B[int] loadingScreenForms;
 	static SacForm!B loadingScreen(int width){
