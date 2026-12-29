@@ -3658,27 +3658,6 @@ struct SacVolcano(B){
 	}
 }
 
-// surface of revolution around a cubic Bezier curve
-B.Mesh makeBezierTubeMesh(B)(Vector3f[4] knots,float[4] radii,int uRepeat,int numRings=24,int numSegments=24){
-	assert(uRepeat>=2&&uRepeat%2==0&&numSegments%uRepeat==0);
-	enum texel=0.5f/256.0f;
-	auto mesh=makeTubeGrid!B(uRepeat,numRings,numSegments);
-	foreach(i;0..numRings+1){
-		auto t=cast(float)i/numRings;
-		auto b=1.0f-t;
-		auto p=b*b*b*knots[0]+3.0f*b*b*t*knots[1]+3.0f*b*t*t*knots[2]+t*t*t*knots[3];
-		auto r=b*b*b*radii[0]+3.0f*b*b*t*radii[1]+3.0f*b*t*t*radii[2]+t*t*t*radii[3];
-		foreach(j;0..numSegments+1){
-			auto φ=0.5f*pi!float+2.0f*pi!float*j/numSegments;
-			auto index=(numSegments+1)*i+j;
-			mesh.vertices[index]=p+r*Vector3f(cos(φ),sin(φ),0.0f);
-			mesh.texcoords[index]=Vector2f(texel,texel)+(1.0f-2.0f*texel)*mesh.texcoords[index];
-		}
-	}
-	mesh.generateNormals();
-	B.finalizeMesh(mesh);
-	return mesh;
-}
 // grid of numRings+1 rings: vertices (segment j, ring i, 0), texcoords (u, i/numRings) in [0,1]; u is mirrored in
 // every other one of the uRepeat repetitions
 B.Mesh makeTubeGrid(B)(int uRepeat,int numRings,int numSegments){
@@ -4332,16 +4311,15 @@ struct SacVortex(B){
 	B.BoneMesh getCenterFrame(int i){ return centerMeshes[3*i/10%$]; } // 0.3 frames per tick
 }
 
-struct SacBuildingPortal(B){
+struct SacBuildingPortal(B){ // PortalRun 0x43ef50, drawn by BuildingPortalBackend
 	B.Texture texture;
 	B.Material material;
-	B.Mesh[] frames;
-	enum numFrames=8*updateFPS; // seamless for the representative phase rates below
-	enum fadeRadius=15.0f; // of the meshes (as arch.SPEL)
-	static Vector3f fadeScale(float radius,float fade){
-		auto scale=radius/fadeRadius*fade;
-		return Vector3f(scale,scale,1.0f); // PortalRun scales radii and XY offsets, but not Z.
-	}
+	B.Mesh mesh;
+	enum numRings=24,numSegments=32;
+	// default parameters of the tube (0x4cbaa8), from the mouth to the far end, for radius 1
+	enum radii=Vector4f(1.0f,0.5f,0.25f,0.05f);
+	enum opacities=Vector4f(1.0f,1.0f,1.0f,0.0f);
+	enum depth=1.5f; // PortalRun scales radii and XY offsets, but not Z.
 
 	static B.Texture loadTexture(){
 		enum filename="extracted/main/MAIN.WAD!/bits.FLDR/spud.TXTR";
@@ -4349,31 +4327,41 @@ struct SacBuildingPortal(B){
 		// arch.SPEL supplies spud to PortalRun. Do not fail on incomplete asset extractions.
 		return B.makeTexture(loadTXTR(fileExists(filename)?filename:fallback));
 	}
-	static B.Mesh createFrame(int frame){
-		enum numRings=24,numSegments=32,uRepeat=2;
-		static immutable float[4] initialPhases=[0.0f,0.5f*pi!float,pi!float,1.5f*pi!float];
-		static immutable float[4] phaseRates=[1.0f,-0.75f,0.5f,-0.25f]; // units of pi/updateFPS per update
+	static B.Mesh createMesh(){
+		auto mesh=makeTubeGrid!B(1,numRings,numSegments);
+		enum texel=0.5f/256.0f;
+		foreach(ref texcoord;mesh.texcoords) // (the texture surrounds the tube without a visible seam, but its far end is
+			texcoord.y=texel+(1.0f-2.0f*texel)*texcoord.y; // bright and its other end is dark)
+		B.finalizeMesh(mesh);
+		return mesh;
+	}
+	// The tube rotates once every two seconds. Its far end sways: in the original, the four phases start at random and
+	// change at a random rate between -pi and pi per second. Here, both are given by the building.
+	enum rotationRate=pi!float; // 0x3d567744 per update
+	static float[4] swayPhases(int building,int frame){
+		static double random(uint n){ // [0,1)
+			n*=0x9E3779B1u;
+			n^=n>>15; n*=0x85EBCA77u;
+			n^=n>>13; n*=0xC2B2AE3Du;
+			n^=n>>16;
+			return (n>>8)/16777216.0;
+		}
 		float[4] phases;
-		foreach(i;0..phases.length)
-			phases[i]=initialPhases[i]+phaseRates[i]*pi!float*frame/updateFPS;
-		Vector3f[4] knots=[Vector3f(0.0f,0.0f,0.0f),Vector3f(0.0f,0.0f,-0.5f),
-		                   Vector3f(0.0f,0.0f,-1.0f),Vector3f(0.0f,0.0f,-1.5f)];
-		// PortalRun leaves fadeRadius*fade on the FPU stack and multiplies each offset by it.
-		knots[1].x=0.25f*fadeRadius*sin(phases[2]);
-		knots[1].y=0.25f*fadeRadius*sin(phases[3]);
-		knots[2].x=0.5f*fadeRadius*sin(phases[0]);
-		knots[2].y=0.5f*fadeRadius*sin(phases[1]);
-		knots[3].x=0.75f*fadeRadius*cos(phases[2]+phases[1]);
-		knots[3].y=0.75f*fadeRadius*cos(phases[0]+phases[3]);
-		float[4] radii=[fadeRadius,0.5f*fadeRadius,0.25f*fadeRadius,0.05f*fadeRadius];
-		return makeBezierTubeMesh!B(knots,radii,uRepeat,numRings,numSegments);
+		foreach(uint i,ref phase;phases){
+			auto seed=8u*building+2u*i;
+			auto turns=random(seed)+(random(seed+1u)-0.5)*frame/updateFPS;
+			phase=cast(float)(2.0*pi!double*(turns-floor(turns)));
+		}
+		return phases;
 	}
-	static B.Mesh[] createMeshes(){
-		auto result=new B.Mesh[](numFrames);
-		foreach(frame,ref mesh;result) mesh=createFrame(cast(int)frame);
-		return result;
+	static void setParameters(int building,float radius,int frame){ // (the material is bound)
+		auto phases=swayPhases(building,frame);
+		Vector2f[4] centers=[Vector2f(0.0f,0.0f),
+		                     0.25f*radius*Vector2f(sin(phases[2]),sin(phases[3])),
+		                     0.5f*radius*Vector2f(sin(phases[0]),sin(phases[1])),
+		                     0.75f*radius*Vector2f(cos(phases[2]+phases[1]),cos(phases[0]+phases[3]))];
+		B.setBuildingPortal(centers,radius*radii,opacities,depth,rotationRate*(frame%(2*updateFPS))/updateFPS);
 	}
-	B.Mesh getFrame(int frame){ return frames[frame%numFrames]; }
 }
 
 struct SacSquallEffect(B){
