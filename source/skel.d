@@ -3,6 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import std.exception, std.string;
+import std.conv: text;
 import util;
 
 struct SkelEvent{
@@ -24,12 +25,14 @@ struct Skel{
 }
 static assert(Skel.sizeof==140);
 
-Skel parseSkel(ubyte[] data){
-	enforce(data.length>=Skel.sizeof);
-	return *cast(Skel*)data.ptr;
+Skel parseSkel(ubyte[] data,string source="SKEL"){
+	enforce(data.length>=Skel.sizeof,text(source,": SKEL file too small (",data.length," bytes, expected at least ",Skel.sizeof,")"));
+	auto skel=*cast(Skel*)data.ptr;
+	enforce(skel.numEvents<=skel.events.length,text(source,": SKEL declares ",skel.numEvents," events, maximum is ",skel.events.length));
+	return skel;
 }
 
 Skel loadSkel(string filename){
-	enforce(filename.endsWith(".SKEL"));
-	return parseSkel(readFile(filename));
+	enforce(filename.endsWith(".SKEL"),text("not an SKEL file: ",filename));
+	return parseSkel(readFile(filename),filename);
 }

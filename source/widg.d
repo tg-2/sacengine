@@ -25,26 +25,37 @@ static assert(Face.sizeof==4);
 struct Model{
 	char[] retroTextureName;
 	string textureName(){
-		return retroTextureName.retro.to!string;
+		return reversedName(retroTextureName);
 	}
 	Vertex[] vertices;
 	Face[] faces;
 }
 
-Model parseWIDG(ubyte[] data){
-	auto numVertices=*cast(uint*)data[0..4].ptr;
-	auto numFaces=*cast(short*)data[4..6].ptr;
+Model parseWIDG(ubyte[] data,string source="WIDG"){
+	enforce(data.length>=12,text(source,": WIDG file too small for header (",data.length," bytes)"));
+	size_t numVertices=*cast(uint*)data[0..4].ptr;
+	long numFaces=*cast(short*)data[4..6].ptr;
 	auto retroTextureName=cast(char[])data[8..12];
-	auto vertices=cast(Vertex[])data[12..12+numVertices*Vertex.sizeof];
-	auto faces=cast(Face[])data[8+numVertices*Vertex.sizeof+4..$];
-	enforce(faces.length==numFaces);
+	enforce(numFaces>=0,text(source,": WIDG has negative face count ",numFaces));
+	size_t vertexBytes=numVertices*Vertex.sizeof;
+	enforce(12+vertexBytes<=data.length,text(source,": WIDG vertex array (",numVertices," vertices) exceeds file size ",data.length));
+	auto vertices=cast(Vertex[])data[12..12+vertexBytes];
+	size_t facesOffset=12+vertexBytes;
+	size_t faceBytes=cast(size_t)numFaces*Face.sizeof;
+	enforce(facesOffset<=data.length&&data.length-facesOffset==faceBytes,
+		text(source,": WIDG face data size mismatch (header says ",numFaces," faces (",faceBytes," bytes), file has ",facesOffset<=data.length?data.length-facesOffset:0," remaining bytes)"));
+	auto faces=cast(Face[])data[facesOffset..facesOffset+faceBytes];
+	foreach(i,ref face;faces){
+		foreach(v;face.indices)
+			enforce(v<numVertices,text(source,": WIDG face ",i," references vertex ",v," but model has ",numVertices," vertices"));
+	}
 	return Model(retroTextureName,vertices,faces);
 }
 
 Tuple!(B.Mesh, B.Texture) loadWIDG(B)(string filename){
-	enforce(filename.endsWith(".WIDG"));
+	enforce(filename.endsWith(".WIDG"),text("not a WIDG file: ",filename));
 	auto data=readFile(filename);
-	Model model=parseWIDG(data);	
+	Model model=parseWIDG(data,filename);
 	auto dir=dirName(filename);
 	auto nvertices=to!int(model.vertices.length);
 	auto mesh=B.makeMesh(2*nvertices,2*model.faces.length);
@@ -63,7 +74,7 @@ Tuple!(B.Mesh, B.Texture) loadWIDG(B)(string filename){
 	}
 	mesh.generateNormals();
 	B.finalizeMesh(mesh);
-	auto txtr=loadTXTR(buildPath(dir,chain(retro(model.retroTextureName),".TXTR").to!string));
+	auto txtr=inFile(filename,loadTXTR(buildPath(dir,model.textureName~".TXTR")));
 	auto texture=B.makeTexture(txtr,false);
 	return tuple(mesh,texture);
 }

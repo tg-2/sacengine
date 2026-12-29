@@ -7,6 +7,7 @@ import dlib.math;
 import std.algorithm, std.range, std.exception;
 import std.stdio, std.path;
 import std.typecons: Tuple, tuple;
+import std.conv: text;
 import util;
 
 struct Vertex{
@@ -35,9 +36,7 @@ struct Face{
 	uint unknown0=0x00010001;
 	char[4] retroName;
 	string textureName(){
-		auto tmp=retroName;
-		reverse(tmp[]);
-		return cast(string)tmp[].dup;
+		return reversedName(retroName[]);
 	}
 	float[3] normal;
 	uint lod;
@@ -50,37 +49,42 @@ struct Model{
 	Hitbox[] hitboxes;
 }
 
-Model parseMRMM(ubyte[] data){
-	enforce(data.length>=192);
+Model parseMRMM(ubyte[] data,string source="MRMM"){
+	enforce(data.length>=192,text(source,": MRMM header too small (",data.length," bytes, expected at least 192)"));
 	auto fileSize=*cast(uint*)&data[0];
-	enforce(fileSize==data.length);
+	enforce(fileSize==data.length,text(source,": MRMM file size field ",fileSize," does not match actual size ",data.length));
 	auto numVertices=*cast(uint*)&data[4];
 	auto numFaces=*cast(uint*)&data[12];
 	auto numFrames=*cast(uint*)&data[24];
 	auto numHitboxes=*cast(uint*)&data[68];
-	auto hitboxes=cast(Hitbox[])data[72..72+Hitbox.sizeof*numHitboxes];
-	foreach(ref hitbox;hitboxes) enforce(hitbox.rotation<=HitboxRotation.max);
+	size_t hitboxesSize=cast(size_t)Hitbox.sizeof*numHitboxes;
+	enforce(hitboxesSize<=data.length-72,text(source,": MRMM hitbox table (",numHitboxes," hitboxes) exceeds file size ",data.length));
+	auto hitboxes=cast(Hitbox[])data[72..72+hitboxesSize];
+	foreach(i,ref hitbox;hitboxes) enforce(hitbox.rotation<=HitboxRotation.max,text(source,": MRMM hitbox ",i," has invalid rotation type ",cast(uint)hitbox.rotation));
 	auto vertexOff=*cast(uint*)&data[184];
 	auto faceOff=*cast(uint*)&data[188];
-	static assert(Vertex.sizeof==40);
+	size_t verticesSize=cast(size_t)Vertex.sizeof*numVertices;
+	enforce(vertexOff<=data.length&&numFrames<=(data.length-vertexOff)/max(1,verticesSize), // (the product could overflow)
+		text(source,": MRMM vertex data (",numFrames," frames x ",numVertices," vertices) exceeds file size ",data.length));
+	size_t facesSize=cast(size_t)Face.sizeof*numFaces;
+	enforce(faceOff<=data.length&&facesSize<=data.length-faceOff,
+		text(source,": MRMM face data (",numFaces," faces) exceeds file size ",data.length));
+	auto faces=cast(Face[])data[faceOff..faceOff+facesSize];
+	foreach(i,ref face;faces){
+		foreach(j;face.vertices)
+			enforce(j<numVertices,text(source,": MRMM face ",i," references vertex ",j," but model has only ",numVertices," vertices"));
+	}
 	auto vertices=new Vertex[][](numFrames);
-	auto verticesSize=Vertex.sizeof*numVertices;
-	enforce(data.length>=vertexOff+numFrames*verticesSize);
-	foreach(i;0..numFrames)
-		vertices[i]=cast(Vertex[])data[vertexOff+i*verticesSize..vertexOff+(i+1)*verticesSize];
-	enforce(data.length>=faceOff+Face.sizeof*numFaces);
-	auto faces = cast(Face[])data[faceOff..faceOff+Face.sizeof*numFaces];
-	foreach(ref face;faces){
-		foreach(i;face.vertices){
-			enforce(0<=i&&i<numVertices);
-		}
+	foreach(i;0..numFrames){
+		size_t start=vertexOff+cast(size_t)i*verticesSize;
+		vertices[i]=cast(Vertex[])data[start..start+verticesSize];
 	}
 	return Model(vertices, faces, hitboxes);
 }
 
 Tuple!(B.Mesh[][], B.Texture[], Vector3f[2][], HitboxRotation[]) loadMRMM(B)(string filename, float scaling){
-	enforce(filename.endsWith(".MRMM"));
+	enforce(filename.endsWith(".MRMM"),text("not an MRMM file: ",filename));
 	auto dir = dirName(filename);
-	auto model = parseMRMM(readFile(filename));
-	return tuple(convertModel!B(dir, model, scaling).expand,model.hitboxes.map!(b=>[Vector3f(b.coords[0])*scaling,Vector3f(b.coords[1])*scaling].staticArray).array,model.hitboxes.map!(b=>b.rotation).array);
+	auto model = parseMRMM(readFile(filename),filename);
+	return tuple(inFile(filename,convertModel!B(dir, model, scaling)).expand,model.hitboxes.map!(b=>[Vector3f(b.coords[0])*scaling,Vector3f(b.coords[1])*scaling].staticArray).array,model.hitboxes.map!(b=>b.rotation).array);
 }

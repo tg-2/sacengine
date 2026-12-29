@@ -21,19 +21,21 @@ uint parseLE(const ubyte[] raw)in{
 	return r;
 }
 uint parseUint(ref ubyte[] data){
-	enforce(data.length>=4);
+	enforce(data.length>=4,"unexpected end of data while reading 4-byte integer");
 	uint r=0;
 	foreach_reverse(x;data[0..4]) r=256*r+x;
 	data=data[4..$];
 	return r;
 }
 short parseShort(ref ubyte[] data){
-	enforce(data.length>=2);
+	enforce(data.length>=2,"unexpected end of data while reading 2-byte integer");
 	auto r=cast(short)(256*data[0]+data[1]);
 	data=data[2..$];
 	return r;
 }
 inout(ubyte)[] eat(ref inout(ubyte)[] input, size_t n){
+	import std.conv: text;
+	enforce(n<=input.length,text("unexpected end of data: tried to read ",n," bytes, only ",input.length," left"));
 	auto r=input[0..n];
 	input=input[n..$];
 	return r;
@@ -130,6 +132,21 @@ ubyte[] readFile(string filename){
 	import std.stdio;
 	foreach(ubyte[] chunk;chunks(File(filename,"rb"),4096)) data~=chunk;
 	return data;
+}
+
+// evaluates value, which is made from the file: an error that does not name the file yet gets its name
+T inFile(T)(string filename,lazy T value){
+	try return value;
+	catch(Exception e){
+		if(e.msg.canFind(filename)) throw e;
+		throw new Exception(filename~": "~e.msg,e);
+	}
+}
+// name of a texture in a model file, which is stored reversed (by bytes: reversing damaged text as characters fails)
+string reversedName(const(char)[] name){
+	auto result=cast(ubyte[])name.dup;
+	reverse(result);
+	return cast(string)result;
 }
 
 Quaternionf facingQuaternion(float facing){

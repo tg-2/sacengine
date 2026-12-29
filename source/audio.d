@@ -10,6 +10,7 @@ import core.stdc.stdio;
 import dlib.math;
 import std.exception;
 import util,samp;
+import std.conv: text;
 
 __gshared ALCdevice* device;
 __gshared ALCcontext* context;
@@ -129,7 +130,7 @@ struct Buffer{
 Buffer makeBuffer(Samp samp){
 	Buffer buffer;
 	if(!device) return buffer;
-	enforce(samp.header.channels==1||samp.header.channels==2);
+	enforce(samp.header.channels==1||samp.header.channels==2,text("sound sample has invalid channel count ",samp.header.channels));
 	auto format=samp.header.channels==1?AL_FORMAT_MONO16:AL_FORMAT_STEREO16;
 	alGetError(); // (clears an earlier error)
 	alGenBuffers(1,&buffer.id);
@@ -286,6 +287,11 @@ struct MP3{
 		alGenBuffers(buffer.length,buffer.ptr);
 		source=makeSource();
 		stream.openFromFile(filename);
+		if(stream.isError||stream.getNumChannels()!=channels){ // e.g. missing file
+			import std.stdio: stderr;
+			stderr.writeln("warning: cannot play the music file '",filename,"'");
+			return;
+		}
 		initialize();
 		initialized=true;
 	}
@@ -302,6 +308,7 @@ struct MP3{
 		alSourceQueueBuffers(source.id,buffer.length,buffer.ptr);
 	}
 	bool feed(bool finish=false){
+		if(!initialized) return true; // no file loaded: behave as if finished
 		ALint processed;
 		alGetSourcei(source.id,AL_BUFFERS_PROCESSED,&processed);
 		foreach(_;0..processed){
@@ -324,6 +331,7 @@ struct MP3{
 		rewind();
 	}
 	void rewind(){
+		if(!initialized) return; // no file loaded
 		stream.seekPosition(0);
 		ALint queued;
 		alGetSourcei(source.id,AL_BUFFERS_QUEUED,&queued);

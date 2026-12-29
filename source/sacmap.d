@@ -26,6 +26,7 @@ int mapFileHash(string filename,ubyte[]* mapData=null){
 }
 
 SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
+	scope(failure) stderr.writeln("error: failed to load the map ",filename); // (other messages name the files in the map)
 	string levlName,enviName;
 	string hmapName,tmapName,lmapName;
 	string sidsName,nttsName;
@@ -98,7 +99,7 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 		enforce(nttsName!="","No ntt specification in scp file");
 		enforce(trigName!="","No trigger specification in scp file");
 	}else{
-		enforce(filename.endsWith(".HMAP"));
+		enforce(filename.endsWith(".HMAP"),text("expected .scp or .HMAP map file, got: ",filename));
 		auto base=filename[0..$-".HMAP".length];
 		levlName=base~".LEVL";
 		enviName=base~".ENVI";
@@ -753,8 +754,15 @@ final class SacMap(B){
 		edges=baseEdges.map!(row=>row.dup).array;
 		heights=hmap.heights;
 		tiles=tmap.tiles;
+		enforce(edges.length>=2,text("terrain edge grid must have at least 2 rows, got ",edges.length));
+		m=to!int(edges[0].length);
+		enforce(m>=2,text("terrain edge grid must have at least 2 columns, got ",m));
+		enforce(edges.all!(x=>x.length==m),"terrain edge rows have inconsistent lengths");
 		n=to!int(edges.length);
-		m=to!int(edges[1].length);
+		enforce(heights.length==n,text("terrain height row count ",heights.length," does not match edge row count ",n));
+		enforce(heights.all!(x=>x.length==m),text("terrain height column count does not match edge column count ",m));
+		enforce(tiles.length>=n,text("terrain tile map has ",tiles.length," rows, need at least ",n));
+		foreach(j;0..n) enforce(tiles[j].length>=m,text("terrain tile map row ",j," has ",tiles[j].length," entries, need at least ",m));
 		auto minHeight=float.infinity;
 		foreach(j,h;hmap.heights) foreach(i,x;h) if(!edges[j][i]) minHeight=min(minHeight,x);
 		if(minHeight!=float.infinity){
@@ -763,9 +771,6 @@ final class SacMap(B){
 			// Keep authored elevation (and MarkerAtHeight offsets) relative to that origin.
 			foreach(ref marker;ntts.markers) marker.z-=minHeight;
 		}
-		enforce(heights.length==n);
-		enforce(edges.all!(x=>x.length==m));
-		enforce(heights.all!(x=>x.length==m));
 		import nttData: landFolders;
 		tileset=levl.detectTileset;
 		auto land=landFolders[tileset];
@@ -849,7 +854,7 @@ final class SacMap(B){
 	B.Texture skyTexture(int frame){
 		import state: updateFPS;
 		if(!skyFilm.length) return textures[skyIndex];
-		return skyFilm[cast(size_t)(100000L*frame/(updateFPS*skyFrameTime)%$)];
+		return skyFilm[cast(size_t)(100000L*frame/(long(updateFPS)*skyFrameTime)%$)];
 	}
 	bool applyEdgeChanges(uint hash,scope const(uint)[] changes){
 		if(appliedEdgeChangesHash==hash) return false;
@@ -1343,7 +1348,7 @@ final class SacMap(B){
 	}
 	// edge(j,i) is true if vertex (i,j) is an edge (used to look at the terrain as it was at an earlier frame)
 	Tuple!(Tuple!(int,"j",int,"i")[3][2],"tri",int,"nt") getTrianglesWith(bool invert=false,E)(int j,int i,E edge)@nogc{
-		if(i<0||i+1>=n||j<0||j+1>=m) return typeof(return).init;
+		if(j<0||j+1>=n||i<0||i+1>=m) return typeof(return).init;
 		Tuple!(int,"j",int,"i")[3][2] tri;
 		int nt=0;
 		void makeTri(int[] idx)()@nogc{
@@ -1873,8 +1878,9 @@ TerrainDamage loadTerrainDamage(string directory){
 ScarTerrain loadScarTerrain(string directory,ubyte[][] tiles){
 	ScarTerrain result;
 	result.tiles=tiles;
-	auto palt=readFile(buildPath(directory,"LAND.PALT"));
-	enforce(palt.length>=8+3*256);
+	auto paltPath=buildPath(directory,"LAND.PALT");
+	auto palt=readFile(paltPath);
+	enforce(palt.length>=8+3*256,text("palette '",paltPath,"' is too small (",palt.length," bytes, expected at least ",8+3*256,")"));
 	foreach(k;0..256) result.palette[k]=palt[8+3*k..8+3*(k+1)][0..3];
 	result.tilePixels=new ubyte[](256*64*64);
 	ubyte[256] flags=0;
@@ -1931,7 +1937,7 @@ SuperImage prepareLandLighting(string dir,SuperImage lightMap,ubyte[][] tiles,bo
         auto path=buildPath(dir,format("MG%02d.MAPG",i));
         if (!fileExists(path)) break;
         auto raw=readFile(path);
-        enforce(raw.length==60);
+        enforce(raw.length==60,text("map group '",path,"' has invalid size ",raw.length," (expected 60 bytes)"));
         groups~=raw;
     }
     static RGB minimum(ubyte[] prop) {
@@ -2088,10 +2094,10 @@ LavaGlow prepareLavaGlow(ref TerrainDamage terrainDamage,ref ScarTerrain terrain
 }
 
 SuperImage loadLMap(string filename){
-	enforce(filename.endsWith(".LMAP"));
+	enforce(filename.endsWith(".LMAP"),text("not an LMAP file: ",filename));
 	auto img=image(256,256,4);
 	auto idata=img.data,data=readFile(filename);
-	enforce(idata.length==data.length);
+	enforce(idata.length==data.length,text("light map '",filename,"' has invalid size (expected ",idata.length," bytes, got ",data.length,")"));
 	img.data[]=data[];
 	return img;
 }
@@ -2099,8 +2105,9 @@ SuperImage loadLMap(string filename){
 SuperImage[] loadDTs(string directory){
 	auto r=iota(0,100).until!(i=>!fileExists(buildPath(directory,format("DT%02d.TXTR",i)))).map!(i=>loadTXTR(buildPath(directory,format("DT%02d.TXTR",i)))).array;
 	foreach(ref img;r){
-		foreach(j;0..256){
-			foreach(i;0..256){
+		enforce(img.width==r[0].width&&img.height==r[0].height,text("the detail textures in '",directory,"' have different sizes (",r[0].width,"x",r[0].height," and ",img.width,"x",img.height,")"));
+		foreach(j;0..img.width){ // (replaced textures can be larger than 256x256)
+			foreach(i;0..img.height){
 				img[j,i]=Color4f(img[j,i].r,img[j,i].g,img[j,i].b,img[j,i].b);
 			}
 		}
@@ -2111,12 +2118,14 @@ SuperImage[] loadDTs(string directory){
 SuperImage[] loadMAPTs(string directory){
 	auto palFile=buildPath(directory, "LAND.PALT");
 	auto palt=readFile(palFile);
-	palt=palt[8..$]; // header bytes (TODO: figure out what they mean)
+	enforce(palt.length>=8+3*256,text("palette '",palFile,"' is too small (",palt.length," bytes)"));
+	palt=palt[8..8+3*256]; // header bytes (TODO: figure out what they mean)
 	return iota(0,256).map!((i){
 			auto maptFile=buildPath(directory,format("%04d.MAPT",i));
 			auto img=image(64,64);
 			if(!fileExists(maptFile)) return img;
 			auto data=readFile(maptFile);
+			enforce(data.length>=64*64,text("tile texture '",maptFile,"' is too small (",data.length," bytes, need at least ",64*64,")"));
 			foreach(y;0..64){
 				foreach(x;0..64){
 					uint ccol=data[64*y+x];
@@ -2266,11 +2275,14 @@ Tuple!(uint[],uint[]) getVertexAndFaceCount(int n,int m,bool[][] edges,ubyte[][]
 B.TerrainMesh[] createMeshes(B)(bool[][] edges, float[][] heights, ubyte[][] tiles, int[] detailLayers, bool addBottom, ref TerrainTileMeshInfo[] tileMeshInfos, ref EdgeWallSlotInfo[] edgeWallSlots){
 	//foreach(e;edges) e[]=false;
 	auto n=to!int(edges.length);
-	enforce(n);
+	enforce(n>=2,text("terrain mesh grid needs at least 2 rows, got ",n));
 	auto m=to!int(edges[0].length);
-	enforce(heights.length==n);
-	enforce(edges.all!(x=>x.length==m));
-	enforce(heights.all!(x=>x.length==m));
+	enforce(m>=2,text("terrain mesh grid needs at least 2 columns, got ",m));
+	enforce(heights.length==n,text("terrain mesh height rows ",heights.length," do not match edge rows ",n));
+	enforce(edges.all!(x=>x.length==m),"terrain edge rows have inconsistent lengths");
+	enforce(heights.all!(x=>x.length==m),"terrain height rows have inconsistent lengths");
+	enforce(tiles.length>=n,text("terrain tile rows ",tiles.length," fewer than mesh rows ",n));
+	foreach(j;0..n) enforce(tiles[j].length>=m,text("terrain tile row ",j," shorter than mesh columns ",m));
 	tileMeshInfos.length=(n-1)*(m-1);
 	edgeWallSlots.length=(n-1)*(m-1);
 	Vector3f getVertex(int j,int i){ return .getVertex(n,m,heights,j,i); }
@@ -2424,9 +2436,12 @@ void setShadowMeshFaces(M)(M mesh,int m,int j,int i,TerrainTileMeshInfo info,uin
 B.MinimapMesh[] createMinimapMeshes(B)(bool[][] edges, ubyte[][] tiles, ref MinimapTileMeshInfo[] tileMeshInfos){
 	//foreach(e;edges) e[]=false;
 	auto n=to!int(edges.length);
-	enforce(n);
+	enforce(n>=2,text("minimap grid needs at least 2 rows, got ",n));
 	auto m=to!int(edges[0].length);
-	enforce(edges.all!(x=>x.length==m));
+	enforce(m>=2,text("minimap grid needs at least 2 columns, got ",m));
+	enforce(edges.all!(x=>x.length==m),"minimap edge rows have inconsistent lengths");
+	enforce(tiles.length>=n,text("minimap tile rows ",tiles.length," fewer than grid rows ",n));
+	foreach(j;0..n) enforce(tiles[j].length>=m,text("minimap tile row ",j," shorter than grid columns ",m));
 	tileMeshInfos.length=(n-1)*(m-1);
 	Vector2f getVertex(int j,int i){ return .getVertex2D(n,m,j,i); }
 	void getFaces(O)(int j,int i,O o){ .getFaces(edges,j,i,o); }

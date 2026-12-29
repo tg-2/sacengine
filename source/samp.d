@@ -4,8 +4,9 @@
 
 import util;
 import std.exception, std.string;
+import std.conv: text;
 
-ubyte[] parseWAV(ubyte[] data){
+ubyte[] parseWAV(ubyte[] data,string source="WAV"){
 	static struct Header{
 		char[4] chunkId;
 		uint chunkSize;
@@ -29,14 +30,14 @@ ubyte[] parseWAV(ubyte[] data){
 		char[4] dataID;
 		uint dataSize;
 	}
-	enforce(data.length>=Header.sizeof);
+	enforce(data.length>=Header.sizeof,text(source,": WAV sample too small for IMA ADPCM header (need ",Header.sizeof," bytes, got ",data.length,")"));
 	Header header;
 	(cast(ubyte*)&header)[0..Header.sizeof]=data[0..Header.sizeof];
 	auto blockAlign=header.blockAlign;
 	auto buffer=data[Header.sizeof..$];
 	auto channels=header.channels;
-	enforce(channels==1||channels==2);
-	enforce(blockAlign>=4*channels);
+	enforce(channels==1||channels==2,text(source,": WAV sample must have 1 or 2 channels, got ",channels));
+	enforce(blockAlign>=4*channels,text(source,": WAV sample has invalid block align ",blockAlign));
 	immutable short[16] ima_index_table = [-1, -1, -1, -1, 2, 4, 6, 8,-1, -1, -1, -1, 2, 4, 6, 8];
 	immutable short[89] ima_step_table = [7, 8, 9, 10, 11, 12, 13, 14, 16, 17,
 	                                      19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
@@ -55,10 +56,10 @@ ubyte[] parseWAV(ubyte[] data){
 	size_t numSamples;
 	for(auto remaining=buffer;remaining.length;){
 		auto blockSize=remaining.length<blockAlign?remaining.length:blockAlign;
-		enforce(blockSize>=4*channels);
+		enforce(blockSize>=4*channels,text(source,": the last block of the WAV sample is too short (",blockSize," bytes)"));
 		auto compressedSize=blockSize-4*channels;
 		// stereo blocks contain four compressed bytes per channel in turn.
-		enforce(channels==1||compressedSize%(4*channels)==0);
+		enforce(channels==1||compressedSize%(4*channels)==0,text(source,": WAV sample has an incomplete stereo block"));
 		numSamples+=channels+2*compressedSize;
 		remaining=remaining[blockSize..$];
 	}
@@ -127,13 +128,13 @@ struct Samp{
 	ubyte[] data;
 }
 
-Samp parseSAMP(ubyte[] data){
-	enforce(data.length>=SampHeader.sizeof);
+Samp parseSAMP(ubyte[] data,string source="SAMP"){
+	enforce(data.length>=SampHeader.sizeof,text(source,": SAMP too small for header (",data.length," bytes)"));
 	auto header=cast(SampHeader*)data.ptr;
 	data=data[SampHeader.sizeof..$];
 	if(data.startsWith("RIFF")||data.startsWith("WAVE")) // TODO: check in header instead?
-		data=parseWAV(data);
-	else enforce(data.length==header.size);
+		data=parseWAV(data,source);
+	else enforce(data.length==header.size,text(source,": SAMP size mismatch (header says ",header.size," bytes, data has ",data.length,")"));
 	return Samp(header,data);
 }
 
@@ -144,8 +145,8 @@ int sampDuration(Samp samp,int framesPerSecond){
 }
 
 Samp loadSAMP(string filename){
-	enforce(filename.endsWith(".SAMP"));
-	return parseSAMP(readFile(filename));
+	enforce(filename.endsWith(".SAMP"),text("not a SAMP file: ",filename));
+	return parseSAMP(readFile(filename),filename);
 }
 
 Samp sliceSAMP(Samp orig,float lfrac,float rfrac){

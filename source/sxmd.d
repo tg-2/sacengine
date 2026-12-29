@@ -108,25 +108,46 @@ struct Model{
 	Position[] positions;
 }
 
-Model parseSXMD(ubyte[] data){
+Model parseSXMD(ubyte[] data,string source="SXMD"){
+	enforce(data.length>=40,text(source,": SXMD header too small (",data.length," bytes, expected at least 40)"));
 	uint numBodyParts=data[0];
 	float zfactor=*cast(float*)data[8..12].ptr;
-	uint numBones=*cast(uint*)data[28..32].ptr-1;
-	uint boneOffset=*cast(uint*)data[32..36].ptr+140;
-	uint vertexOffset=*cast(uint*)data[36..40].ptr;
-	auto bones=cast(BoneData[])data[boneOffset..boneOffset+numBones*BoneData.sizeof];
+	size_t rawBoneCount=*cast(uint*)data[28..32].ptr;
+	enforce(rawBoneCount>=1,text(source,": SXMD bone count field is 0 (the root bone is missing)"));
+	size_t numBones=rawBoneCount-1;
+	size_t boneOffset=cast(size_t)*cast(uint*)data[32..36].ptr+BoneData.sizeof;
+	size_t vertexOffset=*cast(uint*)data[36..40].ptr;
+	size_t boneBytes=numBones*BoneData.sizeof;
+	enforce(boneOffset<=data.length&&boneBytes<=data.length-boneOffset,
+		text(source,": SXMD bone data (",numBones," bones, offset ",boneOffset,") exceeds file size ",data.length));
+	auto bones=cast(BoneData[])data[boneOffset..boneOffset+boneBytes];
+	enforce(cast(size_t)40+4*numBodyParts<=data.length,
+		text(source,": SXMD body part offset table (",numBodyParts," body parts) exceeds file size ",data.length));
 	BodyPart[] bodyParts;
 	uint numPositions=0;
-	for(int k=0;k<numBodyParts;k++){
-		uint offset=*cast(uint*)data[40+4*k..44+4*k].ptr;
+	for(size_t k=0;k<numBodyParts;k++){
+		size_t offset=*cast(uint*)data[40+4*k..44+4*k].ptr;
+		enforce(offset<=data.length&&BodyPartHeader.sizeof<=data.length-offset,
+			text(source,": SXMD body part ",k," header at offset ",offset," exceeds file size ",data.length));
 		auto header=cast(BodyPartHeader*)&data[offset];
-		//writeln(header.numRings," ",header.unknown0);
-		assert(offset<data.length);
+		size_t headerEnd=offset+BodyPartHeader.sizeof;
+		size_t ringOffsetsBytes=cast(size_t)header.numRings*uint.sizeof;
+		enforce(ringOffsetsBytes<=data.length-headerEnd,
+			text(source,": SXMD body part ",k," ring offset table (",int(header.numRings)," rings) exceeds file size"));
 		Ring[] edata;
-		auto offsets=cast(uint[])data[offset+BodyPartHeader.sizeof..offset+BodyPartHeader.sizeof+uint.sizeof*header.numRings];
+		auto offsets=cast(uint[])data[headerEnd..headerEnd+ringOffsetsBytes];
 		foreach(i,off;offsets){
-			auto ringHeader=cast(RingHeader*)&data[off];
-			auto entries=cast(RingEntry[])data[ringHeader.offset..ringHeader.offset+(ringHeader.numEntries+256*header.additionalRingEntries)*RingEntry.sizeof];
+			size_t ringOff=off;
+			enforce(ringOff<=data.length&&RingHeader.sizeof<=data.length-ringOff,
+				text(source,": SXMD body part ",k," ring ",i," header at offset ",off," exceeds file size ",data.length));
+			auto ringHeader=cast(RingHeader*)&data[ringOff];
+			size_t entryCount=cast(size_t)ringHeader.numEntries+256*cast(size_t)header.additionalRingEntries;
+			enforce(entryCount>=1&&entryCount<32768,
+				text(source,": SXMD body part ",k," ring ",i," has invalid entry count ",entryCount," (must be 1..32767)"));
+			size_t entriesBytes=entryCount*RingEntry.sizeof;
+			enforce(cast(size_t)ringHeader.offset<=data.length&&entriesBytes<=data.length-ringHeader.offset,
+				text(source,": SXMD body part ",k," ring ",i," entries at offset ",ringHeader.offset," (",entriesBytes," bytes) exceed file size ",data.length));
+			auto entries=cast(RingEntry[])data[ringHeader.offset..ringHeader.offset+entriesBytes];
 			foreach(ref entry;entries){
 				foreach(index;entry.indices){
 					if(index!=ushort.max&&index>=numPositions) numPositions=index+1;
@@ -135,18 +156,32 @@ Model parseSXMD(ubyte[] data){
 			edata~=Ring(ringHeader,entries);
 		}
 		ushort[3][] explicitFaces=[];
-		if(header.numExplicitFaces>0)
-			explicitFaces=cast(ushort[3][])data[header.explicitFaceOffset..header.explicitFaceOffset+(ushort[3]).sizeof*header.numExplicitFaces];
+		if(header.numExplicitFaces>0){
+			size_t explicitBytes=cast(size_t)(ushort[3]).sizeof*header.numExplicitFaces;
+			size_t explicitOff=header.explicitFaceOffset;
+			enforce(explicitOff<=data.length&&explicitBytes<=data.length-explicitOff,
+				text(source,": SXMD body part ",k," explicit faces at offset ",explicitOff," exceed file size"));
+			explicitFaces=cast(ushort[3][])data[explicitOff..explicitOff+explicitBytes];
+		}
 		StripHeader* stripHeader;
 		SeamEntry[] strips;
 		if(header.stripsOffset){
-			stripHeader=cast(StripHeader*)data[header.stripsOffset..header.stripsOffset+StripHeader.sizeof];
-			strips=cast(SeamEntry[])data[header.stripsOffset+StripHeader.sizeof..header.stripsOffset+StripHeader.sizeof+SeamEntry.sizeof*stripHeader.numStrips];
+			size_t stripsOff=header.stripsOffset;
+			enforce(stripsOff<=data.length&&StripHeader.sizeof<=data.length-stripsOff,
+				text(source,": SXMD body part ",k," strip header at offset ",stripsOff," exceeds file size"));
+			stripHeader=cast(StripHeader*)data[stripsOff..stripsOff+StripHeader.sizeof];
+			size_t seamBytes=cast(size_t)SeamEntry.sizeof*stripHeader.numStrips;
+			size_t seamOff=stripsOff+StripHeader.sizeof;
+			enforce(seamOff<=data.length&&seamBytes<=data.length-seamOff,
+				text(source,": SXMD body part ",k," seam entries at offset ",seamOff," exceed file size"));
+			strips=cast(SeamEntry[])data[seamOff..seamOff+seamBytes];
 		}
 		bodyParts~=BodyPart(header,offsets,edata,explicitFaces,stripHeader,strips);
 	}
-	auto positions=cast(Position[])data[vertexOffset..vertexOffset+Position.sizeof*numPositions];
-	auto remainingDataOffset=vertexOffset+Position.sizeof*numPositions;
+	size_t positionsBytes=cast(size_t)Position.sizeof*numPositions;
+	enforce(vertexOffset<=data.length&&positionsBytes<=data.length-vertexOffset,
+		text(source,": SXMD vertex positions at offset ",vertexOffset," (",numPositions," positions) exceed file size ",data.length));
+	auto positions=cast(Position[])data[vertexOffset..vertexOffset+positionsBytes];
 	return Model(zfactor,bones,bodyParts,positions);
 }
 struct RingVertex {
@@ -298,6 +333,7 @@ int advanceRing(uint actorFlags, int lodStep, ref SeamBody body,
 	int target = result >> 16;
 	int boundary = cast(short)(boundarySelector >> 16);
 	while (scan < target && scan < boundary) {
+		enforce(scan >= 0 && scan < cast(int)body.rings.length,"seam ring scan index out of range (corrupted model data)");
 		if (body.rings[scan].selectorFlags & 1) {
 			result = scan << 16;
 			target = scan;
@@ -340,6 +376,7 @@ int[] selectRings(ref SeamBody body, uint actorFlags = 0x1410,
 
 SeamMesh buildSeam(SeamBody[] bodies, size_t owner, int firstRing,
 		int lastRing) {
+	enforce(owner < bodies.length,"seam owner body part index out of range");
 	auto body = bodies[owner];
 	auto records = body.records;
 	SeamMesh result;
@@ -358,7 +395,9 @@ SeamMesh buildSeam(SeamBody[] bodies, size_t owner, int firstRing,
 			size_t part = isOwner ? owner : body.otherPart;
 			if (r.bodyPart == part) {
 				size_t ring = isOwner && boundary ? selectedRing : r.ring;
+				enforce(part < bodies.length && ring < bodies[part].rings.length,"seam record references out-of-range ring (corrupted SXMD seam data)");
 				auto source = bodies[part].rings[ring];
+				enforce(r.vertex < source.vertices.length,"seam record references out-of-range ring vertex (corrupted SXMD seam data)");
 				if (source.active && source.vertices[r.vertex].active) {
 					vertex = source.vertices[r.vertex];
 					return true;
@@ -386,9 +425,12 @@ SeamMesh buildSeam(SeamBody[] bodies, size_t owner, int firstRing,
 			if (!scan(b, wrappedB, false, source)) return result;
 			currentB = cast(uint)result.vertices.length;
 			auto r = records[b];
-			auto v = boundary
-				? bodies[owner].rings[records[a].ring].vertices[records[a].vertex].v
-				: r.v;
+			auto v = r.v;
+			if (boundary) {
+				enforce(records[a].ring < bodies[owner].rings.length &&
+					records[a].vertex < bodies[owner].rings[records[a].ring].vertices.length, "seam ring lookup vertex out of range (corrupted SXMD seam data)");
+				v = bodies[owner].rings[records[a].ring].vertices[records[a].vertex].v;
+			}
 			result.vertices ~= SeamOutputVertex(source.indices,
 				(wrappedB ? body.wrapU : r.u) / 256.0f, v / 256.0f);
 			haveB = true;
@@ -484,7 +526,8 @@ uint[3][] buildCap(uint actorFlags, uint bodyFlags, bool first,
 
 uint[] selectVertices(ref ushort[] flags, int vertexStep,
 		bool hasExplicitFaces, uint actorFlags = 0x1c10) {
-	assert(vertexStep > 0);
+	enforce(vertexStep > 0,"vertex LOD step must be positive");
+	enforce(flags.length > 0 && flags.length < 32768,"LOD ring entry count must be in 1..32767");
 	int end = cast(int)flags.length << 16;
 	int step = hasExplicitFaces ? 0x10000 : vertexStep;
 	if (end / step < 3) step = end / 3 + 1;
@@ -494,7 +537,7 @@ uint[] selectVertices(ref ushort[] flags, int vertexStep,
 		int current = selector >> 16;
 		flags[current] |= 0x100;
 		result ~= cast(uint)current;
-		int next = selector + step;
+		int next = selector > int.max - step ? end : selector + step;
 		int skippedFixed = selector + 0x10000;
 		for (int skipped = current + 1;
 				skipped < (next >> 16) && skippedFixed < end;

@@ -136,8 +136,9 @@ string defaultLoadingScreenPicture(){
 ubyte[] loadTGARGB(string filename,out int width,out int height){
 	import std.file: read;
 	import std.exception: enforce;
+	import std.conv: text;
 	auto data=cast(ubyte[])read(filename);
-	enforce(data.length>=18,"invalid TGA");
+	enforce(data.length>=18,text("invalid TGA '",filename,"': header is shorter than 18 bytes"));
 	int idLength=data[0],colorMapType=data[1],imageType=data[2];
 	int colorMapFirst=data[3]|data[4]<<8,colorMapLength=data[5]|data[6]<<8,colorMapBytes=data[7]/8;
 	width=data[12]|data[13]<<8;
@@ -145,15 +146,18 @@ ubyte[] loadTGARGB(string filename,out int width,out int height){
 	int pixelBytes=data[16]/8;
 	bool topDown=!!(data[17]&0x20);
 	size_t offset=18+idLength;
+	enforce(offset<=data.length,text("truncated TGA '",filename,"': no data after the header"));
 	ubyte[] palette;
 	if(colorMapType==1){
-		enforce(colorMapBytes==3||colorMapBytes==4,"unsupported TGA color map");
-		palette=data[offset..offset+colorMapLength*colorMapBytes];
+		enforce(colorMapBytes==3||colorMapBytes==4,text("unsupported TGA color map entry size in '",filename,"'"));
+		size_t paletteSize=cast(size_t)colorMapLength*colorMapBytes;
+		enforce(paletteSize<=data.length-offset,text("truncated TGA color map in '",filename,"': need ",paletteSize," bytes at offset ",offset,", file size ",data.length));
+		palette=data[offset..offset+paletteSize];
 		offset+=palette.length;
 	}
-	enforce(imageType==1&&colorMapType==1&&pixelBytes==1||imageType==2&&(pixelBytes==3||pixelBytes==4),"unsupported TGA type");
-	enforce(data.length>=offset+cast(size_t)width*height*pixelBytes,"truncated TGA");
-	auto rgb=new ubyte[](3*width*height);
+	enforce(imageType==1&&colorMapType==1&&pixelBytes==1||imageType==2&&(pixelBytes==3||pixelBytes==4),text("unsupported TGA type ",int(imageType)," in '",filename,"'"));
+	enforce(data.length>=offset+cast(size_t)width*height*pixelBytes,text("truncated TGA image data in '",filename,"'"));
+	auto rgb=new ubyte[](3*cast(size_t)width*height);
 	foreach(y;0..height){
 		auto row=topDown?y:height-1-y;
 		foreach(x;0..width){
