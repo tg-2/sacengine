@@ -993,21 +993,34 @@ final class SacScene: Scene{
 	}
 
 	// loading screen (form igam): shown while this player is loading, and afterwards while its sample plays (unless skipped)
-	// then, in a network game, the synchronization form (cnys) over the game screen shows the players' loading progress
+	// without a network, it stays with the full bar until the game has started and the map begins to fade in (the first frames can be slow)
+	// in a network game, the synchronization form (cnys) over the game screen shows the players' loading progress
 	// until the start (also while the host waits for players to join); neither is shown again once the game is playing
 	bool loadingScreenDone=false;
+	bool loadingScreenCoversStart=false; // (the game has started, but the screen would still be black, see startFade)
 	bool loadingSampleStarted=false;
 	bool loadingDone(){
 		if(loadingScreenDone) return true;
 		if(controller&&controller.hasStarted&&(!controller.network||controller.network.playing)){
 			loadingScreenDone=true;
+			loadingScreenCoversStart=info.loadingScreenVisible&&!controller.network; // (not if it was never drawn, e.g. without yielding)
 			if(audio) audio.stopLoadingSample();
 		}
 		return loadingScreenDone;
 	}
+	bool startIsBlack(){
+		import trig_state: startFadeTicks;
+		if(!state) return false;
+		return startFade>=1.0f||state.current.trig.fade.amount>=1.0f&&state.current.trig.tick<startFadeTicks;
+	}
 	bool loadingScreenVisible(){
-		if(loadingDone()||loadingStatus.mapFolder is null) return false;
+		if(loadingDone()){
+			if(loadingScreenCoversStart&&!startIsBlack()) loadingScreenCoversStart=false;
+			return loadingScreenCoversStart;
+		}
+		if(loadingStatus.mapFolder is null) return false;
 		if(controller&&controller.hasStarted) return false;
+		if(!synchronizationNetwork()) return true;
 		return loadingStatus.progress<1.0f||audio&&audio.loadingSamplePlaying();
 	}
 	// network of a game that has not been initialized yet (players wait for the start), with the number of slots (-1: unknown)
@@ -2240,7 +2253,7 @@ final class SacScene: Scene{
 		lobbyNetwork=null;
 		lobbyNumSlots=-1;
 		if(audio) audio.stopGameSounds();
-		loadingScreenDone=loadingSampleStarted=false;
+		loadingScreenDone=loadingScreenCoversStart=loadingSampleStarted=false;
 		loadingStatus=typeof(loadingStatus).init;
 		info.loadingScreenVisible=false;
 		info.resynchProgress=float.nan;
