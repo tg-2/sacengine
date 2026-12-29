@@ -1299,7 +1299,10 @@ void serialize(alias sink,B)(Recording!B recording)in{
 
 	serialize!sink(recording.desynchs);
 
-	serialize!sink(recording.sidechannelChatMessages); // (last, so that older recordings without it can still be read)
+	serialize!sink(recording.sidechannelChatMessages); // (from here on, older recordings may end)
+	import playerview: PlayerViews;
+	auto views=recording.views?recording.views:new PlayerViews();
+	views.write((scope ubyte[] part){ sink(part); });
 }
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
@@ -1365,6 +1368,11 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 	}
 
 	if(data.length) deserialize(recording.sidechannelChatMessages,ObjectState!B.init,data);
+	if(data.length){
+		import playerview: PlayerViews;
+		recording.views=new PlayerViews();
+		recording.views.read(data);
+	}
 }
 
 

@@ -174,6 +174,8 @@ enum PacketType{
 	relayHostLost, // from a guest: nothing arrives from the host anymore
 	// between a dedicated server and a player
 	serverMessage, // (see internet.d)
+	// broadcast (at the end: the numbers of the packets above are also used by dedicated servers)
+	playerView, // camera and mouse of a player (see playerview.d)
 }
 
 enum arrayLengthLimit=4096;
@@ -184,7 +186,7 @@ PacketPurpose purposeFromType(PacketType type){
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction: return hostQuery;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost,serverMessage: return peerToPeer; // (not forwarded)
-		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress: return broadcast;
+		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress,playerView: return broadcast;
 	}
 }
 
@@ -208,6 +210,7 @@ bool isHeaderType(PacketType type){
 		case lobbyState,lobbyMessage,lobbyAction: return true;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
 		case relayData,relayToHost,serverMessage: return true;
+		case playerView: return true;
 	}
 }
 
@@ -298,6 +301,7 @@ struct Packet{
 			case relayHandOver: return text("Packet.relayHandOver(",relayPeer,")");
 			case relayHostLost: return text("Packet.relayHostLost(",relayPeer,")");
 			case serverMessage: return text("Packet.serverMessage(",rawDataSize,"...)");
+			case playerView: return text("Packet.playerView(",rawDataSize,"...)");
 		}
 	}
 	int size=0;
@@ -665,6 +669,13 @@ struct Packet{
 	static Packet serverMessage(ulong rawDataSize){
 		Packet p;
 		p.type=PacketType.serverMessage;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet playerView(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.playerView;
 		p.rawDataSize=rawDataSize;
 		p.size=memberSize!(type,rawDataSize);
 		return p;
@@ -2700,6 +2711,14 @@ final class Network(B){
 				import std.math: isNaN;
 				players[p.player].loadingProgress=isNaN(p.loadingProgress)?0.0f:clamp(p.loadingProgress,0.0f,1.0f);
 				return true;
+			case PacketType.playerView:
+				if(!controller) return false;
+				if(isHost){
+					if(!players[sender].isControllingState) return false; // (e.g. sent before the player knew about its defeat)
+				}else if(sender!=host) return false;
+				if(controller.receiveViews(rawData,isHost?players[sender].slot:-1)) return true;
+				report!true(sender,"sent an invalid view");
+				return false;
 			case PacketType.lobbyState,PacketType.lobbyMessage:
 				if(sender!=host){
 					stderr.writeln("non-host player ",sender," attempted to update the lobby: ",p);

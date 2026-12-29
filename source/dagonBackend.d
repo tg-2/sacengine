@@ -31,6 +31,7 @@ import internet: InternetSession,ServerGame;
 import hotkeys_;
 import wiz: SavedWiz;
 import campaign: CampaignRules, MissionResult;
+import playerview: InterpolatedView,PlayerView,ViewAnchor,ViewMouse;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
@@ -646,6 +647,7 @@ final class SacScene: Scene{
 	void focusCamera(int target,bool reset=true){
 		if(!reset&&camera.target==target) return;
 		camera.target=target;
+		followView=true;
 		targetMovementState=MovementState.init;
 		if(!target){
 			if(!mouse.menuMode){
@@ -5434,6 +5436,7 @@ final class SacScene: Scene{
 					if(mouse.visible) hideMouse();
 					else showMouse();
 				}
+				if(keyDown[KEY_B]) followView=true; // back to what the player sees (see applyPlayerView)
 				if(keyDown[KEY_K]) showMouse();
 				if(keyDown[KEY_L]) hideMouse();
 				if(state) foreach(key;KEY_1..KEY_0+1){
@@ -6394,7 +6397,12 @@ final class SacScene: Scene{
 		}
 		control(dt);
 		frameprof.markLogic("control");
-		if(!captured) cameraControl(dt);
+		if(!captured){
+			auto oldCamera=camera;
+			cameraControl(dt);
+			if(camera.turn!=oldCamera.turn||camera.pitch!=oldCamera.pitch||camera.targetZoom!=oldCamera.targetZoom||camera.minimapZoom!=oldCamera.minimapZoom)
+				followView=false;
+		}
 		updateLoadingScreen();
 		updateLogicCallbacks();
 		startMapTheme();
@@ -6492,7 +6500,8 @@ final class SacScene: Scene{
 				updateCameraTarget();
 				if(camera.target){
 					auto targetFacing=state.current.movingObjectById!((obj)=>obj.creatureState.facing, function float(){ assert(0); })(camera.target);
-					updateCameraPosition(dt,targetFacing!=camera.lastTargetFacing,mouse.dragging||mouse.rotating);
+					bool viewApplied=applyPlayerView();
+					updateCameraPosition(dt,!viewApplied&&targetFacing!=camera.lastTargetFacing,viewApplied||mouse.dragging||mouse.rotating);
 					camera.lastTargetFacing=targetFacing;
 				}
 				updateTriggerCameraReturn();
@@ -6516,6 +6525,8 @@ final class SacScene: Scene{
 		else if(audio&&(state||lobbyVisible||mainMenuOpen)) audio.updateTheme(dt); // (lobby music, until it has faded out)
 		frameprof.markLogic("audio");
 		updateCursor(dt);
+		updatePlayerCursor();
+		shareView();
 		updateTextCursor(dt);
 		updateTriggerProjection();
 		frameprof.markLogic("cursor");
@@ -6596,6 +6607,7 @@ final class SacScene: Scene{
 			return Target(TargetType.soul,id,cur.soulById!((soul)=>soul.position,function Vector3f(){ assert(0); })(id),TargetLocation.scene);
 		}else return Target.init;
 	}
+	Target sceneTarget; // (what is exactly below the mouse, unlike mouse.target, which can still be the target from before)
 	void updateMouseTarget(){
 		if(mouse.menuMode){
 			if(mouse.status==MouseStatus.xmenu) mouse.status=MouseStatus.standard;
@@ -6607,6 +6619,7 @@ final class SacScene: Scene{
 		}
 		if(!state) mouse.cachedTarget=Target.init; // (the game was left, its objects are gone)
 		auto target=!state&&!mouse.menuMode?Target.init:mouse.status==MouseStatus.xmenu?mouse.target:computeMouseTarget();
+		sceneTarget=target.location==TargetLocation.scene?target:Target.init;
 		if(!mouse.menuMode){
 			if(target.location==TargetLocation.scene)
 				if(target.id!=0&&(!state||!state.current.isValidTarget(target.id,target.type)))
@@ -6664,6 +6677,156 @@ final class SacScene: Scene{
 					 (mouse.status==MouseStatus.icon&&!mouse.dragging&&!!target.type.among(TargetType.creature,TargetType.building,TargetType.soul)));
 		}else mouse.showFrame=false;
 
+	}
+	// what the players see (see playerview.d)
+	bool followView=true; // (observer) the camera moves as that of the player who is watched, until the observer turns it (B: again)
+	private int watchedSlot(){ // (observer: slot of the player whose wizard the camera follows, -1: none)
+		if(!state||!controller||!camera.target||!observing) return -1;
+		foreach(i,ref slot;state.slots.data) if(slot.wizard==camera.target) return to!int(i);
+		return -1;
+	}
+	// returns whether the camera follows the view of the player
+	private bool applyPlayerView(){
+		if(!followView) return false;
+		auto slot=watchedSlot();
+		InterpolatedView view;
+		if(slot==-1||!controller.getView(slot,view)) return false;
+		camera.turn=view.view.turn;
+		camera.pitch=view.view.pitch;
+		camera.zoom=camera.targetZoom=max(0.0f,min(view.view.zoom,1.0f));
+		camera.minimapZoom=max(0.5f,min(view.view.minimapZoom,15.0f));
+		if(view.view.spellbookTab<=SpellType.max) spellbookTab=cast(SpellType)view.view.spellbookTab;
+		return true;
+	}
+	private enum viewSkyDistance=1000.0f;
+	private Vector3f viewOrigin(){ return fpview.camera.position+fpview.camera.eyePosition; }
+	// where the mouse of a player points, in the world (minimap: only x and y matter)
+	private bool viewMousePosition(ref ViewMouse mouse,out Vector3f position){
+		final switch(mouse.anchor){
+			case ViewAnchor.none: return false;
+			case ViewAnchor.world,ViewAnchor.minimap: position=mouse.position; return true;
+			case ViewAnchor.object:
+				if(!state.current.isValidTarget(mouse.id)) return false;
+				position=viewObjectPosition(mouse.id)+mouse.position;
+				return true;
+			case ViewAnchor.direction: position=viewOrigin+mouse.position; return true;
+			case ViewAnchor.selectionRoster: position=Vector3f(0.0f,0.5f*info.height,0.0f)+hudScaling*mouse.position; return true;
+			case ViewAnchor.spellbook: position=Vector3f(0.0f,info.height,0.0f)+hudScaling*mouse.position; return true;
+		}
+	}
+	private Vector3f viewObjectPosition(int id){
+		if(state.current.isValidTarget(id,TargetType.soul)) return state.current.soulById!((ref soul)=>soul.position,()=>Vector3f(0.0f,0.0f,0.0f))(id);
+		return state.current.objectReadById!((ref objects,i)=>objects.positions[i])(id);
+	}
+	private void updatePlayerCursor(){
+		info.playerCursor.visible=false;
+		auto slot=watchedSlot();
+		InterpolatedView view;
+		if(slot==-1||!controller.getView(slot,view)) return;
+		alias Location=PlayerCursor!DagonBackend.Location;
+		static Location location(ViewAnchor anchor){
+			final switch(anchor) with(ViewAnchor){
+				case none,world,object,direction: return Location.scene;
+				case minimap: return Location.minimap;
+				case selectionRoster,spellbook: return Location.screen;
+			}
+		}
+		auto shown=&view.view.mouse;
+		Vector3f position,nextPosition;
+		auto valid=viewMousePosition(view.view.mouse,position), nextValid=viewMousePosition(view.nextMouse,nextPosition);
+		if(valid&&nextValid&&location(view.view.mouse.anchor)==location(view.nextMouse.anchor))
+			position+=view.fraction*(nextPosition-position);
+		else if(view.fraction>=0.5f){
+			valid=nextValid;
+			position=nextPosition;
+		}
+		if(view.fraction>=0.5f) shown=&view.nextMouse;
+		if(!valid) return;
+		PlayerCursor!DagonBackend cursor;
+		cursor.visible=true;
+		cursor.location=location(shown.anchor);
+		cursor.position=position;
+		cursor.cursor=shown.cursor<=Cursor.max?cast(Cursor)shown.cursor:Cursor.normal;
+		cursor.showIcon=1<=shown.icon&&shown.icon<=MouseIcon.max+1;
+		if(cursor.showIcon) cursor.icon=cast(MouseIcon)(shown.icon-1);
+		if(cursor.showIcon&&cursor.icon.among(MouseIcon.spell,MouseIcon.ability)){
+			if(auto known=shown.spell in SacSpell!DagonBackend.spells) cursor.spell=*known; // (the tag can come from the network)
+			if(!cursor.spell||!cursor.spell.icon) cursor.showIcon=false;
+		}
+		cursor.targetValid=shown.targetValid;
+		cursor.side=state.slots[slot].controlledSide;
+		info.playerCursor=cursor;
+	}
+	// where the mouse of this player points: always on the line from the camera through the mouse, at the distance of the target,
+	// so that observers see it at the same place on the screen as this player if they have the same camera
+	private ViewMouse ownViewMouse(){
+		ViewMouse result;
+		if(mouse.menuMode||!mouse.visible) return result;
+		result.cursor=cast(ubyte)mouse.cursor;
+		if(mouse.status==MouseStatus.icon&&!mouse.dragging){
+			result.icon=cast(ubyte)(mouse.icon+1);
+			result.targetValid=mouse.targetValid;
+			if(mouse.icon.among(MouseIcon.spell,MouseIcon.ability)&&mouse.spell) result.spell=mouse.spell.tag;
+		}
+		final switch(mouse.loc){
+			case MouseLocation.scene: break;
+			case MouseLocation.minimap:
+				result.anchor=ViewAnchor.minimap;
+				result.position=renderer.minimapToWorld(Vector2f(mouse.x,mouse.y),info);
+				return result;
+			case MouseLocation.selectionRoster:
+				result.anchor=ViewAnchor.selectionRoster;
+				result.position=Vector3f(mouse.x,mouse.y-0.5f*info.height,0.0f)/hudScaling;
+				return result;
+			case MouseLocation.spellbook:
+				result.anchor=ViewAnchor.spellbook;
+				result.position=Vector3f(mouse.x,mouse.y-info.height,0.0f)/hudScaling;
+				return result;
+		}
+		auto origin=viewOrigin;
+		auto onScreen=Vector3f(2.0f*mouse.x/info.width-1.0f,1.0f-2.0f*mouse.y/info.height,0.5f);
+		auto direction=(transform(fpview.camera.worldTrans,transform(rc3d.projectionMatrix.inverse,onScreen))-origin).normalized;
+		auto target=mouse.status==MouseStatus.xmenu?Target.init:sceneTarget;
+		float distance=float.nan;
+		switch(target.type) with(TargetType){
+			case terrain: distance=dot(target.position-origin,direction); break;
+			case creature,building:
+				if(!state.current.isValidTarget(target.id,target.type)) break;
+				auto otarget=OrderTarget(target);
+				auto hitbox=otarget.hitbox(state.current);
+				distance=rayBoxIntersect(origin,direction,hitbox);
+				if(distance==float.infinity) distance=dot(0.5f*(hitbox[0]+hitbox[1])-origin,direction);
+				break;
+			case soul:
+				if(state.current.isValidTarget(target.id,soul)) distance=dot(viewObjectPosition(target.id)+Vector3f(0.0f,0.0f,1.0f)-origin,direction);
+				break;
+			default: break;
+		}
+		if(!(0.1f<distance&&distance<viewSkyDistance)){
+			result.anchor=ViewAnchor.direction;
+			result.position=viewSkyDistance*direction;
+		}else if(target.type==TargetType.terrain){
+			result.anchor=ViewAnchor.world;
+			result.position=origin+distance*direction;
+		}else{
+			result.anchor=ViewAnchor.object;
+			result.id=target.id;
+			result.position=origin+distance*direction-viewObjectPosition(target.id);
+		}
+		return result;
+	}
+	// sends what this player sees to the others and adds it to the recording (--share-view)
+	private void shareView(){
+		if(!options.shareView||!state||!controller||!controller.viewDue()||observing||triggerCameraInputCaptured) return;
+		if(state.slots[controller.controlledSlot].wizard!=camera.target) return;
+		PlayerView view;
+		view.turn=camera.turn;
+		view.pitch=camera.pitch;
+		view.zoom=camera.zoom;
+		view.minimapZoom=camera.minimapZoom;
+		view.spellbookTab=cast(ubyte)spellbookTab;
+		view.mouse=ownViewMouse();
+		controller.addView(view);
 	}
 	void animateTarget(Target target){
 		switch(target.type){

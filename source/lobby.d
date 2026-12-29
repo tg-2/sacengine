@@ -1305,6 +1305,11 @@ class Lobby(B){
 		if(toContinue){
 			gameState.commands=toContinue.commands;
 			assert(options.continueFrame+1==gameState.commands.length);
+			if(toContinue.views){ // (the new recording also has what was before)
+				toContinue.views.truncate(options.continueFrame);
+				controller.views=toContinue.views;
+				if(recording) recording.views=controller.views;
+			}
 		}
 		if(toContinue||playback&&options.continueFrame){
 			playAudio=false;

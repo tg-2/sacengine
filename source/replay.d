@@ -5,15 +5,17 @@
 // Recordings that are written while the game is running: the host of a game sends them to a dedicated server (see internet.d), which
 // only appends the parts to a file. If another player hosts the game, it continues the recording.
 // "RCPS", length of commit (uint), commit, then parts: length of data (uint), PartType (uint), data (serialized, compressed).
-// A part of commands replaces everything from its first frame on (the new host may have committed less frames than the previous one).
+// A part of commands replaces everything from its first frame on (the new host may have committed less frames than the previous one),
+// a part of views as well.
 
-import state, recording_, serialize_, internet, lobby, util;
+import state, recording_, serialize_, internet, lobby, util, playerview;
 import std.exception, std.stdio, std.algorithm, std.conv;
 import core.time;
 
 enum PartType: uint{
 	start, // map name, crc32 of the map, GameInit
 	commands, // first frame, commands of each frame
+	views, // first frame, what the players saw (see PlayerViews.write)
 	// (others are ignored)
 }
 
@@ -32,6 +34,7 @@ private void putPart(ref Array!ubyte data,PartType type,scope const(ubyte)[] par
 struct ReplaySender(B){
 	enum delay=10.seconds, delayBehind=1.seconds;
 	enum maxFrames=3600; // (in one part)
+	enum viewLatency=60; // (frames) views may arrive later than the commands of the same frames, so they are sent later
 	private bool requested=false, active=false;
 	private int number, nextFrame;
 	private bool needsHeader;
@@ -39,7 +42,7 @@ struct ReplaySender(B){
 
 	// to be called each frame while the player hosts a running game of the server. wanted: the host wants a recording and nobody
 	// has declined (only asked at the start of the game). If the game is recorded, the server also asks every new host to continue
-	void step(InternetSession session,GameState!B state,int hostSince,bool wanted){
+	void step(InternetSession session,GameState!B state,PlayerViews views,int hostSince,bool wanted){
 		if(!session.online) return;
 		if(!requested){
 			requested=true;
@@ -54,17 +57,17 @@ struct ReplaySender(B){
 			next=MonoTime.currTime;
 		}
 		if(!active||MonoTime.currTime<next) return;
-		auto complete=sendPart(session,state);
+		auto complete=sendPart(session,state,views);
 		next=MonoTime.currTime+(complete?delay:delayBehind);
 	}
 	// the player leaves the game: what is missing until now
-	void finish(InternetSession session,GameState!B state){
+	void finish(InternetSession session,GameState!B state,PlayerViews views){
 		if(!active||!session.online||!state||!state.committed) return;
-		foreach(_;0..10) if(sendPart(session,state)) break;
+		foreach(_;0..10) if(sendPart(session,state,views)) break;
 		active=false;
 	}
 	// returns whether nothing is left to send
-	private bool sendPart(InternetSession session,GameState!B state){
+	private bool sendPart(InternetSession session,GameState!B state,PlayerViews views){
 		auto committed=min(state.committedFrame,to!int(state.commands.length)); // (no more commands for the frames before it)
 		if(nextFrame>=committed) return true;
 		for(auto end=min(nextFrame+maxFrames,committed);;end=nextFrame+(end-nextFrame)/2){
@@ -82,6 +85,14 @@ struct ReplaySender(B){
 			serialize!put(numFrames);
 			foreach(frame;nextFrame..end) serialize!put(state.commands[frame]);
 			putPart(data,PartType.commands,commands.data);
+			if(views&&views.numSlots){
+				Array!ubyte viewData;
+				void putViews(scope ubyte[] part){ viewData~=part; }
+				int firstView=max(0,nextFrame-viewLatency);
+				serialize!putViews(firstView);
+				views.write(&putViews,firstView,max(0,end-viewLatency));
+				putPart(data,PartType.views,viewData.data);
+			}
 			if(data.length>maxReplayPart&&numFrames>1) continue; // (many commands: fewer frames)
 			session.sendReplay(number,nextFrame,end,data.data);
 			needsHeader=false;
@@ -152,6 +163,13 @@ Recording!B loadStreamedRecording(B)(ubyte[] data,string filename){
 					deserialize(frameCommands,ObjectState!B.init,content);
 					commands~=move(frameCommands);
 				}
+				break;
+			case PartType.views:
+				int first;
+				deserialize(first,ObjectState!B.init,content);
+				if(!recording.views) recording.views=new PlayerViews();
+				recording.views.truncate(first);
+				recording.views.read(content);
 				break;
 		}
 	}
