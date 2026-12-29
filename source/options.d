@@ -110,7 +110,7 @@ struct Options{
 	// global settings
 	bool noMap=false;
 	string[] mapList; // (--map-list: the maps that the host can choose in the lobby, otherwise those in the folder maps)
-	int[] teamSizes;
+	int[] teamSizes; // (--2v2, --ffa, --5ffa etc., see parseTeamSizes in lobby.d)
 	bool mirrorMatch=false;
 	bool shuffleSides=false;
 	bool shuffleTeams=false;

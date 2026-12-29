@@ -7,14 +7,42 @@ import loading: loadingPhase, loadingStep, loadingStatus;
 import std.string, std.range, std.algorithm, std.stdio;
 import std.exception, std.conv;
 
-auto teamSizesToTeams(int[] teamSizes){
-	int sumSiz=sum(teamSizes);
-	return zip(zip(iota(to!int(teamSizes.length)),teamSizes)
-	    .map!(tn=>tn[0].repeat(tn[1]))
-	    .joiner.repeat.joiner,
-	    recurrence!((a,n)=>a[n-1]+teamSizes.length)(0)
-	    .map!(i=>i.repeat(sumSiz)).joiner
-	).map!(x=>x[0]+x[1]);
+// teams of a game, as in "--2v2" and "/2v2" (name without the "--" or "/"): the number of players of each team ("2v2", "1v3", "2v2v2", also
+// "4": one team), "ffa" (no teams, any number of players) or "5ffa" (no teams, 5 players); sizes is not changed if the name is not a team setup
+bool parseTeamSizes(const(char)[] name,ref int[] sizes){
+	import std.uni: icmp;
+	static int number(const(char)[] digits){ // (-1: not a number of players)
+		if(!digits.length||digits.length>2||!digits.all!(c=>'0'<=c&&c<='9')) return -1;
+		return to!int(digits);
+	}
+	int[] result;
+	if(name.length>=3&&icmp(name[$-3..$],"ffa")==0){
+		auto numPlayers=name.length==3?1:number(name[0..$-3]);
+		if(numPlayers<1||numPlayers>maxMapSlots) return false;
+		result=1.repeat(numPlayers).array;
+	}else{
+		foreach(part;name.splitter!(c=>c=='v'||c=='V')){
+			auto size=number(part);
+			if(size<0) return false;
+			result~=size;
+		}
+		auto numPlayers=sum(result);
+		if(numPlayers<1||numPlayers>maxMapSlots) return false;
+	}
+	sizes=result;
+	return true;
+}
+// everyone plays alone, without teams ("?" in the lobby); 1v1 is shown with two teams
+bool isFfa(scope const(int)[] sizes){ return sizes.length&&sizes.length!=2&&sizes.all!(size=>size==1); }
+// number of players that the teams are for (0: not given, any number)
+int numTeamPlayers(scope const(int)[] sizes){ return sizes.length==1&&isFfa(sizes)?0:sum(sizes); }
+void putTeamSizes(alias put)(scope const(int)[] sizes){ // (inverse of parseTeamSizes)
+	import std.format: sformat;
+	char[12] buffer;
+	if(isFfa(sizes)){
+		if(sizes.length>1) put(sformat(buffer[],"%d",sizes.length));
+		put("FFA");
+	}else foreach(i,size;sizes) put(sformat(buffer[],i?"v%d":"%d",size));
 }
 
 // lobby: the game setup that the players see and change before the game starts (shown by the lobby screen)
@@ -61,12 +89,19 @@ enum LobbyActionType{
 	shuffle, // host: shuffles the players and computer players among the slots of the game (chat command /shuffle)
 	setMap, // host: changes the map (chat command /map name)
 	propose, // other players: a setting command for the host to accept (/accept)
+	setTeams, // host: the teams of the game (chat commands /2v2, /ffa etc.)
+	openSlots, // host: all closed slots of the game become open (chat command /open)
+	closeSlots, // host: all open slots of the game become closed (chat command /close)
+	setComputers, // host: number of computer players, in the open slots of the game (chat command /bots)
 }
 struct LobbyAction{
 	LobbyActionType type;
 	int slot=-1;
 	Array!char text; // chat
 	LobbySettings settings; // setSettings
+	Array!int teamSizes; // setTeams (see parseTeamSizes)
+	int numComputers=-1; // setComputers (-1: one for each open slot)
+	int botType=-1; // setComputers: SideType of all computer players (-1: they keep theirs, new ones are the original's)
 	int sequence=0; // (other players: number of the action, the host confirms the last one it performed)
 }
 // settings of the game that the lobby shows (chosen by the host, the game initialization uses them)
@@ -184,6 +219,7 @@ struct LobbyData{
 	// chosen by the host for all slots (--gods, --NvN): the players cannot change theirs until the host changes one in the lobby
 	Array!God gods; // (God.none: up to the player)
 	Array!int teams;
+	Array!int teamSizes; // (of the teams that the host has chosen, see parseTeamSizes; empty: up to the players)
 	Array!char replayDeclined; // (names of the players who do not want their games to be saved by a server: --no-server-replays)
 	Array!int sequences; // (by player: the last action of the player that the host performed, see LobbyAction.sequence)
 	enum chatMessageLimit=512;
@@ -232,6 +268,62 @@ struct LobbyData{
 			slots[numSlots-1]=LobbySlot(closed?LobbySlotType.closed:LobbySlotType.open);
 		}
 		if(slots.length!=numSlots) slots.length=numSlots;
+	}
+	// teams chosen by the host (parseTeamSizes), they stay with the slots until the host changes one in the lobby
+	void setTeamSizes(scope const(int)[] sizes){
+		teamSizes.assign(sizes);
+		updateTeams();
+	}
+	// slots in order get the teams of teamSizes; if those are for a certain number of players, that many slots of the game are used:
+	// those that players and computer players are in, then open ones, then closed ones, and the other open slots are closed
+	// (also when the map changes, slots without an altar are not used)
+	void updateTeams(){
+		teams.length=0;
+		if(teamSizes.length){
+			teams.length=gameSlots;
+			teams.data[]=-1;
+			if(auto numPlayers=numTeamPlayers(teamSizes.data)){
+				static int priority(ref const LobbySlot slot){
+					final switch(slot.type) with(LobbySlotType){
+						case human: return slot.observer?4:0;
+						case computer: return 1;
+						case open: return 2;
+						case closed: return 3;
+					}
+				}
+				Array!bool used;
+				used.length=min(gameSlots,slots.length);
+				foreach(wanted;0..5) foreach(i;0..used.length){
+					if(!numPlayers) break;
+					if(used[i]||locked(i)||priority(slots[i])!=wanted) continue;
+					used[i]=true;
+					numPlayers--;
+				}
+				int team=0, numInTeam=0;
+				foreach(i;0..used.length){
+					if(!used[i]){
+						if(slots[i].type==LobbySlotType.open) slots[i].type=LobbySlotType.closed;
+						continue;
+					}
+					if(slots[i].type==LobbySlotType.closed) slots[i].type=LobbySlotType.open;
+					if(isFfa(teamSizes.data)) continue;
+					while(numInTeam==teamSizes[team]) team++, numInTeam=0;
+					teams[i]=team;
+					numInTeam++;
+				}
+			}
+		}
+		applyRules();
+	}
+	int numUsableSlots()const{ // slots of the game that can get a wizard
+		int result=0;
+		foreach(i;0..min(gameSlots,slots.length)) if(!locked(i)) result++;
+		return result;
+	}
+	int numPlayersInGame()const{ // players and computer players who would get a wizard
+		int result=0;
+		foreach(i;0..min(gameSlots,slots.length)) if(!locked(i)&&slots[i].playing) result++;
+		return result;
 	}
 	// slots of the game without an altar have a lock instead of their number: they can be open or closed, but get no computer player
 	bool locked(size_t slot)const{ return slot<gameSlots&&slot<altars.length&&!altars[slot]; }
@@ -291,7 +383,7 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
-			case setSettings,shuffle: return host;
+			case setSettings,shuffle,setTeams,openSlots,closeSlots,setComputers: return host;
 			case setMap: return host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case propose: return !host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case whisper:
@@ -320,7 +412,7 @@ struct LobbyData{
 				else slot.god=slot.god==God.max?randomGod:slot.god==randomGod||slot.god==God.none?God.persephone:cast(God)(slot.god+1);
 				break;
 			case nextTeam: // teams in order, then none
-				if(host) teams.length=0;
+				if(host) teams.length=0, teamSizes.length=0;
 				auto slot=&slots[action.slot];
 				slot.team=slot.team<0?0:slot.team>=2?-1:slot.team+1;
 				break;
@@ -329,7 +421,12 @@ struct LobbyData{
 				slot.notReady=!slot.notReady;
 				if(slot.notReady) slot.ready=false;
 				break;
-			case takeSlot: swap(slots[slotOf(player)],slots[action.slot]); break;
+			case takeSlot:
+				auto own=slotOf(player);
+				if(slots[action.slot].type==LobbySlotType.closed&&max(own,action.slot)<teams.length)
+					swap(teams[own],teams[action.slot]); // (the slot that is closed instead is not one of a team, see updateTeams)
+				swap(slots[own],slots[action.slot]);
+				break;
 			case nextSlotType:
 				auto slot=&slots[action.slot];
 				with(LobbySlotType) final switch(slot.type){
@@ -354,6 +451,26 @@ struct LobbyData{
 					swap(slots[a],slots[b]);
 					swap(slots[a].team,slots[b].team);
 				}
+				break;
+			case setTeams: setTeamSizes(action.teamSizes.data); break;
+			case openSlots,closeSlots:
+				auto from=action.type==openSlots?LobbySlotType.closed:LobbySlotType.open, to=action.type==openSlots?LobbySlotType.open:LobbySlotType.closed;
+				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==from) slot.type=to;
+				break;
+			case setComputers: // (added to the open slots in order, removed from the last slots)
+				int left=action.numComputers;
+				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==LobbySlotType.computer&&left!=-1){
+					if(left) left--;
+					else slot=LobbySlot.init;
+				}
+				foreach(i;0..min(gameSlots,slots.length)){
+					if(!left) break;
+					if(slots[i].type!=LobbySlotType.open||locked(i)) continue;
+					slots[i]=LobbySlot(LobbySlotType.computer);
+					if(left!=-1) left--;
+				}
+				if(action.botType!=-1)
+					foreach(ref slot;slots.data) if(slot.type==LobbySlotType.computer) slot.botType=cast(SideType)action.botType;
 				break;
 			default: break; // (not about the state)
 		}
@@ -545,10 +662,9 @@ int mapPlayers(const(char)[] name){
 	catch(Exception e) return -1;
 }
 const(char)[] mapNameWithoutPlayers(const(char)[] name){ return mapPlayers(name)==-1?name:name[name.indexOf(')')+1..$].stripLeft; }
-// number of players that a map should have: from --1v1 etc., else the players that do not observe, else the slots of the game
-int wantedMapPlayers(ref const LobbyData data,ref Options options){
-	int numPlayers=0;
-	foreach(size;options.teamSizes) numPlayers+=size;
+// number of players that a map should have: from the teams (/1v1, --1v1 etc.), else the players that do not observe, else the slots of the game
+int wantedMapPlayers(ref const LobbyData data){
+	int numPlayers=numTeamPlayers(data.teamSizes.data);
 	if(!numPlayers) foreach(i;0..min(data.gameSlots,data.slots.length)) if(data.slots[i].playing) numPlayers++;
 	if(!numPlayers) numPlayers=data.gameSlots;
 	return numPlayers;
@@ -1459,7 +1575,8 @@ class Lobby(B){
 	}do{
 		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
 		int mapSlots=mapGameSlots!B(options); // (a map already chosen before entering the lobby sets the game slots just like /map)
-		data.gameSlots=mapSlots>0?mapSlots:max(network&&!options.observer?1:0,options.numSlots);
+		bool withTeams=options.gameMode!=GameMode.scenario&&options.teamSizes.length;
+		data.gameSlots=mapSlots>0?mapSlots:max(network&&!options.observer?1:0,options.numSlots,withTeams?numTeamPlayers(options.teamSizes):0);
 		data.slots.length=max(network&&!options.observer?1:0,data.gameSlots);
 		data.maxSlots=maxLobbySlots(data.gameSlots,options);
 		if(mapSlots>0) options.numSlots=data.gameSlots;
@@ -1467,8 +1584,6 @@ class Lobby(B){
 		data.settings=LobbySettings(options,!!network);
 		findAltars!B(data.altars,data.gameSlots,options);
 		data.gods.assign(options.gods);
-		if(options.gameMode!=GameMode.scenario&&options.teamSizes.length)
-			foreach(team;teamSizesToTeams(options.teamSizes).take(data.slots.length)) data.teams~=team;
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
 		foreach(k,botSlot;options.botSlots){
@@ -1481,6 +1596,7 @@ class Lobby(B){
 			if(options.botTypes.length) slot.botType=options.botTypes[min(k,$-1)]; // (the last type is for all further computer players)
 			data.slots[botSlot]=slot;
 		}
+		if(withTeams) data.setTeamSizes(options.teamSizes); // (after the computer players: they keep their slots)
 		data.applyRules();
 		lobbyInitialized=true;
 	}
@@ -1560,7 +1676,15 @@ class Lobby(B){
 			options.numSlots=numSlots;
 		}
 		findAltars!B(data.altars,data.gameSlots,options);
+		if(data.teamSizes.length) data.updateTeams();
 		data.applyRules();
+	}
+	// tells the host if the teams do not fit the map or the players
+	void checkTeams(){
+		auto numPlayers=numTeamPlayers(data.teamSizes.data);
+		if(!numPlayers) return;
+		if(data.numUsableSlots<numPlayers) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but the map only has room for ",to!string(data.numUsableSlots),".");
+		else if(data.numPlayersInGame>numPlayers) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but there are ",to!string(data.numPlayersInGame),". The others have no team.");
 	}
 	// map that the host means with "/map name": the name of the file without ".scp", also without the number of players in front ("(2) "),
 	// case insensitive, or the start of such a name; if it matches several maps, the one for the number of players (wantedMapPlayers)
@@ -1580,7 +1704,7 @@ class Lobby(B){
 			matches~=candidate;
 		}
 		if(matches.length>1){
-			auto numPlayers=wantedMapPlayers(data,options);
+			auto numPlayers=wantedMapPlayers(data);
 			auto fitting=matches.filter!(map=>mapPlayers(map.baseName.stripExtension)==numPlayers).array;
 			if(fitting.length) matches=fitting;
 		}
@@ -1642,6 +1766,8 @@ class Lobby(B){
 			B.lobbyChat("Commands: /me text, /kick name, /whisper name text.");
 			B.lobbyChat("/report name reason (to the moderators of a dedicated server).");
 			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
+			B.lobbyChat("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (number of slots and teams),");
+			B.lobbyChat("/open, /close (the open slots), /bots [n] [shiny|warlord],");
 			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
 			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");
 			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
@@ -1671,12 +1797,12 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.chat,-1,move(proposal));
 			proposal=Array!char.init;
 			Array!char accepted;
-			if(settingCommand(action,accepted)!=1) return false;
+			if(settingCommand(action,accepted,options)!=1) return false;
 			say(playerName(me,options)," accepts ",accepted.data,".");
 			return true;
 		}
 		Array!char effective;
-		final switch(settingCommand(action,effective)){
+		final switch(settingCommand(action,effective,options)){
 			case 0: break;
 			case 1:
 				if(action.type==LobbyActionType.setSettings) say(playerName(me,options)," sets ",effective.data,"."); // (the others see what changed)
@@ -1689,12 +1815,14 @@ class Lobby(B){
 		}
 		return true;
 	}
-	// the settings of the game: "/map name", "/shuffle" (the slots), "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
+	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
+	// "/bots n shiny|warlord" (number of computer players, without n: in all open slots), "/map name", "/shuffle" (the slots),
+	// "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
 	// "/xp x" (experience rate), "/aidamage x", "/friendlydamage x", "/gibchance x", and switches (no argument: the other value), the other
 	// players propose the command to the host instead (the command is checked here, the map only by the host)
 	// returns 0: not a setting command, 1: action to send, -1: not sent (the line saying why is shown)
 	// effective: the command with the value that the setting really gets, which is limited to its range (for the chat and proposals)
-	int settingCommand(ref LobbyAction action,ref Array!char effective){
+	int settingCommand(ref LobbyAction action,ref Array!char effective,ref Options options){
 		import std.uni: icmp, toLower;
 		auto text=action.text.data;
 		auto command=text.findSplit(" ");
@@ -1720,6 +1848,46 @@ class Lobby(B){
 		if(isCommand("/shuffle")){
 			if(!isHost) return propose();
 			action=LobbyAction(LobbyActionType.shuffle);
+			return 1;
+		}
+		int[] teamSizes;
+		if(command[0].startsWith("/")&&parseTeamSizes(command[0][1..$],teamSizes)){
+			if(data.settings.gameMode==GameMode.scenario){
+				B.lobbyChat("The teams of a scenario cannot be changed.");
+				return -1;
+			}
+			effective.assign(command[0]);
+			if(!isHost) return propose();
+			auto numPlayers=numTeamPlayers(teamSizes);
+			if(options.map.length&&numPlayers>data.numUsableSlots){ // (without a map the lobby gets enough slots)
+				B.lobbyChat("The map only has room for ",to!string(data.numUsableSlots)," players.");
+				return -1;
+			}
+			action=LobbyAction(LobbyActionType.setTeams);
+			action.teamSizes.assign(teamSizes);
+			return 1;
+		}
+		if(isCommand("/open","/close")){
+			effective.assign(command[0]);
+			if(!isHost) return propose();
+			action=LobbyAction(isCommand("/open")?LobbyActionType.openSlots:LobbyActionType.closeSlots);
+			return 1;
+		}
+		if(isCommand("/bots")){
+			int numComputers=-1, botType=-1;
+			foreach(word;rest.splitter){
+				if(word.all!(c=>'0'<=c&&c<='9')&&word.length<=2&&numComputers==-1) numComputers=to!int(word);
+				else if(icmp(word,"shiny")==0&&botType==-1) botType=SideType.shinyBot;
+				else if(icmp(word,"warlord")==0&&botType==-1) botType=SideType.warlordBot;
+				else{
+					B.lobbyChat("Usage: /bots [number] [shiny|warlord]");
+					return -1;
+				}
+			}
+			if(!isHost) return propose();
+			action=LobbyAction(LobbyActionType.setComputers);
+			action.numComputers=numComputers;
+			action.botType=botType;
 			return 1;
 		}
 		auto settings=data.settings;
@@ -1922,10 +2090,33 @@ class Lobby(B){
 				changeMap(map,options);
 				import std.path: baseName, stripExtension;
 				say(playerName(player,options)," changes the map to ",map.baseName.stripExtension,".");
+				checkTeams();
 				break;
 			case LobbyActionType.shuffle:
 				data.apply(player,host,action);
 				say(playerName(player,options)," shuffles the slots.");
+				break;
+			case LobbyActionType.setTeams:
+				auto numPlayers=numTeamPlayers(action.teamSizes.data);
+				if(!options.map.length&&numPlayers>data.gameSlots){ // (no map yet: any number of slots)
+					data.setGameSlots(numPlayers,maxLobbySlots(numPlayers,options));
+					options.numSlots=numPlayers;
+					findAltars!B(data.altars,data.gameSlots,options);
+				}
+				data.apply(player,host,action);
+				Array!char teams;
+				putTeamSizes!((const(char)[] text){ foreach(char c;text) teams~=c; })(action.teamSizes.data);
+				say(playerName(player,options)," sets the teams to ",teams.data,".");
+				checkTeams();
+				break;
+			case LobbyActionType.openSlots,LobbyActionType.closeSlots:
+				data.apply(player,host,action);
+				say(playerName(player,options),action.type==LobbyActionType.openSlots?" opens the closed slots.":" closes the open slots.");
+				break;
+			case LobbyActionType.setComputers:
+				data.apply(player,host,action);
+				auto numComputers=data.slots.data.count!((ref slot)=>slot.type==LobbySlotType.computer);
+				say(playerName(player,options)," sets the number of computer players to ",to!string(numComputers),".");
 				break;
 			case LobbyActionType.propose:
 				import std.utf: validate;
@@ -2094,9 +2285,15 @@ class Lobby(B){
 	bool playersReady(){
 		return data.slots.data[0..data.gameSlots].all!((ref slot)=>slot.type!=LobbySlotType.human||slot.observer||slot.ready);
 	}
-	// --auto-start: the host starts the game once enough players are ready to play
+	// --auto-start: the host starts the game once enough players are ready to play (at most one for each slot that is not closed)
 	bool enoughPlayers(ref Options options){
-		return data.slots.data[0..data.gameSlots].count!((ref slot)=>slot.playing&&(slot.ready||slot.type==LobbySlotType.computer))>=options.numSlots;
+		int numAvailable=0, numReady=0;
+		foreach(i,ref slot;data.slots.data[0..data.gameSlots]){
+			if(slot.type==LobbySlotType.closed||data.locked(i)) continue;
+			numAvailable++;
+			if(slot.playing&&(slot.ready||slot.type==LobbySlotType.computer)) numReady++;
+		}
+		return numReady>=min(options.numSlots,max(1,numAvailable));
 	}
 	// game initialization from the lobby: only now the players whose slot does not get a wizard become observers
 	// (the map has no altar for it, or it is not a slot of the game), their choices in the lobby are not changed before

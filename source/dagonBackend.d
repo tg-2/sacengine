@@ -1322,9 +1322,9 @@ final class SacScene: Scene{
 	void updateLobbyConfiguration(){
 		auto data=lobbyView.data;
 		auto configuration=&info.lobbyConfiguration;
-		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teams.data&&lobbyConfigurationReplayDeclined.data==data.replayDeclined.data) return;
+		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teamSizes.data&&lobbyConfigurationReplayDeclined.data==data.replayDeclined.data) return;
 		lobbyConfigurationSettings=data.settings;
-		lobbyConfigurationTeams.assign(data.teams.data);
+		lobbyConfigurationTeams.assign(data.teamSizes.data);
 		lobbyConfigurationReplayDeclined.assign(data.replayDeclined.data);
 		configuration.length=0;
 		void put(const(char)[] text){ foreach(char c;text) *configuration~=c; }
@@ -1352,19 +1352,9 @@ final class SacScene: Scene{
 				case GameMode.domination: setting(label("mdTG","Domination"),gameModeParam); put(" "); put(label("amTG","manaliths")); break;
 				case GameMode.soulHarvest: setting(label("hsTG","Soul Harvest"),gameModeParam); put(" "); put(label("snTG","souls")); break;
 			}
-			if(data.teams.length){ // (team sizes, e.g. 2v2)
-				int[32] sizes=0;
-				int numTeams=0;
-				foreach(team;data.teams.data[0..min($,data.gameSlots)]){
-					if(team<0||team>=sizes.length) continue;
-					numTeams=max(numTeams,team+1);
-					sizes[team]++;
-				}
-				if(sizes[0..numTeams].all!(size=>size<=1)) put(" FFA");
-				else foreach(i,size;sizes[0..numTeams]){
-					put(i?"v":" ");
-					putNumber(size);
-				}
+			if(data.teamSizes.length){ // (e.g. 2v2)
+				put(" ");
+				putTeamSizes!put(data.teamSizes.data);
 			}
 			if(saveReplay&&internet){ // (only a dedicated server saves it, near the top so that everyone sees it)
 				if(!data.replayDeclined.length) line("The server saves a replay");
@@ -1523,7 +1513,7 @@ final class SacScene: Scene{
 	void selectCurrentGameSettingsMap(){
 		import std.path: baseName, stripExtension;
 		listGameSettingsMaps();
-		auto wanted=wantedMapPlayers(*lobbyView.data,options);
+		auto wanted=wantedMapPlayers(*lobbyView.data);
 		int current=-1, first=-1;
 		auto list=&info.gameSettingsMaps;
 		foreach(i,path;list.entries){
