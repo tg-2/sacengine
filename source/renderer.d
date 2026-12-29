@@ -2552,9 +2552,8 @@ struct Renderer(B){
 					auto batch=&self.meshBatch;
 					scope(success) batch.flush(material,rc);
 					void renderSlime(ref SlimeCasting!B slime){
-						auto scale=min(1.0f,slime.progress/slime.progressThreshold);
-						auto position=1.0f-1.0f/(1.0f-slime.progressThreshold)*max(0.0f,slime.progress-slime.progressThreshold);
-						auto offset=Vector3f(0.0f,0.0f,position*slime.heightOffset);
+						auto scale=slime.progress;
+						auto offset=Vector3f(0.0f,0.0f,slime.height*slime.heightOffset);
 						auto creature=slime.creature;
 						import animations;
 						auto sizeCenter=state.movingObjectReadById!((ref objects,i){

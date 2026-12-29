@@ -327,7 +327,7 @@ struct DynamicLighting {
         foreach (ref e; effects.airShieldCastings.data) recordCast(e.manaDrain.wizard, e.airShield.spell ? e.airShield.spell.god : God.none);
         foreach (ref e; effects.freezeCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
         foreach (ref e; effects.ringsOfFireCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
-        foreach (ref e; effects.slimeCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
+        foreach (ref e; effects.slimeCastings.data) if (e.fallTimer == -1) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
         foreach (ref e; effects.graspingVinesCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
         foreach (ref e; effects.soulMoleCastings.data) recordCast(e.manaDrain.wizard, e.soulMole.spell ? e.soulMole.spell.god : God.none);
         foreach (ref e; effects.rainbowCastings.data) recordCast(e.manaDrain.wizard, e.spell ? e.spell.god : God.none);
