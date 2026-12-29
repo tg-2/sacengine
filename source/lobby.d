@@ -90,6 +90,8 @@ enum LobbyActionType{
 	setMap, // host: changes the map (chat command /map name)
 	propose, // other players: a setting command for the host to accept (/accept)
 	setTeams, // host: the teams of the game (chat commands /2v2, /ffa etc.)
+	openSlots, // host: all closed slots of the game become open (chat command /open)
+	closeSlots, // host: all open slots of the game become closed (chat command /close)
 	setComputers, // host: number of computer players, in the open slots of the game (chat command /bots)
 	swapSlots, // host: two slots change places (chat command /swap)
 	observe, // a player observes the game, or plays again (chat command /observe; host: also another player)
@@ -315,6 +317,29 @@ struct LobbyData{
 		this.maxSlots=maxSlots;
 		applyRules();
 	}
+	// fewer slots of the game with a team command (altars is already set): they are filled in the order of the lobby by all players who did
+	// not choose to observe, and by the computer players if there is room for them, the other players get slots for observers
+	void fillGameSlots(int numSlots,int maxSlots){
+		Array!LobbySlot newSlots;
+		newSlots.length=numSlots;
+		int oldSlots=min(gameSlots,to!int(slots.length));
+		gameSlots=numSlots;
+		int numComputers=0; // (that stay)
+		foreach(i;0..numSlots) if(!locked(i)) numComputers++;
+		foreach(ref slot;slots.data) if(slot.type==LobbySlotType.human&&!slot.observer) numComputers--;
+		int next=0;
+		foreach(ref slot;slots.data){
+			bool human=slot.type==LobbySlotType.human;
+			if(!human&&(slot.type!=LobbySlotType.computer||numComputers--<=0)) continue;
+			while(next<numSlots&&locked(next)) next++;
+			if(next<numSlots&&!(human&&slot.observer)) swap(newSlots[next++],slot);
+			else if(human) newSlots~=move(slot);
+		}
+		if(slots.length>oldSlots&&slots[slots.length-1].type==LobbySlotType.closed) newSlots~=LobbySlot(LobbySlotType.closed); // (no more observers)
+		slots=move(newSlots);
+		this.maxSlots=maxSlots;
+		applyRules();
+	}
 	bool hasOpenSlot()const{
 		foreach(ref slot;slots.data) if(slot.type==LobbySlotType.open) return true;
 		return false;
@@ -358,7 +383,7 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
-			case setSettings,shuffle,setTeams,setComputers: return host;
+			case setSettings,shuffle,setTeams,openSlots,closeSlots,setComputers: return host;
 			case swapSlots:
 				if(!host||action.slot==action.otherSlot) return false;
 				foreach(slot;only(action.slot,action.otherSlot)) if(slot<0||slot>=slots.length) return false;
@@ -450,6 +475,10 @@ struct LobbyData{
 				}
 				break;
 			case setTeams: setTeamSizes(action.teamSizes.data); break;
+			case openSlots,closeSlots:
+				auto from=action.type==openSlots?LobbySlotType.closed:LobbySlotType.open, to=action.type==openSlots?LobbySlotType.open:LobbySlotType.closed;
+				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==from) slot.type=to;
+				break;
 			case setComputers: // (added to the open slots in order, removed from the last slots)
 				int left=action.numComputers;
 				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==LobbySlotType.computer&&left!=-1){
@@ -1658,7 +1687,7 @@ class Lobby(B){
 	}
 	// slots of the game: as many as the teams need (/2v2), otherwise those of the map up to the last one with an altar
 	// (if the map does not tell: as they are)
-	void updateGameSlots(ref Options options)in{
+	void updateGameSlots(ref Options options,bool teamCommand=false)in{
 		assert(isHost);
 	}do{
 		Array!bool altars;
@@ -1672,7 +1701,8 @@ class Lobby(B){
 		else numSlots=data.gameSlots;
 		altars.length=numSlots;
 		data.altars=move(altars);
-		data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
+		if(teamCommand&&numSlots<data.gameSlots) data.fillGameSlots(numSlots,maxLobbySlots(numSlots,options));
+		else data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
 		data.updateTeams();
 	}
 	int maxPlayersOnMap(ref Options options){ // (slots of the map with an altar, maxMapSlots: unknown)
@@ -1762,7 +1792,7 @@ class Lobby(B){
 			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
 			B.lobbyChat("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (teams and number of slots),");
 			B.lobbyChat("/bots [n] [shiny|warlord], /swap name name (or numbers of slots),");
-			B.lobbyChat("/observe name, /start,");
+			B.lobbyChat("/observe name, /open, /close (the open slots), /start,");
 			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
 			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");
 			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
@@ -1820,7 +1850,7 @@ class Lobby(B){
 		}
 		return true;
 	}
-	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes),
+	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
 	// "/bots n shiny|warlord" (number of computer players, without n: in all open slots), "/swap name name" (their slots),
 	// "/observe name" (or plays again), "/start", "/map name", "/shuffle" (the slots),
 	// "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
@@ -1911,6 +1941,12 @@ class Lobby(B){
 				return -1;
 			}
 			action=LobbyAction(LobbyActionType.start);
+			return 1;
+		}
+		if(isCommand("/open","/close")){
+			effective.assign(command[0]);
+			if(!isHost) return propose();
+			action=LobbyAction(isCommand("/open")?LobbyActionType.openSlots:LobbyActionType.closeSlots);
 			return 1;
 		}
 		if(isCommand("/bots")){
@@ -2249,7 +2285,7 @@ class Lobby(B){
 				break;
 			case LobbyActionType.setTeams:
 				data.apply(player,host,action);
-				updateGameSlots(options);
+				updateGameSlots(options,true);
 				Array!char teams;
 				putTeamSizes!((const(char)[] text){ foreach(char c;text) teams~=c; })(action.teamSizes.data);
 				say(playerName(player,options)," sets the teams to ",teams.data,".");
@@ -2269,6 +2305,10 @@ class Lobby(B){
 				data.apply(player,host,action);
 				if(id==player) say(name,observer?" observes the game.":" plays.");
 				else say(playerName(player,options),observer?" makes ":" lets ",name,observer?" an observer.":" play.");
+				break;
+			case LobbyActionType.openSlots,LobbyActionType.closeSlots:
+				data.apply(player,host,action);
+				say(playerName(player,options),action.type==LobbyActionType.openSlots?" opens the closed slots.":" closes the open slots.");
 				break;
 			case LobbyActionType.setComputers:
 				data.apply(player,host,action);
