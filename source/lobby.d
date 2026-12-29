@@ -90,15 +90,16 @@ enum LobbyActionType{
 	setMap, // host: changes the map (chat command /map name)
 	propose, // other players: a setting command for the host to accept (/accept)
 	setTeams, // host: the teams of the game (chat commands /2v2, /ffa etc.)
-	openSlots, // host: all closed slots of the game become open (chat command /open)
-	closeSlots, // host: all open slots of the game become closed (chat command /close)
 	setComputers, // host: number of computer players, in the open slots of the game (chat command /bots)
+	swapSlots, // host: two slots change places (chat command /swap)
+	observe, // a player observes the game, or plays again (chat command /observe; host: also another player)
 }
 struct LobbyAction{
 	LobbyActionType type;
 	int slot=-1;
 	Array!char text; // chat
 	LobbySettings settings; // setSettings
+	int otherSlot=-1; // swapSlots
 	Array!int teamSizes; // setTeams (see parseTeamSizes)
 	int numComputers=-1; // setComputers (-1: one for each open slot)
 	int botType=-1; // setComputers: SideType of all computer players (-1: they keep theirs, new ones are the original's)
@@ -269,74 +270,48 @@ struct LobbyData{
 		}
 		if(slots.length!=numSlots) slots.length=numSlots;
 	}
-	// teams chosen by the host (parseTeamSizes), they stay with the slots until the host changes one in the lobby
+	// teams chosen by the host (parseTeamSizes): the slots that have an altar get them in order, they stay with the slots until the host
+	// changes one in the lobby
 	void setTeamSizes(scope const(int)[] sizes){
 		teamSizes.assign(sizes);
 		updateTeams();
 	}
-	// slots in order get the teams of teamSizes; if those are for a certain number of players, that many slots of the game are used:
-	// those that players and computer players are in, then open ones, then closed ones, and the other open slots are closed
-	// (also when the map changes, slots without an altar are not used)
 	void updateTeams(){
 		teams.length=0;
 		if(teamSizes.length){
 			teams.length=gameSlots;
 			teams.data[]=-1;
-			if(auto numPlayers=numTeamPlayers(teamSizes.data)){
-				static int priority(ref const LobbySlot slot){
-					final switch(slot.type) with(LobbySlotType){
-						case human: return slot.observer?4:0;
-						case computer: return 1;
-						case open: return 2;
-						case closed: return 3;
-					}
-				}
-				Array!bool used;
-				used.length=min(gameSlots,slots.length);
-				foreach(wanted;0..5) foreach(i;0..used.length){
-					if(!numPlayers) break;
-					if(used[i]||locked(i)||priority(slots[i])!=wanted) continue;
-					used[i]=true;
-					numPlayers--;
-				}
-				int team=0, numInTeam=0;
-				foreach(i;0..used.length){
-					if(!used[i]){
-						if(slots[i].type==LobbySlotType.open) slots[i].type=LobbySlotType.closed;
-						continue;
-					}
-					if(slots[i].type==LobbySlotType.closed) slots[i].type=LobbySlotType.open;
-					if(isFfa(teamSizes.data)) continue;
-					while(numInTeam==teamSizes[team]) team++, numInTeam=0;
-					teams[i]=team;
-					numInTeam++;
-				}
+			int team=0, numInTeam=0;
+			if(!isFfa(teamSizes.data)) foreach(i;0..gameSlots){
+				if(locked(i)) continue;
+				while(team<teamSizes.length&&numInTeam==teamSizes[team]) team++, numInTeam=0;
+				if(team==teamSizes.length) break;
+				teams[i]=team;
+				numInTeam++;
 			}
 		}
 		applyRules();
 	}
-	int numUsableSlots()const{ // slots of the game that can get a wizard
-		int result=0;
-		foreach(i;0..min(gameSlots,slots.length)) if(!locked(i)) result++;
-		return result;
-	}
-	int numPlayersInGame()const{ // players and computer players who would get a wizard
-		int result=0;
-		foreach(i;0..min(gameSlots,slots.length)) if(!locked(i)&&slots[i].playing) result++;
-		return result;
-	}
 	// slots of the game without an altar have a lock instead of their number: they can be open or closed, but get no computer player
 	bool locked(size_t slot)const{ return slot<gameSlots&&slot<altars.length&&!altars[slot]; }
-	// another map: the slots of the game are those of the map, players in slots that are no longer slots of the game observe,
-	// computer players there are removed, the slots for observers stay
+	// another number of slots of the game (another map or other teams, altars is already set): the order of the players stays the same,
+	// players in slots that are no longer slots of the game get slots for observers, computer players there are removed, and new slots
+	// of the game get the first players in slots for observers who did not choose to observe
 	void setGameSlots(int numSlots,int maxSlots){
+		int oldSlots=min(gameSlots,to!int(slots.length));
 		Array!LobbySlot newSlots;
 		newSlots.length=numSlots;
-		foreach(i;0..min(numSlots,gameSlots,slots.length)) swap(newSlots[i],slots[i]);
-		foreach(i;min(numSlots,gameSlots)..slots.length) // (also if the new map has more slots)
-			if(slots[i].type==LobbySlotType.human) newSlots~=move(slots[i]);
-		slots=move(newSlots);
+		foreach(i;0..min(numSlots,oldSlots)) swap(newSlots[i],slots[i]);
 		gameSlots=numSlots;
+		int next=oldSlots;
+		foreach(i;min(numSlots,oldSlots)..slots.length){
+			if(slots[i].type!=LobbySlotType.human) continue;
+			while(next<numSlots&&locked(next)) next++;
+			if(next<numSlots&&!slots[i].observer) swap(newSlots[next++],slots[i]);
+			else newSlots~=move(slots[i]);
+		}
+		if(slots.length>oldSlots&&slots[slots.length-1].type==LobbySlotType.closed) newSlots~=LobbySlot(LobbySlotType.closed); // (no more observers)
+		slots=move(newSlots);
 		this.maxSlots=maxSlots;
 		applyRules();
 	}
@@ -383,7 +358,15 @@ struct LobbyData{
 				return own!=-1&&action.slot!=own&&(host||type!=LobbySlotType.human);
 			case chat,emote: return action.text.length&&action.text.length<=chatMessageLimit;
 			case start: return host;
-			case setSettings,shuffle,setTeams,openSlots,closeSlots,setComputers: return host;
+			case setSettings,shuffle,setTeams,setComputers: return host;
+			case swapSlots:
+				if(!host||action.slot==action.otherSlot) return false;
+				foreach(slot;only(action.slot,action.otherSlot)) if(slot<0||slot>=slots.length) return false;
+				bool possible(int from,int to){ return slots[from].type!=LobbySlotType.computer||to<gameSlots&&!locked(to); } // (as takeSlot)
+				return possible(action.slot,action.otherSlot)&&possible(action.otherSlot,action.slot);
+			case observe:
+				if(action.slot<0||action.slot>=slots.length||slots[action.slot].type!=LobbySlotType.human) return false;
+				return (host||action.slot==own)&&(settings.observers||slots[action.slot].observer);
 			case setMap: return host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case propose: return !host&&action.text.length&&action.text.length<=chatMessageLimit;
 			case whisper:
@@ -421,11 +404,25 @@ struct LobbyData{
 				slot.notReady=!slot.notReady;
 				if(slot.notReady) slot.ready=false;
 				break;
-			case takeSlot:
-				auto own=slotOf(player);
-				if(slots[action.slot].type==LobbySlotType.closed&&max(own,action.slot)<teams.length)
-					swap(teams[own],teams[action.slot]); // (the slot that is closed instead is not one of a team, see updateTeams)
-				swap(slots[own],slots[action.slot]);
+			case takeSlot: swap(slots[slotOf(player)],slots[action.slot]); break;
+			case swapSlots:
+				auto a=&slots[action.slot], b=&slots[action.otherSlot];
+				swap(*a,*b);
+				if(a.type==LobbySlotType.human&&b.type==LobbySlotType.human&&(action.slot<gameSlots)!=(action.otherSlot<gameSlots))
+					swap(a.observer,b.observer); // (an observer replaces a player)
+				break;
+			case observe:
+				auto slot=action.slot;
+				slots[slot].observer=!slots[slot].observer;
+				if(slots[slot].observer){ // (frees its slot of the game if possible)
+					if(slot<gameSlots&&slots.length>gameSlots&&slots[slots.length-1].type==LobbySlotType.open) swap(slots[slot],slots[slots.length-1]);
+				}else if(slot>=gameSlots||locked(slot)){
+					foreach(i;0..min(gameSlots,slots.length)){
+						if(slots[i].type!=LobbySlotType.open||locked(i)) continue;
+						swap(slots[slot],slots[i]);
+						break;
+					}
+				}
 				break;
 			case nextSlotType:
 				auto slot=&slots[action.slot];
@@ -453,10 +450,6 @@ struct LobbyData{
 				}
 				break;
 			case setTeams: setTeamSizes(action.teamSizes.data); break;
-			case openSlots,closeSlots:
-				auto from=action.type==openSlots?LobbySlotType.closed:LobbySlotType.open, to=action.type==openSlots?LobbySlotType.open:LobbySlotType.closed;
-				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==from) slot.type=to;
-				break;
 			case setComputers: // (added to the open slots in order, removed from the last slots)
 				int left=action.numComputers;
 				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==LobbySlotType.computer&&left!=-1){
@@ -548,12 +541,6 @@ int gameSlotsFromAltars(const(bool)[] altars){
 	int numSlots=0;
 	foreach(i,a;altars) if(a) numSlots=to!int(i)+1;
 	return numSlots>0&&numSlots<maxMapSlots?numSlots:-1;
-}
-int mapGameSlots(B)(ref Options options){
-	if(options.gameMode==GameMode.scenario||!options.map.length) return -1;
-	Array!bool altars;
-	findAltars!B(altars,maxMapSlots,options);
-	return gameSlotsFromAltars(altars.data);
 }
 // local file of the host's map by content hash: the current local map, the host's path with local separators, or
 // maps/<file name>. Returns the path of the best candidate (matching hash first) and its hash in localHash (0: none found).
@@ -1574,15 +1561,13 @@ class Lobby(B){
 		assert(isHost&&!lobbyInitialized);
 	}do{
 		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
-		int mapSlots=mapGameSlots!B(options); // (a map already chosen before entering the lobby sets the game slots just like /map)
-		bool withTeams=options.gameMode!=GameMode.scenario&&options.teamSizes.length;
-		data.gameSlots=mapSlots>0?mapSlots:max(network&&!options.observer?1:0,options.numSlots,withTeams?numTeamPlayers(options.teamSizes):0);
-		data.slots.length=max(network&&!options.observer?1:0,data.gameSlots);
+		data.gameSlots=max(network&&!options.observer?1:0,options.numSlots);
+		data.slots.length=data.gameSlots;
 		data.maxSlots=maxLobbySlots(data.gameSlots,options);
-		if(mapSlots>0) options.numSlots=data.gameSlots;
 		data.map.assign(options.map);
 		data.settings=LobbySettings(options,!!network);
-		findAltars!B(data.altars,data.gameSlots,options);
+		if(options.gameMode!=GameMode.scenario) data.teamSizes.assign(options.teamSizes);
+		updateGameSlots(options); // (a map already chosen before entering the lobby sets the game slots just like /map)
 		data.gods.assign(options.gods);
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
@@ -1596,7 +1581,6 @@ class Lobby(B){
 			if(options.botTypes.length) slot.botType=options.botTypes[min(k,$-1)]; // (the last type is for all further computer players)
 			data.slots[botSlot]=slot;
 		}
-		if(withTeams) data.setTeamSizes(options.teamSizes); // (after the computer players: they keep their slots)
 		data.applyRules();
 		lobbyInitialized=true;
 	}
@@ -1670,21 +1654,31 @@ class Lobby(B){
 			network.changeMap(options.map,options.mapHash,mapData);
 		}
 		data.map.assign(map);
-		int numSlots=mapGameSlots!B(options);
-		if(numSlots>0){ // (otherwise the altars are not known)
-			data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
-			options.numSlots=numSlots;
-		}
-		findAltars!B(data.altars,data.gameSlots,options);
-		if(data.teamSizes.length) data.updateTeams();
-		data.applyRules();
+		updateGameSlots(options);
 	}
-	// tells the host if the teams do not fit the map or the players
-	void checkTeams(){
-		auto numPlayers=numTeamPlayers(data.teamSizes.data);
-		if(!numPlayers) return;
-		if(data.numUsableSlots<numPlayers) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but the map only has room for ",to!string(data.numUsableSlots),".");
-		else if(data.numPlayersInGame>numPlayers) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but there are ",to!string(data.numPlayersInGame),". The others have no team.");
+	// slots of the game: as many as the teams need (/2v2), otherwise those of the map up to the last one with an altar
+	// (if the map does not tell: as they are)
+	void updateGameSlots(ref Options options)in{
+		assert(isHost);
+	}do{
+		Array!bool altars;
+		findAltars!B(altars,maxMapSlots,options);
+		auto numSlots=gameSlotsFromAltars(altars.data);
+		if(auto numPlayers=numTeamPlayers(data.teamSizes.data)){
+			auto end=numSlots>0?numSlots:maxMapSlots;
+			for(numSlots=0;numSlots<end&&numPlayers;numSlots++) if(altars[numSlots]) numPlayers--;
+		}
+		if(numSlots>0) options.numSlots=numSlots;
+		else numSlots=data.gameSlots;
+		altars.length=numSlots;
+		data.altars=move(altars);
+		data.setGameSlots(numSlots,maxLobbySlots(numSlots,options));
+		data.updateTeams();
+	}
+	int maxPlayersOnMap(ref Options options){ // (slots of the map with an altar, maxMapSlots: unknown)
+		Array!bool altars;
+		findAltars!B(altars,maxMapSlots,options);
+		return to!int(altars.data.count(true));
 	}
 	// map that the host means with "/map name": the name of the file without ".scp", also without the number of players in front ("(2) "),
 	// case insensitive, or the start of such a name; if it matches several maps, the one for the number of players (wantedMapPlayers)
@@ -1715,7 +1709,7 @@ class Lobby(B){
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
 	// the others ask for it), and "/whisper", "/msg", "/w" (to one player only, as in the original's internet chat),
-	// "/report" (to the moderators of a dedicated server), the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
+	// "/report" (to the moderators of a dedicated server), "/ready", "/preset" (see presetCommand), the settings (settingCommand), which the other players propose to the host, who accepts the last proposal with "/accept", and "/help"
 	// returns whether to send the action, a command that is not sent gives a line that only this player sees
 	Array!char proposal; // (host: the last proposal of another player)
 	bool chatCommand(ref LobbyAction action,ref Options options){
@@ -1763,11 +1757,12 @@ class Lobby(B){
 			return false;
 		}
 		if(isCommand("/help","/?")){
-			B.lobbyChat("Commands: /me text, /kick name, /whisper name text.");
+			B.lobbyChat("Commands: /ready, /observe, /me text, /kick name, /whisper name text.");
 			B.lobbyChat("/report name reason (to the moderators of a dedicated server).");
 			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
-			B.lobbyChat("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (number of slots and teams),");
-			B.lobbyChat("/open, /close (the open slots), /bots [n] [shiny|warlord],");
+			B.lobbyChat("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (teams and number of slots),");
+			B.lobbyChat("/bots [n] [shiny|warlord], /swap name name (or numbers of slots),");
+			B.lobbyChat("/observe name, /start,");
 			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
 			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");
 			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
@@ -1775,6 +1770,16 @@ class Lobby(B){
 			B.lobbyChat("/friendlyfire, /alliedsouls, /alliedvision, /bluesouls, /alwaysgib,");
 			B.lobbyChat("/creatures, /mapsouls, /observers, /observerchat, /spellbooks,");
 			B.lobbyChat("/savereplay (on a dedicated server, unless a player uses /allowreplay off).");
+			B.lobbyChat("/preset save name (these settings), /preset name (host: loads them), /preset (list).");
+			return false;
+		}
+		if(isCommand("/ready")){ // (as the button)
+			action=LobbyAction(LobbyActionType.toggleReady,data.slotOf(me));
+			return true;
+		}
+		if(isCommand("/preset","/presets")){
+			try presetCommand(rest,options);
+			catch(Exception e) B.lobbyChat("Error: ",e.msg);
 			return false;
 		}
 		if(isCommand("/allowreplay")){ // (of this player only, see Settings.serverReplays)
@@ -1815,8 +1820,9 @@ class Lobby(B){
 		}
 		return true;
 	}
-	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
-	// "/bots n shiny|warlord" (number of computer players, without n: in all open slots), "/map name", "/shuffle" (the slots),
+	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes),
+	// "/bots n shiny|warlord" (number of computer players, without n: in all open slots), "/swap name name" (their slots),
+	// "/observe name" (or plays again), "/start", "/map name", "/shuffle" (the slots),
 	// "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
 	// "/xp x" (experience rate), "/aidamage x", "/friendlydamage x", "/gibchance x", and switches (no argument: the other value), the other
 	// players propose the command to the host instead (the command is checked here, the map only by the host)
@@ -1858,19 +1864,53 @@ class Lobby(B){
 			}
 			effective.assign(command[0]);
 			if(!isHost) return propose();
-			auto numPlayers=numTeamPlayers(teamSizes);
-			if(options.map.length&&numPlayers>data.numUsableSlots){ // (without a map the lobby gets enough slots)
-				B.lobbyChat("The map only has room for ",to!string(data.numUsableSlots)," players.");
+			auto available=maxPlayersOnMap(options);
+			if(numTeamPlayers(teamSizes)>available){
+				B.lobbyChat("The map only has room for ",to!string(available)," players.");
 				return -1;
 			}
 			action=LobbyAction(LobbyActionType.setTeams);
 			action.teamSizes.assign(teamSizes);
 			return 1;
 		}
-		if(isCommand("/open","/close")){
+		if(isCommand("/swap")){ // (names may have spaces)
+			foreach(i,char c;rest){
+				if(c!=' ') continue;
+				int a=slotNamed(rest[0..i]), b=slotNamed(rest[i+1..$].strip);
+				if(a==-1||b==-1||a==b) continue;
+				if(!isHost) return propose();
+				action=LobbyAction(LobbyActionType.swapSlots,a);
+				action.otherSlot=b;
+				if(data.allowed(me,true,action)) return 1;
+				B.lobbyChat("Computer players need a slot of the game with an altar.");
+				return -1;
+			}
+			B.lobbyChat("Usage: /swap name name (or the number of a slot instead of a name)");
+			return -1;
+		}
+		if(isCommand("/observe")){ // (every player for itself)
+			auto slot=rest.length?slotNamed(rest):data.slotOf(me);
+			if(slot==-1||data.slots[slot].type!=LobbySlotType.human){
+				B.lobbyChat("There is no player named ",rest,".");
+				return -1;
+			}
+			if(!data.settings.observers&&!data.slots[slot].observer){
+				B.lobbyChat("Observers are not allowed (/observers on).");
+				return -1;
+			}
+			if(!isHost&&data.slots[slot].player!=me) return propose();
+			action=LobbyAction(LobbyActionType.observe,slot);
+			return 1;
+		}
+		if(isCommand("/start")){
 			effective.assign(command[0]);
 			if(!isHost) return propose();
-			action=LobbyAction(isCommand("/open")?LobbyActionType.openSlots:LobbyActionType.closeSlots);
+			auto problem=startProblem(options);
+			if(problem.length){
+				B.lobbyChat(problem);
+				return -1;
+			}
+			action=LobbyAction(LobbyActionType.start);
 			return 1;
 		}
 		if(isCommand("/bots")){
@@ -1891,23 +1931,7 @@ class Lobby(B){
 			return 1;
 		}
 		auto settings=data.settings;
-		bool* flag=null;
-		switch(toLower(command[0])){
-			case "/randomaltar": flag=&settings.shuffleSides; break;
-			case "/randomgods": flag=&settings.randomGods; break;
-			case "/friendlyfire": flag=&settings.friendlyFire; break;
-			case "/alliedsouls": flag=&settings.collectAlliedSouls; break;
-			case "/alliedvision": flag=&settings.alliedVision; break;
-			case "/bluesouls": flag=&settings.revealBlueSouls; break;
-			case "/alwaysgib": flag=&settings.alwaysGib; break;
-			case "/creatures": flag=&settings.mapCreatures; break;
-			case "/mapsouls": flag=&settings.mapSouls; break;
-			case "/observers": flag=&settings.observers; break;
-			case "/observerchat": flag=&settings.observerChat; break;
-			case "/spellbooks": flag=&settings.customSpellbooks; break;
-			case "/savereplay": flag=&settings.saveReplay; break;
-			default: break;
-		}
+		auto flag=switchOf(settings,toLower(command[0]));
 		if(flag){
 			switch(toLower(rest)){
 				case "": *flag=!*flag; break;
@@ -2011,6 +2035,130 @@ class Lobby(B){
 		action.settings=settings;
 		return 1;
 	}
+	// settings that are switched on and off
+	static immutable switchCommands=["/randomaltar","/randomgods","/friendlyfire","/alliedsouls","/alliedvision","/bluesouls","/alwaysgib",
+		"/creatures","/mapsouls","/observers","/observerchat","/spellbooks","/savereplay"];
+	static bool* switchOf(return ref LobbySettings settings,scope const(char)[] command){ // (null: not a switch)
+		switch(command){
+			case "/randomaltar": return &settings.shuffleSides;
+			case "/randomgods": return &settings.randomGods;
+			case "/friendlyfire": return &settings.friendlyFire;
+			case "/alliedsouls": return &settings.collectAlliedSouls;
+			case "/alliedvision": return &settings.alliedVision;
+			case "/bluesouls": return &settings.revealBlueSouls;
+			case "/alwaysgib": return &settings.alwaysGib;
+			case "/creatures": return &settings.mapCreatures;
+			case "/mapsouls": return &settings.mapSouls;
+			case "/observers": return &settings.observers;
+			case "/observerchat": return &settings.observerChat;
+			case "/spellbooks": return &settings.customSpellbooks;
+			case "/savereplay": return &settings.saveReplay;
+			default: return null;
+		}
+	}
+	// the settings of the lobby as chat commands, without the map (values that are up to each player are left out)
+	string[] settingCommands(){
+		string[] lines;
+		if(data.teamSizes.length){
+			string teams;
+			putTeamSizes!((const(char)[] text){ teams~=text; })(data.teamSizes.data);
+			lines~="/"~teams.toLower;
+		}
+		auto computers=data.slots.data.filter!((ref slot)=>slot.type==LobbySlotType.computer);
+		if(!computers.empty){
+			auto type=computers.front.botType;
+			auto line=text("/bots ",computers.count);
+			if(computers.all!((ref slot)=>slot.botType==type)) line~=type==SideType.warlordBot?" warlord":" shiny";
+			lines~=line;
+		}
+		auto settings=data.settings;
+		with(settings){
+			final switch(gameMode) with(GameMode){
+				case scenario: break;
+				case skirmish: lines~="/mode skirmish"; break;
+				case slaughter: lines~=text("/mode slaughter ",gameModeParam); break;
+				case domination: lines~=text("/mode domination ",gameModeParam); break;
+				case soulHarvest: lines~=text("/mode harvest ",gameModeParam); break;
+			}
+			if(souls!=-1) lines~=text("/souls ",souls);
+			if(minLevel!=-1) lines~=text("/minlevel ",minLevel);
+			if(maxLevel!=-1) lines~=text("/maxlevel ",maxLevel);
+			if(level!=-1) lines~=text("/level ",level); // (after the bounds)
+			if(xpRate>=0.0f) lines~=text("/xp ",xpRate);
+			lines~=text("/aidamage ",botDamageFactor);
+			lines~=text("/friendlydamage ",friendlyDamageFactor);
+			lines~=text("/gibchance ",gibChance);
+		}
+		foreach(command;switchCommands) lines~=command~(*switchOf(settings,command)?" on":" off");
+		return lines;
+	}
+	// "/preset save name": writes the settings to presets/name.txt, "/preset name": the host runs the commands of this file
+	// (it can also be written by hand, e.g. with "/map name"), "/preset": lists them
+	enum presetFolder="presets", maxPresetName=40;
+	void presetCommand(const(char)[] arguments,ref Options options){
+		import std.file: exists, isDir, dirEntries, SpanMode, mkdirRecurse, readText, write;
+		import std.path: buildPath, baseName, stripExtension;
+		import std.uni: icmp, isAlphaNum;
+		string[] files;
+		if(exists(presetFolder)&&isDir(presetFolder))
+			foreach(entry;dirEntries(presetFolder,"*.txt",SpanMode.shallow)) if(entry.isFile) files~=entry.name;
+		files.sort;
+		static string nameOf(string file){ return file.baseName.stripExtension; }
+		if(!arguments.length){
+			if(files.length) B.lobbyChat("Presets: ",files.map!nameOf.join(", "));
+			else B.lobbyChat("There are no presets. /preset save name: saves the settings of this lobby.");
+			return;
+		}
+		auto words=arguments.findSplit(" ");
+		bool save=icmp(words[0],"save")==0;
+		auto name=(save?words[2]:arguments).strip.idup;
+		if(!name.length){
+			B.lobbyChat("Usage: /preset save name");
+			return;
+		}
+		if(name.length>maxPresetName||!name.all!(c=>isAlphaNum(c)||c==' '||c=='-'||c=='_')){ // (it is the name of a file)
+			B.lobbyChat("The name of a preset has at most ",text(maxPresetName)," letters, digits, spaces, - and _.");
+			return;
+		}
+		auto existing=files.find!(file=>icmp(nameOf(file),name)==0);
+		if(save){
+			auto file=existing.empty?buildPath(presetFolder,name~".txt"):existing.front;
+			mkdirRecurse(presetFolder);
+			write(file,settingCommands().map!(line=>line~"\n").join);
+			B.lobbyChat(existing.empty?"Saved the preset ":"Replaced the preset ",nameOf(file)," (the settings without the map).");
+			return;
+		}
+		if(existing.empty){
+			B.lobbyChat("There is no preset named ",name,". /preset: list of presets.");
+			return;
+		}
+		if(!isHost){
+			B.lobbyChat("Only the host can load a preset.");
+			return;
+		}
+		say(playerName(me,options)," loads the preset ",nameOf(existing.front),".");
+		silent=true; // (the settings are shown next to the chat, only problems are shown in it)
+		scope(exit) silent=false;
+		foreach(line;readText(existing.front).lineSplitter){
+			line=line.strip;
+			if(!line.length||line.startsWith("#")) continue;
+			auto action=LobbyAction(LobbyActionType.chat,-1,Array!char(line.dup));
+			Array!char effective;
+			auto result=settingCommand(action,effective,options);
+			if(result==0) B.lobbyChat("Unknown command in the preset: ",line);
+			else if(result==1) perform(me,action,options);
+		}
+	}
+	// slot of the player or computer player with this name (case insensitive), or the slot of the game with this number, -1: none
+	int slotNamed(scope const(char)[] name){
+		import std.uni: icmp;
+		if(!name.length) return -1;
+		foreach(i,ref slot;data.slots.data)
+			if(slot.type.among(LobbySlotType.human,LobbySlotType.computer)&&icmp(slot.name.data,name)==0) return to!int(i);
+		if(name.length>2||!name.all!(c=>'0'<=c&&c<='9')) return -1;
+		auto number=to!int(name);
+		return 1<=number&&number<=min(data.gameSlots,data.slots.length)?number-1:-1;
+	}
 	// slot of the other human player with this name (case insensitive), or whose name starts the text (followed by a space), -1: none
 	// (the longest name that matches, so that names may have spaces)
 	int humanSlotNamed(const(char)[] text,bool whole){
@@ -2030,10 +2178,12 @@ class Lobby(B){
 	}
 	// a line of the chat (from its parts), shown here and sent to the other players
 	Array!char line;
+	bool silent=false; // (while a preset is loaded)
 	void say(scope const(char)[][] parts...)in{
 		assert(isHost);
 	}do{
 		import serialize_;
+		if(silent) return;
 		line.length=0;
 		foreach(part;parts) foreach(char c;part) line~=c;
 		B.lobbyChat(line.data);
@@ -2090,28 +2240,35 @@ class Lobby(B){
 				changeMap(map,options);
 				import std.path: baseName, stripExtension;
 				say(playerName(player,options)," changes the map to ",map.baseName.stripExtension,".");
-				checkTeams();
+				auto numPlayers=numTeamPlayers(data.teamSizes.data), available=maxPlayersOnMap(options);
+				if(numPlayers>available) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but the map only has room for ",to!string(available),".");
 				break;
 			case LobbyActionType.shuffle:
 				data.apply(player,host,action);
 				say(playerName(player,options)," shuffles the slots.");
 				break;
 			case LobbyActionType.setTeams:
-				auto numPlayers=numTeamPlayers(action.teamSizes.data);
-				if(!options.map.length&&numPlayers>data.gameSlots){ // (no map yet: any number of slots)
-					data.setGameSlots(numPlayers,maxLobbySlots(numPlayers,options));
-					options.numSlots=numPlayers;
-					findAltars!B(data.altars,data.gameSlots,options);
-				}
 				data.apply(player,host,action);
+				updateGameSlots(options);
 				Array!char teams;
 				putTeamSizes!((const(char)[] text){ foreach(char c;text) teams~=c; })(action.teamSizes.data);
 				say(playerName(player,options)," sets the teams to ",teams.data,".");
-				checkTeams();
 				break;
-			case LobbyActionType.openSlots,LobbyActionType.closeSlots:
+			case LobbyActionType.swapSlots:
+				string nameOf(int slot){
+					return data.slots[slot].name.length?data.slots[slot].name.data.idup:text("slot ",slot+1);
+				}
+				auto names=[nameOf(action.slot),nameOf(action.otherSlot)];
 				data.apply(player,host,action);
-				say(playerName(player,options),action.type==LobbyActionType.openSlots?" opens the closed slots.":" closes the open slots.");
+				say(playerName(player,options)," swaps ",names[0]," and ",names[1],".");
+				break;
+			case LobbyActionType.observe:
+				auto name=data.slots[action.slot].name.data.idup;
+				bool observer=!data.slots[action.slot].observer;
+				auto id=data.slots[action.slot].player;
+				data.apply(player,host,action);
+				if(id==player) say(name,observer?" observes the game.":" plays.");
+				else say(playerName(player,options),observer?" makes ":" lets ",name,observer?" an observer.":" play.");
 				break;
 			case LobbyActionType.setComputers:
 				data.apply(player,host,action);
@@ -2280,6 +2437,16 @@ class Lobby(B){
 			if(player.requiredToControlState&&player.status!=PlayerStatus.pendingGameInit) return false;
 		}
 		return true;
+	}
+	// why the host cannot start the game yet (null: it can)
+	string startProblem(ref Options options){
+		if(!options.map.length) return "Choose a map first (/map name).";
+		string[] names;
+		foreach(ref slot;data.slots.data[0..data.gameSlots])
+			if(slot.type==LobbySlotType.human&&!slot.observer&&!slot.ready) names~=slot.name.data.idup;
+		if(names.length) return "Not ready yet: "~names.join(", ");
+		if(network&&!allPlayersWaiting()) return "Some players are still connecting or downloading the map.";
+		return null;
 	}
 	// the game only starts once the players in the slots of the game are ready (they can switch to "not ready")
 	bool playersReady(){
