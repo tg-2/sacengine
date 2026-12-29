@@ -9720,7 +9720,7 @@ void setCreatureState(B)(ref MovingObject!B object,ObjectState!B state){
 			final switch(object.creatureState.movement) with(CreatureMovement){
 				case onGround:
 					if(!sacObject.canRun){
-						if(sacObject.canFly) object.startFlying(state);
+						if(sacObject.canFly&&!object.creatureStats.effects.fixed) object.startFlying(state);
 						else object.startIdling(state);
 						return;
 					}
@@ -10739,6 +10739,7 @@ void startFlying(B)(ref MovingObject!B object,ObjectState!B state){
 		   object.creatureState.movement!=CreatureMovement.onGround)
 			return;
 	}
+	if(object.creatureStats.effects.fixed) return; // original: 0x45b620
 	object.creatureState.mode=CreatureMode.takeoff;
 	object.setCreatureState(state);
 }
