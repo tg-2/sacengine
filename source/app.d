@@ -8,7 +8,7 @@ import ntts:God;
 import bots.shiny:SideType;
 import state:randomSpells,defaultSpells;
 import recording_:loadRecording;
-import lobby:Lobby,LobbyState;
+import lobby:Lobby,LobbyState,parseTeamSizes,numTeamPlayers;
 import wadmanager,util;
 import dlib.math;
 import std.string, std.array, std.range, std.algorithm, std.stdio;
@@ -464,13 +464,8 @@ int applySettings(string[] args,ref Options options){
 			case "--ignore-settings": break;
 			case "--redirect-output": break;
 			case "--no-join": options.joinIP=""; break;
-			case "--ffa": options.teamSizes=[1]; break;
 			default:
-				import std.utf:byChar;
-				if(opt.startsWith("--")&&opt[2..$].byChar.all!(c=>c=='v'||'0'<=c&&c<='9')&&'0'<=opt[2]&&opt[2]<='9'&&'0'<=opt[$-1]&&opt[$-1]<='9'){
-					options.teamSizes=opt[2..$].split('v').to!(int[]);
-					break;
-				}
+				if(parseTeamSizes(opt[2..$],options.teamSizes)) break; // --2v2, --1v3, --ffa, --5ffa etc.
 				stderr.writeln("unknown option: ",opt);
 				return 1;
 		}
@@ -517,7 +512,7 @@ string tutorialMap(int number){
 
 int finalizeSettings(ref Options options,bool mainMenu=false){
 	if(options.teamSizes.length)
-		options.numSlots=max(options.numSlots,std.algorithm.sum(options.teamSizes));
+		options.numSlots=max(options.numSlots,numTeamPlayers(options.teamSizes));
 	foreach(slot;options.botSlots) if(slot<0||options.numSlots<=slot){
 		stderr.writefln!"error: bot slot %s out of range"(slot);
 		return 1;
@@ -1011,7 +1006,10 @@ int run(string[] args){
 					recordingSaved=true;
 				}
 				if(lobby&&lobby.network) lobby.network.shutdown();
-				if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)) lobby.data.settings.persist(*activeOptions);
+				if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
+					lobby.data.settings.persist(*activeOptions);
+					if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
+				}
 				lobby=null;
 				if(!campaignMap) campaign=null; // (otherwise the next mission follows)
 				B.setRestartGame(null,null);
