@@ -30,7 +30,8 @@ class SacFont(B){
 		auto image=loadTXTR(text("extracted/main/MAIN.WAD!/font.FLDR/",type,".TXTR"));
 		texture=B.makeInterfaceTexture(image,false);
 		const width=image.width, height=image.height, channels=image.channels, data=image.data;
-		enforce(width%16==0 && height%16==0 && channels==4);
+		enforce(width>=16 && height>=16 && width%16==0 && height%16==0 && channels==4,
+			text("font texture ",type,".TXTR has invalid dimensions or channels (",width,"x",height,", ",channels," channels)"));
 		const letterWidth=image.width/16, letterHeight=image.height/16;
 		foreach(k,ref letter;letters){
 			int u=(cast(int)k%16)*letterWidth, v=(cast(int)k/16)*letterHeight;

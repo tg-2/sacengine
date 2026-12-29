@@ -64,14 +64,15 @@ struct Envi{
 	float fogDensity;
 }
 
-Envi parseEnvi(ubyte[] data){
-	enforce(data.length==Envi.sizeof);
-	auto envi=cast(Envi*)data.ptr;
-	enforce(envi.size==Envi.sizeof);
-	return *envi;
+Envi parseEnvi(ubyte[] data,string source="ENVI"){
+	import std.conv: text;
+	enforce(data.length==Envi.sizeof,text(source,": invalid ENVI size (expected ",Envi.sizeof," bytes, got ",data.length,")"));
+	auto envi=*cast(Envi*)data.ptr;
+	enforce(envi.size==Envi.sizeof,text(source,": ENVI header size field is ",envi.size,", expected ",Envi.sizeof));
+	return envi;
 }
 
 Envi loadEnvi(string filename){
 	enforce(filename.endsWith(".ENVI"));
-	return parseEnvi(readFile(filename));
+	return parseEnvi(readFile(filename),filename);
 }

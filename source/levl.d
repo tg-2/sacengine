@@ -19,8 +19,9 @@ struct Levl{
 }
 static assert(Levl.sizeof==44);
 
-Levl parseLevl(ubyte[] data){
-	enforce(data.length==Levl.sizeof);
+Levl parseLevl(ubyte[] data,string source="LEVL"){
+	import std.conv: text;
+	enforce(data.length==Levl.sizeof,text(source,": invalid LEVL size (expected ",Levl.sizeof," bytes, got ",data.length,")"));
 	auto levl=*cast(Levl*)data.ptr;
 	return levl;
 }
@@ -28,7 +29,9 @@ Levl parseLevl(ubyte[] data){
 Levl loadLevl(string filename){
 	enforce(filename.endsWith(".LEVL"));
 	auto data=readFile(filename);
-	return parseLevl(data);
+	auto levl=parseLevl(data,filename);
+	detectTileset(levl,filename); // (so that the error names the file)
+	return levl;
 }
 
 enum Tileset{
@@ -40,7 +43,7 @@ enum Tileset{
 	charnel
 }
 
-Tileset detectTileset(ref Levl levl){
+Tileset detectTileset(ref Levl levl,string source="LEVL"){
 	switch(levl.retroTileset) with(Tileset){
 		case "rhte": return ethereal;
 		case "csrp": return persephone;
@@ -48,6 +51,9 @@ Tileset detectTileset(ref Levl levl){
 		case "A_AJ": return james;
 		case "A_TS": return stratos;
 		case "rahc": return charnel;
-		default: enforce(0); assert(0);
+		default:
+			import std.format: format;
+			enforce(0,format("%s: unknown tileset (reversed tag, in hexadecimal: %(%02x %))",source,cast(ubyte[])levl.retroTileset[]));
+			assert(0);
 	}
 }

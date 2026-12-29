@@ -45,9 +45,12 @@ struct Bldg{
 	BldgComponent[] components;
 }
 
-Bldg parseBldg(ubyte[] data){
-	auto header=cast(BldgHeader*)data[0..BldgHeader.sizeof].ptr;
-	enforce(data.length==BldgHeader.sizeof+header.numComponents*BldgComponent.sizeof);
+Bldg parseBldg(ubyte[] data,string source="BLDG"){
+	import std.conv: text;
+	enforce(data.length>=BldgHeader.sizeof,text(source,": BLDG too small for header (",data.length," bytes)"));
+	auto header=cast(BldgHeader*)data.ptr;
+	size_t expectedSize=BldgHeader.sizeof+cast(size_t)header.numComponents*BldgComponent.sizeof;
+	enforce(data.length==expectedSize,text(source,": BLDG size mismatch (",header.numComponents," components; expected ",expectedSize," bytes, got ",data.length,")"));
 	auto components=cast(BldgComponent[])data[BldgHeader.sizeof..$];
 	auto bldg=Bldg(header,components);
 	return bldg;
@@ -55,5 +58,5 @@ Bldg parseBldg(ubyte[] data){
 
 Bldg loadBldg(string filename){
 	enforce(filename.endsWith(".BLDG"));
-	return parseBldg(readFile(filename));
+	return parseBldg(readFile(filename),filename);
 }

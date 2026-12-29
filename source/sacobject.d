@@ -681,6 +681,7 @@ final class SacObject(B){
 			auto dat2=&wizds[tag];
 		}
 		else static assert(0);
+		enforce(dat2.saxsModel in saxsModls,text("unknown SAXS model tag '",dat2.saxsModel,"' for object '",tag,"'"));
 		auto model=saxsModls[dat2.saxsModel];
 		saxsi=SaxsInstance!B(loadSaxs!B(model));
 		auto anims=&dat2.animations;
@@ -723,7 +724,9 @@ final class SacObject(B){
 			this.shadowMaterials=sac.shadowMaterials;
 		}else{
 			static if(__traits(hasMember,B,"modModelLoaded")) B.modModelLoaded(tag,dat2.saxsModel,saxsi.saxs);
-			saxsi.createMeshes(animations[AnimationState.stance1].frames[0]);
+			auto stanceAnim=animations[AnimationState.stance1];
+			enforce(stanceAnim.frames.length>0,text("missing or empty stance1 animation for object '",tag,"' (model '",model,"')"));
+			saxsi.createMeshes(stanceAnim.frames[0]);
 		}
 		initializeNTTData(dat2.saxsModel,tag);
 		if(isSacDoctor){
@@ -781,6 +784,7 @@ final class SacObject(B){
 
 	this(string filename, float zfactorOverride=float.nan,string animation=""){ // (uses GC)
 		enforce(filename.endsWith(".MRMM")||filename.endsWith(".3DSM")||filename.endsWith(".WIDG")||filename.endsWith(".SXMD"),filename);
+		enforce(filename.length>=9,text("model filename too short to contain a 4-character tag: ",filename));
 		char[4] tag=filename[$-9..$-5][0..4];
 		reverse(tag[]);
 		switch(filename[$-4..$]){
@@ -4882,6 +4886,7 @@ struct SacHighlightStar(B){
 }
 
 auto convertModel(B,Model)(string dir, Model model, float scaling){ // (uses GC)
+	enforce(model.faces.length>0,"model has no faces");
 	int[string] names;
 	int cur=0;
 	foreach(f;model.faces){
@@ -4919,7 +4924,8 @@ auto convertModel(B,Model)(string dir, Model model, float scaling){ // (uses GC)
 				mesh.normals[i] = fromSac(Vector3f(vertex.normal));
 			}
 		}
-		enforce(model.vertices.length>=1);
+		enforce(model.vertices.length>=1,"model has no vertex frames");
+		enforce(model.vertices[0].length>0,"model has an empty vertex frame");
 		foreach(k,ref mesh;meshes){
 			auto nvertices=model.vertices[0].length;
 			mesh=B.makeMesh(nvertices,sizes[k]);

@@ -2485,6 +2485,7 @@ Spellbook!B getSpellbook(B)(const(SpellSpec)[] spells){
 }
 
 Spellbook!B getDefaultSpellbook(B)(God god){
+	enforce(cast(uint)god<=cast(uint)God.max,text("wizard allegiance god value ",cast(uint)god," is out of range 0..",cast(uint)God.max));
 	return getSpellbook!B(defaultSpells[god]);
 }
 
@@ -34868,7 +34869,7 @@ final class Sides(B){
 	this(Side[] sids...){
 		static int num=0;
 		foreach(ref side;sids){
-			enforce(0<=side.id&&side.id<32);
+			enforce(0<=side.id&&side.id<32,text("side id ",side.id," is not in 0..31"));
 			sides[side.id]=side;
 			existingSides|=1u<<side.id;
 		}
@@ -36575,7 +36576,7 @@ void placeStructure(B)(ObjectState!B state,ref Structure ntt){
 		if(!building.componentIds.length)
 			return false;
 		if(ntt.base){
-			enforce(ntt.base in state.triggers.objectIds);
+			enforce(ntt.base in state.triggers.objectIds,text("structure NTT base id ",ntt.base," is not a known object id"));
 			state.buildingById!((ref manafount,state){ putOnManafount(building,manafount,state); },(){})(state.triggers.objectIds[ntt.base],state);
 		}
 		building.loopingSoundSetup(state);
@@ -36604,7 +36605,9 @@ void placeNTT(B,T)(ObjectState!B state,ref T ntt) if(is(T==Creature)||is(T==Wiza
 		movement=curObj.canFly?CreatureMovement.flying:CreatureMovement.tumbling;
 	if(mode==CreatureMode.dead) movement=onGround?CreatureMovement.onGround:CreatureMovement.tumbling;
 	auto creatureState=CreatureState(mode, movement, ntt.facing);
-	auto obj=MovingObject!B(curObj,position,rotation,scale,AnimationState.stance1,0,creatureState,curObj.creatureStats(flags),CreatureStatistics(),NotificationState(),ntt.side);
+	int side=cast(int)ntt.side;
+	if(side<0||side>=32) side=31;
+	auto obj=MovingObject!B(curObj,position,rotation,scale,AnimationState.stance1,0,creatureState,curObj.creatureStats(flags),CreatureStatistics(),NotificationState(),side);
 	obj.initBehaviorFlags();
 	obj.setCreatureState(state);
 	obj.updateCreaturePosition(state);

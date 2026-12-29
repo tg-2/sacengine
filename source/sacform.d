@@ -1,4 +1,4 @@
-import std.exception, std.algorithm, std.conv: to;
+import std.exception, std.algorithm, std.conv: to, text;
 import std.range: iota,chain;
 import dlib.math;
 import util;
@@ -838,7 +838,7 @@ final class SacForm(B){
 	private this(char[4] tag,immutable(Form)* form){
 		this.tag=tag;
 		this.form=form;
-		enforce(!!form);
+		enforce(!!form,text("form not found: '",tag[],"'"));
 		build();
 		allForms~=this;
 	}
@@ -875,7 +875,7 @@ final class SacForm(B){
 	// copy of a form with a modified header and elements
 	private static SacForm!B derived(char[4] tag,scope void delegate(ref FormHeader header,ref Element[] elements) modify){
 		auto original=tag in forms;
-		enforce(!!original,"form not found");
+		enforce(!!original,text("form not found: '",tag[],"'"));
 		auto header=new FormHeader;
 		*header=*original.header;
 		auto elements=original.elements.dup;

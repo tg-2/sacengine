@@ -4,6 +4,7 @@
 
 import util;
 import std.exception, std.string;
+import std.conv: text;
 
 enum SoundType:char[4]{
 	none="\0\0\0\0",
@@ -147,20 +148,20 @@ struct Sset{
 		return [];
 	}
 }
-Sset parseSSET(ubyte[] data){
-	enforce(data.length>=8);
+Sset parseSSET(ubyte[] data,string source="SSET"){
+	enforce(data.length>=8,text(source,": SSET too small for header (",data.length," bytes)"));
 	ubyte[4] name=data[0..4];
-	auto numEntries=*cast(uint*)data[4..8].ptr;
-	int offset=8;
+	size_t numEntries=*cast(uint*)data[4..8].ptr;
+	enforce(numEntries<=(data.length-8)/8,text(source,": SSET declares ",numEntries," entries but file only has ",data.length," bytes"));
+	size_t offset=8;
 	auto entries=new SsetEntry[](numEntries);
-	foreach(ref entry;entries){
-		enforce(data.length>=offset+4);
+	foreach(i,ref entry;entries){
+		enforce(data.length-offset>=8,text(source,": SSET truncated at entry ",i," header"));
 		ubyte[4] type=data[offset..offset+4];
 		offset+=4;
-		enforce(data.length>=offset+4);
-		auto numSounds=*cast(uint*)data[offset..offset+4];
+		size_t numSounds=*cast(uint*)data[offset..offset+4].ptr;
 		offset+=4;
-		enforce(data.length>=offset+4*numSounds);
+		enforce(numSounds<=(data.length-offset)/4,text(source,": SSET entry ",i," sound count ",numSounds," exceeds remaining file bytes"));
 		auto sounds=cast(char[4][])data[offset..offset+4*numSounds];
 		offset+=4*numSounds;
 		entry=SsetEntry(cast(char[4])type,sounds);
@@ -168,6 +169,6 @@ Sset parseSSET(ubyte[] data){
 	return Sset(cast(char[4])name,entries);
 }
 Sset loadSSET(string filename){
-	enforce(filename.endsWith(".SSET"));
-	return parseSSET(readFile(filename));
+	enforce(filename.endsWith(".SSET"),text("not an SSET file: ",filename));
+	return parseSSET(readFile(filename),filename);
 }

@@ -1752,7 +1752,19 @@ enum ConditionType{
 	not=140,
 }
 
+// conditions and quantities contain others: limits the nesting, so that damaged data does not overflow the stack
+private struct TrigNesting{
+	private static int depth=0;
+	private enum maxDepth=512;
+	static void enter(){
+		enforce(depth<maxDepth,text("more than ",maxDepth," nested trigger conditions or quantities"));
+		++depth;
+	}
+	static void leave(){ --depth; }
+}
 TrigCondition parseTrigCondition(ref ubyte[] data){
+	TrigNesting.enter();
+	scope(exit) TrigNesting.leave();
 	auto type=parseUint(data);
 	switch(type){
 		case ConditionType.always:
@@ -2159,6 +2171,8 @@ enum QuantityType{
 	quantityStat=218,
 }
 TrigQuantity parseTrigQuantity(ref ubyte[] data){
+	TrigNesting.enter();
+	scope(exit) TrigNesting.leave();
 	auto vtype=parseUint(data);
 	switch(vtype){
 		case QuantityType.quantityTrue: return new TrigQuantityTrue();
@@ -2947,19 +2961,22 @@ struct Trig{
 	string[char[4]] filenames; // from FILE.FLDR, for "Set next mission filename"
 }
 
-Trig parseTRIG(ubyte[] data){
+Trig parseTRIG(ubyte[] data,string source="TRIG"){
+	enforce(data.length>=4,text(source,": TRIG file too small for trigger count (",data.length," bytes)"));
 	auto numTrigs=parseUint(data);
+	enforce(numTrigs<=data.length/16,text(source,": TRIG declares ",numTrigs," triggers but only ",data.length," bytes remain"));
 	Trigger[] triggers;
 	foreach(i;0..numTrigs){
-		triggers~=parseTrigger(data);
+		try triggers~=parseTrigger(data);
+		catch(Exception e){ enforce(0,text(source,": failed to parse trigger ",i," of ",numTrigs,": ",e.msg)); }
 	}
-	enforce(data.length==0);
+	enforce(data.length==0,text(source,": ",data.length," trailing bytes after ",numTrigs," triggers"));
 	Trig trig;
 	trig.triggers=triggers;
 	return trig;
 }
 Trig loadTRIG(string filename){
-	return parseTRIG(readFile(filename));
+	return parseTRIG(readFile(filename),filename);
 }
 
 string parseCString(ref ubyte[] data){
@@ -2972,35 +2989,44 @@ string parseCString(ref ubyte[] data){
 	return r;
 }
 
-string[] parseTVAR(ubyte[] data){
+string[] parseTVAR(ubyte[] data,string source="TVAR"){
+	enforce(data.length>=4,text(source,": TVAR file too small for variable count (",data.length," bytes)"));
 	auto numVariables=parseUint(data);
+	enforce(numVariables<=data.length,text(source,": TVAR declares ",numVariables," variables but only ",data.length," bytes remain"));
 	string[] variableNames;
-	foreach(i;0..numVariables) variableNames~=parseCString(data);
-	enforce(data.length==0);
+	foreach(i;0..numVariables){
+		try variableNames~=parseCString(data);
+		catch(Exception e){ enforce(0,text(source,": failed to parse variable name ",i,": ",e.msg)); }
+	}
+	enforce(data.length==0,text(source,": ",data.length," trailing bytes after ",numVariables," variables"));
 	return variableNames;
 }
 string[] loadTVAR(string filename){
-	return parseTVAR(readFile(filename));
+	return parseTVAR(readFile(filename),filename);
 }
 
-MissionObjective[] parseMBOJ(ubyte[] data){
+MissionObjective[] parseMBOJ(ubyte[] data,string source="MBOJ"){
+	enforce(data.length>=4,text(source,": MBOJ file too small for objective count (",data.length," bytes)"));
 	auto numObjectives=parseUint(data);
+	enforce(numObjectives<=data.length,text(source,": MBOJ declares ",numObjectives," objectives but only ",data.length," bytes remain"));
 	// Retail selects the format from the first entry: numeric TEXT tags have
 	// fixed-size entries, while the other format stores null-terminated text.
 	auto numericTags=numObjectives!=0&&data.length&&'0'<=data[0]&&data[0]<='9';
 	MissionObjective[] objectives;
 	foreach(i;0..numObjectives){
 		MissionObjective objective;
-		if(numericTags) objective.textTag=cast(char[4])data.eat(4)[0..4];
-		else objective.text=parseCString(data);
-		objective.flags=parseUint(data);
+		try{
+			if(numericTags) objective.textTag=cast(char[4])data.eat(4)[0..4];
+			else objective.text=parseCString(data);
+			objective.flags=parseUint(data);
+		}catch(Exception e) enforce(0,text(source,": failed to parse objective ",i," of ",numObjectives,": ",e.msg));
 		objectives~=objective;
 	}
-	enforce(data.length==0);
+	enforce(data.length==0,text(source,": ",data.length," trailing bytes after ",numObjectives," objectives"));
 	return objectives;
 }
 MissionObjective[] loadMBOJ(string filename){
-	return parseMBOJ(readFile(filename));
+	return parseMBOJ(readFile(filename),filename);
 }
 
 

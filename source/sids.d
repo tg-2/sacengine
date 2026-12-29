@@ -52,15 +52,17 @@ int singlePlayerSide(scope const(Side)[] sides){
 	return -1;
 }
 
-Side[] parseSids(ubyte[] data){
-	enforce(data.length>=4);
-	auto numSides=*cast(uint*)data[0..4].ptr;
-	enforce(data[4..$].length==numSides*Side.sizeof);
+Side[] parseSids(ubyte[] data,string source="SIDS"){
+	import std.conv: text;
+	enforce(data.length>=4,text(source,": SIDS file too small for side count (",data.length," bytes)"));
+	size_t numSides=*cast(uint*)data[0..4].ptr;
+	enforce(numSides*Side.sizeof==data.length-4,text(source,": SIDS side count ",numSides," does not match file size (",data.length," bytes)"));
 	auto sides=cast(Side[])data[4..$];
+	foreach(i,ref side;sides) enforce(0<=side.id&&side.id<32,text(source,": the id ",side.id," of side #",i," is not in 0..31"));
 	return sides;
 }
 
 Side[] loadSids(string filename){
 	enforce(filename.endsWith(".SIDS"));
-	return parseSids(readFile(filename));
+	return parseSids(readFile(filename),filename);
 }

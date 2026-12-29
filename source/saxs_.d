@@ -5,6 +5,7 @@
 module saxs_;
 import util;
 import std.string, std.exception;
+import std.conv: text;
 
 struct SAXSReferencePoint { // optional attachment points that follow animated bones,
 							// e.g. hand position, weapon attachment, or spell origin
@@ -43,13 +44,13 @@ static assert(SAXS.limbs.offsetof == 0x58);
 static assert(SAXS.hitboxBones.offsetof == 0xB8);
 static assert(SAXS.sizeof==224);
 
-SAXS parseSAXS(ubyte[] data){
-	enforce(data.length>=SAXS.sizeof);
+SAXS parseSAXS(ubyte[] data,string source="SAXS"){
+	enforce(data.length>=SAXS.sizeof,text(source,": SAXS file too small (",data.length," bytes, expected at least ",SAXS.sizeof,")"));
 	return *cast(SAXS*)data.ptr;
 }
 
 SAXS loadSAXS(string filename){
-	enforce(filename.endsWith(".SAXS"));
-	return parseSAXS(readFile(filename));
+	enforce(filename.endsWith(".SAXS"),text("not a SAXS file: ",filename));
+	return parseSAXS(readFile(filename),filename);
 }
 

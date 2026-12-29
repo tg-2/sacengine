@@ -65,11 +65,16 @@ Saxs!B loadSaxs(B)(string filename){
 	import saxs_;
 	auto saxs=loadSAXS(filename[0..$-5]~".SAXS");
 	auto scaling=saxs.scaling;
-	int vertexStep=cast(int)(saxs.vertexQuality*65536.0f);
-	int ringStep=cast(int)(saxs.ringQuality*65536.0f);
-	enforce(vertexStep>0 && ringStep>0,"Invalid SAXS quality values");
+	enum maxQuality=4096.0f; // (more than any number of rings: larger values make no difference, but the steps would overflow)
+	int vertexStep=cast(int)(min(saxs.vertexQuality,maxQuality)*65536.0f);
+	int ringStep=cast(int)(min(saxs.ringQuality,maxQuality)*65536.0f);
+	enforce(vertexStep>0 && ringStep>0,text(filename,": invalid SAXS quality values ",saxs.vertexQuality," and ",saxs.ringQuality));
 	auto dir=dirName(filename);
-	auto model = parseSXMD(readFile(filename));
+	auto sxmdData=readFile(filename);
+	auto model = parseSXMD(sxmdData,filename);
+	enforce(model.bodyParts.length>0,text(filename,": SXMD model has no body parts"));
+	enforce(model.bodyParts.length<=saxs.limbs.length,
+		text(filename,": SXMD model has ",model.bodyParts.length," body parts, SAXS limbs table only has ",saxs.limbs.length));
 	SuperImage[] textureImages;
 	uint[] textureWidths,textureHeights;
 	foreach(i;0..model.bodyParts.length){
@@ -87,7 +92,10 @@ Saxs!B loadSaxs(B)(string filename){
 		return result;
 	}
 	auto bones=chain(only(Bone(Vector3f(0,0,0),0)),model.bones.map!(bone=>Bone(Vector3f(fromSXMD(bone.pos))*scaling,bone.parent,translateHitbox(bone.hitbox)))).array;
-	enforce(iota(1,bones.length).all!(i=>bones[i].parent<i));
+	foreach(i;1..bones.length)
+		enforce(bones[i].parent<i,text(filename,": SXMD bone ",i," has invalid parent index ",bones[i].parent," (parents must precede children)"));
+	enforce(bones.length<=maxNumBones,text(filename,": model has ",bones.length," bones (including root), maximum supported is ",maxNumBones));
+	static assert(maxNumBones<=saxs.hitboxBones.length);
 	auto hitboxBones=iota(cast(int)bones.length).filter!(i=>saxs.hitboxBones[i]).array;
 	//enforce(saxs.hitboxBones[bones.length..$].all!(x=>!x)); // TODO: why does this not hold?
 	// because SAXS leaves entries beyond the active bone count uninitialized (up to 40 bones).
@@ -118,8 +126,12 @@ Saxs!B loadSaxs(B)(string filename){
 		SeamRing[] selectorRings;
 		foreach(ring;bodyPart.rings)
 			selectorRings~=SeamRing(null,true,ring.header.unknown);
+		enforce(selectorRings.length>0,text(filename,": body part ",i," has no rings"));
 		seamBodies[i].rings=selectorRings;
 		selectedRings[i]=selectRings(seamBodies[i],0x1c10,ringStep);
+		enforce(selectedRings[i].length>0,text(filename,": body part ",i," has no selectable LOD rings"));
+		foreach(r;selectedRings[i])
+			enforce(r>=0&&r<cast(int)bodyPart.rings.length,text(filename,": body part ",i," selected invalid ring index ",r));
 	}
 	uint[][][] selectedVertices=new uint[][][](model.bodyParts.length);
 	bool[size_t] emittedSeamEntries;
@@ -134,8 +146,10 @@ Saxs!B loadSaxs(B)(string filename){
 			auto selection=selectVertices(flags,vertexStep,
 				bodyPart.numExplicitFaces!=0,0x1c10);
 			selectedVertices[i][selectedRing]=selection;
-			foreach(k;selection)
+			foreach(k;selection){
+				enforce(k<entries.length,text(filename,": selected vertex ",k," of body part ",i," ring ",selectedRing," is out of range"));
 				emittedSeamEntries[cast(size_t)(entries.ptr+k)]=true;
+			}
 		}
 	}
 	size_t[][] seamRingLengths=new size_t[][](model.bodyParts.length);
@@ -158,7 +172,11 @@ Saxs!B loadSaxs(B)(string filename){
 		SeamRing[] rings;
 		foreach(j,ring;bodyPart.rings){
 			SeamVertex[] source;
-			auto raw=ring.entries.ptr[0..seamRingLengths[i][j]];
+			size_t byteOffset=cast(size_t)(cast(ubyte*)ring.entries.ptr-cast(ubyte*)sxmdData.ptr);
+			assert(byteOffset<=sxmdData.length); // (the entries are a slice of the file, see parseSXMD)
+			size_t availableEntries=(sxmdData.length-byteOffset)/RingEntry.sizeof;
+			size_t rawLength=min(seamRingLengths[i][j],availableEntries);
+			auto raw=cast(RingEntry[])sxmdData[byteOffset..byteOffset+rawLength*RingEntry.sizeof];
 			foreach(k,entry;raw){
 				auto emitted=cast(size_t)(raw.ptr+k) in emittedSeamEntries;
 				bool descriptorActive=emitted !is null ? *emitted : (entry.unknown1 & 0x100)!=0;
@@ -202,8 +220,14 @@ Saxs!B loadSaxs(B)(string filename){
 			auto newRing=newEntries.map!(entry=>RingVertex(entry.unknown1,entry.textureU,false)).array;
 			foreach(n;oldSelected) oldRing[n].active=true;
 			foreach(n;newSelected) newRing[n].active=true;
-			ushort oldPost=(oldEntries.ptr+oldEntries.length).unknown1;
-			ushort newPost=(newEntries.ptr+newEntries.length).unknown1;
+			ushort postEntryUnknown1(RingEntry[] entries){
+				size_t endOffset=cast(size_t)(cast(ubyte*)entries.ptr-cast(ubyte*)sxmdData.ptr)+entries.length*RingEntry.sizeof;
+				if(endOffset<=sxmdData.length&&RingEntry.sizeof<=sxmdData.length-endOffset)
+					return (cast(RingEntry*)(sxmdData.ptr+endOffset)).unknown1;
+				return 0;
+			}
+			ushort oldPost=postEntryUnknown1(oldEntries);
+			ushort newPost=postEntryUnknown1(newEntries);
 			auto ringFaces=buildRingFaces(oldRing,newRing,oldPost,newPost);
 			uint base=vrt[i][j][0];
 			foreach(face;ringFaces) faces~=[face[0]+base,face[2]+base,face[1]+base];
@@ -216,9 +240,12 @@ Saxs!B loadSaxs(B)(string filename){
 				faces~=[face[0],face[2],face[1]];
 		}
 		if(bodyPart.explicitFaces.length){
-			enforce(vrt[i].length==1);
-			foreach(eface;bodyPart.explicitFaces)
+			enforce(vrt[i].length==1,text(filename,": body part ",i," has explicit faces but selected ",vrt[i].length," LOD rings"));
+			foreach(faceIndex,eface;bodyPart.explicitFaces){
+				foreach(e;eface)
+					enforce(e<vrt[i][0].length,text(filename,": explicit face ",faceIndex," in body part ",i," references vertex ",e," beyond selected ring size ",vrt[i][0].length));
 				faces~=[vrt[i][0][eface[0]],vrt[i][0][eface[1]],vrt[i][0][eface[2]]];
+			}
 		}
 		auto texture=B.makeTexture(textureImages[i],false);
 		//writeln(i,": ",bodyPart.flags," ",bodyPart.unknown0," ",bodyPart.unknown1);
@@ -230,7 +257,7 @@ Saxs!B loadSaxs(B)(string filename){
 		if(!seamBody.records.length) continue;
 		int firstRing=selectedRings[i][0];
 		int lastRing=selectedRings[i][$-1];
-		auto seam=buildSeam(seamBodies,i,firstRing,lastRing);
+		auto seam=inFile(filename,buildSeam(seamBodies,i,firstRing,lastRing));
 		bodyParts[i].seamFaceStart=bodyParts[i].faces.length;
 		bodyParts[i].seamFaceCount=seam.faces.length;
 		uint base=cast(uint)bodyParts[i].vertices.length;
@@ -240,6 +267,19 @@ Saxs!B loadSaxs(B)(string filename){
 		}
 		foreach(face;seam.faces)
 			bodyParts[i].faces~=[face[0]+base,face[2]+base,face[1]+base];
+	}
+	foreach(i,ref bodyPart;bodyParts){
+		foreach(j,ref vertex;bodyPart.vertices){
+			enforce(vertex.indices.length>0,text(filename,": body part ",i," vertex ",j," has no position references"));
+			foreach(k;vertex.indices){
+				enforce(k>=0&&k<positions.length,text(filename,": body part ",i," vertex ",j," references position ",k," out of range"));
+				enforce(positions[k].bone>=0&&positions[k].bone<cast(int)bones.length,
+					text(filename,": body part ",i," vertex ",j," references bone ",positions[k].bone," beyond model bone count ",bones.length));
+			}
+		}
+		foreach(f,ref face;bodyPart.faces)
+			foreach(k;face)
+				enforce(k<bodyPart.vertices.length,text(filename,": body part ",i," face ",f," vertex index ",k," out of range"));
 	}
 	//writeln("numVertices: ",std.algorithm.sum(bodyParts.map!(bodyPart=>bodyPart.vertices.length)));
 	//writeln("numFaces: ",std.algorithm.sum(bodyParts.map!(bodyPart=>bodyPart.vertices.length)));
