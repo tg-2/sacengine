@@ -1598,7 +1598,10 @@ final class Server{
 			string[] message;
 			if(isHeaderType(packet.type)) connection.receiveRaw((scope ubyte[] data){ if(packet.type==PacketType.serverMessage) message=readMessage(data); });
 			else if(packet.type==PacketType.ping) connection.send(Packet.ack(packet.pingId));
-			else if(packet.type==PacketType.disconnect) return false;
+			else if(packet.type==PacketType.disconnect){
+				connection.close();
+				return false;
+			}
 			if(!message.length) continue;
 			if(!session.account&&message[0]=="play"){
 				if(play(session,message.length>1?message[1]:"")) return false; // (the connection stays open)
