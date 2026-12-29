@@ -354,13 +354,12 @@ struct Renderer(B){
 	SacVortex!B vortex;
 	SacBuildingPortal!B createBuildingPortal(){
 		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
+		auto mat=B.makeMaterial(B.buildingPortalMaterialBackend);
 		mat.depthWrite=false;
-		mat.blending=B.Blending.Additive;
+		mat.blending=B.Blending.Transparent; // (original: material 0xa011008)
 		mat.energy=1.0f;
 		mat.diffuse=texture;
-		auto frames=typeof(return).createMeshes();
-		return SacBuildingPortal!B(texture,mat,frames);
+		return SacBuildingPortal!B(texture,mat,typeof(return).createMesh());
 	}
 	SacBuildingPortal!B buildingPortal;
 	static void renderBuildingPortal(ref Building!B building,BuildingPortalEffect* portal,Renderer!B* self,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){
@@ -370,8 +369,9 @@ struct Renderer(B){
 		auto facing=facingQuaternion(building.facing);
 		auto position=basePosition+rotate(facing,building.sacBuilding.victimPosition);
 		auto rotation=facing*pitchQuaternion(0.5f*pi!float);
-		self.buildingPortal.material.backend.setTransformationScaled(position,rotation,SacBuildingPortal!B.fadeScale(portal.radius,portal.fade),rc);
-		self.buildingPortal.getFrame(state.frame).render(rc);
+		self.buildingPortal.material.backend.setTransformation(position,rotation,rc);
+		self.buildingPortal.setParameters(building.id,portal.radius*portal.fade,state.frame);
+		self.buildingPortal.mesh.render(rc);
 	}
 	// convert and desecration rituals (see ritualvisuals.d)
 	static void renderRituals(ref Effects!B effects,Renderer!B* self,ObjectState!B state,RenderInfo!B* info,B.RenderContext rc){

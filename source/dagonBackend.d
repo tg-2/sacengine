@@ -22,6 +22,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import ritualcloud : RitualCloudBackend;
+import buildingportal : BuildingPortalBackend;
 import weatherbackend : WeatherBackend;
 import engineoptions;
 import flashlimiter : FlashLimiter;
@@ -7231,6 +7232,15 @@ static:
 	}
 	void setRitualCloud(Vector3f radii,Vector3f phase,Vector3f eye,Vector4f textureFrame){
 		ritualCloudMaterialBackend.setCloud(radii,phase,eye,textureFrame);
+	}
+	// tunnel in an arch or in the statue of a god (the material is bound)
+	private BuildingPortalBackend buildingPortalBackend;
+	@property BuildingPortalBackend buildingPortalMaterialBackend(){
+		if(!buildingPortalBackend) buildingPortalBackend=New!BuildingPortalBackend(scene.assetManager);
+		return buildingPortalBackend;
+	}
+	void setBuildingPortal(ref const(Vector2f)[4] centers,Vector4f radii,Vector4f opacities,float depth,float angle){
+		buildingPortalMaterialBackend.setPortal(centers,radii,opacities,depth,angle);
 	}
 	// rain, snow, ... (the material is bound)
 	private WeatherBackend weatherBackend;
