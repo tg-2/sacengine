@@ -6567,10 +6567,12 @@ final class SacScene: Scene{
 		if(target.location.among(TargetLocation.scene,TargetLocation.minimap)){
 			if((!targetValid||!importantTargets.canFind(target.type))&&!(target.location==TargetLocation.minimap&&target.type==TargetType.building)){
 				auto delta=mouse.cachedTarget.location!=TargetLocation.minimap?mouse.targetCacheDelta:mouse.minimapTargetCacheDelta;
+				// (inHitbox is about the frame drawn last around a target in the scene, it can still be set when the mouse is on the minimap)
+				auto inHitbox=mouse.inHitbox&&mouse.cachedTarget.location==TargetLocation.scene;
 				if(mouse.cachedTarget.type!=TargetType.none){
-					if((mouse.inHitbox || abs(mouse.cachedTargetX-mouse.x)<delta &&
+					if((inHitbox || abs(mouse.cachedTargetX-mouse.x)<delta &&
 					    abs(mouse.cachedTargetY-mouse.y)<delta)&&
-					   mouse.cachedTargetFrame+(mouse.inHitbox?2:1)*mouse.targetCacheDuration>state.current.frame){
+					   mouse.cachedTargetFrame+(inHitbox?2:1)*mouse.targetCacheDuration>state.current.frame){
 						target=mouse.cachedTarget;
 						targetValid=mouseTargetValid(target);
 					}else mouse.cachedTarget=Target.init;
