@@ -13161,6 +13161,10 @@ bool castFreeze(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState
 	state.addEffect(FreezeCasting!B(manaDrain,spell,target));
 	return true;
 }
+// original: 0x4215b0 (shared by Freeze, Slime, Grasping Vines and petrification): never longer than the duration of the spell
+float immobilizationDurationFactor(B)(ref MovingObject!B obj){
+	return obj.isWizard?0.25f:min(1.0f,1000.0f/obj.creatureStats.maxHealth);
+}
 bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	// original: sac doctors in a ritual reject paralysis (FSM event 24), so the ice shatters at once
 	// (FreezeSpellRun 0x4217c0 with 0x421630). updateFreeze shatters it on the next frame.
@@ -13180,7 +13184,7 @@ bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B sta
 		obj.creatureStats.effects.frozen=true;
 		obj.creatureState.mode=CreatureMode.stunned;
 		obj.startTumbling(side,state);
-		auto duration=(obj.isWizard?.25f:1000.0f/obj.creatureStats.maxHealth)*spell.duration;
+		auto duration=immobilizationDurationFactor(obj)*spell.duration;
 		return cast(int)ceil(updateFPS*duration);
 	},()=>-1)(target);
 	if(duration==-1) return false;
@@ -13235,7 +13239,7 @@ bool slime(B)(int target,SacSpell!B spell,ObjectState!B state){
 		playSpellSoundTypeAt(SoundType.slime,target,state);
 		obj.animateSlimeTransition(state);
 		obj.creatureStats.effects.numSlimes+=1;
-		auto duration=(obj.isWizard?0.25f:1000.0f/obj.creatureStats.maxHealth)*spell.duration;
+		auto duration=immobilizationDurationFactor(obj)*spell.duration;
 		return cast(int)ceil(updateFPS*duration);
 	},()=>-1)(target,state);
 	if(duration==-1) return false;
@@ -13280,7 +13284,7 @@ bool graspingVines(B)(int target,SacSpell!B spell,ObjectState!B state){
 		if(isHitboxFlying(position,hitbox,state)) return tuple(-1,Vector3f.init,(Vector3f[2]).init);
 		obj.creatureStats.effects.numVines+=1;
 		obj.creatureState.targetFlyingHeight=max(0.0f,position.z-state.getGroundHeight(position));
-		auto duration=(obj.isWizard?0.25f:1000.0f/obj.creatureStats.maxHealth)*spell.duration;
+		auto duration=immobilizationDurationFactor(obj)*spell.duration;
 		return tuple(cast(int)ceil(updateFPS*duration), position, hitbox);
 	},()=>tuple(-1,Vector3f.init,(Vector3f[2]).init))(target,state);
 	auto duration=durationPositionHitbox[0],position=durationPositionHitbox[1],hitbox=durationPositionHitbox[2];
