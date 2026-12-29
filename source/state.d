@@ -15493,6 +15493,9 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 		if(!target||object.rangedMeleeAttackDistance(state)^^2<boxBoxDistanceSqr(hitbox,targetHitbox))
 			return object.shoot(ra,targetId,state);
 	}
+	// original (0x4950d0, 0x46e17c): a creature that can fly climbs when the bottom of the target is above its own top
+	if(!target&&object.sacObject.canFly&&object.creatureState.movement==CreatureMovement.onGround&&targetHitbox[0].z+0.1f>hitbox[1].z)
+		object.startFlying(state);
 	auto targetDistance=(position-meleeHitboxCenter).xy.length;
 	if(target||!object.moveWithinRange(movementPosition,2.8f*targetDistance,state,!object.isMeleeAttacking(state),false,false,targetId)){
 		bool evading;
@@ -15516,7 +15519,8 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 }
 
 float maxTargetHeight(B)(ref MovingObject!B object,ObjectState!B state){
-	if(object.creatureState.movement==CreatureMovement.flying||object.rangedAttack) return float.infinity;
+	// original (0x494fd0): creatures that can fly (0x200 in the CRE8 behavior flags) have no limit, also while they stand on the ground
+	if(object.sacObject.canFly||object.rangedAttack) return float.infinity;
 	return object.relativeMeleeHitbox[1].z;
 }
 
@@ -15633,7 +15637,7 @@ int updateTarget(B)(ref MovingObject!B object,Vector3f center,ObjectState!B stat
 					queryRadius=sqrtThreshold==0.0f?maxDist:0.25f<sqrtThreshold?range*(1.0f-sqrtThreshold)/0.75f:0.25f*range/sqrtThreshold;
 				}
 				queryRadius=min(maxDist,queryRadius+queryMargin);
-				float maxHeight=ranged||object.creatureState.movement==CreatureMovement.flying?float.infinity:object.relativeMeleeHitbox[1].z;
+				float maxHeight=ranged||object.sacObject.canFly?float.infinity:object.relativeMeleeHitbox[1].z; // see maxTargetHeight
 				auto lastAttackerId=object.creatureAI.lastAttackerId, currentTargetId=object.creatureAI.targetId;
 				object.creatureAI.targetId=state.proximity.closestEnemyInRange!(filter,priority)(object.side,center,queryRadius,EnemyType.all,state,maxHeight,object.side,state,center,range,reach,ranged,threshold,lastAttackerId,currentTargetId);
 			}
@@ -15833,7 +15837,10 @@ bool guardBuilding(B)(ref MovingObject!B object,ObjectState!B state){
 				return true;
 	}else object.creatureAI.targetId=0;
 	// order 5 executor (0x46e022): approach the guarded object's position until within its radius + 10
-	auto radius=state.buildingById!((ref bldg,state)=>bldg.boundingRadius(state),()=>0.0f)(building,state);
+	// (the radius is the one of the building's main part, not of all parts: with the pillars and the ring an altar has
+	// 55, and the guardian would stop outside of its leash, where it drops every target)
+	auto radius=state.buildingById!((ref bldg,state)=>state.staticObjectById!((ref obj)=>obj.boundingRadius,()=>0.0f)(bldg.componentIds[0]),()=>0.0f)(building,state);
+	if(!(radius<float.infinity)) radius=0.0f; // no hitbox (Ethereal altar)
 	if(!object.moveWithinRange2D(buildingPosition,radius+10.0f,state)){
 		object.stopMovement(state);
 		object.stopTurning(state);
