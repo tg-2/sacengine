@@ -6553,7 +6553,8 @@ final class SacScene: Scene{
 				if(formIndex>=forms.length||elementIndex>=forms[formIndex].elements.length) mouse.target=Target.init;
 			}else mouse.target=Target.init;
 		}
-		auto target=mouse.status==MouseStatus.xmenu?mouse.target:computeMouseTarget();
+		if(!state) mouse.cachedTarget=Target.init; // (the game was left, its objects are gone)
+		auto target=!state&&!mouse.menuMode?Target.init:mouse.status==MouseStatus.xmenu?mouse.target:computeMouseTarget();
 		if(!mouse.menuMode){
 			if(target.location==TargetLocation.scene)
 				if(target.id!=0&&(!state||!state.current.isValidTarget(target.id,target.type)))
