@@ -7376,7 +7376,7 @@ struct Renderer(B){
 	}
 	void renderTriggerFade(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
 		auto amount=state.trig.fade.amount;
-		if(amount<=0.0f||info.gameBlackedOut) return; // (before the start: the forms are shown, e.g. while waiting for players)
+		if(amount<=0.0f||info.gameBlackedOut||info.loadingScreenVisible) return; // (before the start: the forms are shown, e.g. while waiting for players)
 		amount=min(amount,1.0f);
 		Color4f color;
 		final switch(cast(TrigColor)state.trig.fade.color) with(TrigColor){
@@ -7414,13 +7414,14 @@ struct Renderer(B){
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
 			renderNetworkProgress(info,rc);
-			if(state) renderTriggerPresentation(options,state,info,rc);
+			if(state&&!info.loadingScreenVisible) renderTriggerPresentation(options,state,info,rc);
 			renderForms(forms,info,rc);
 			renderRectangleSelectFrame(info,rc);
 			if(state) renderTriggerFade(state,info,rc);
 			renderScreenFade(info,rc);
 			// original: cinematics hide all of the interface (0x4534e5) including the cursor (0x40ae57), a form shows it again (0x451da5)
-			if(!state||!state.trig.cinematics||forms.length){
+			// there is no cursor on the loading screen either
+			if(!info.loadingScreenVisible&&(!state||!state.trig.cinematics)||forms.length){
 				renderCursor(options.cursorSize,state,info,rc);
 				renderMouseoverBox(options.cursorSize,state,forms,info,rc);
 			}
@@ -7438,7 +7439,7 @@ struct Renderer(B){
 			renderStatusLabel(info,rc);
 			renderNetworkProgress(info,rc);
 			if(state){
-				renderTriggerPresentation(options,state,info,rc);
+				if(!info.loadingScreenVisible) renderTriggerPresentation(options,state,info,rc);
 				renderTriggerFade(state,info,rc);
 			}
 			renderScreenFade(info,rc);

@@ -3,7 +3,7 @@ import sids, sacmap, state, controller, network, recording_;
 import ntts:God,NTTs,parseNTTs;
 import bots.shiny:SideType,isBot;
 import util;
-import loading: loadingPhase, loadingStep, loadingStatus;
+import loading: loadingPhase, loadingStep, loadingYield, loadingStatus;
 import std.string, std.range, std.algorithm, std.stdio;
 import std.exception, std.conv;
 
@@ -1301,6 +1301,7 @@ class Lobby(B){
 		if(!gameState.current.map.meshes.length)
 			gameState.current.map.makeMeshes(options.enableMapBottom);
 		loadingStep(1,1);
+		loadingYield(true); // (draw the full bar, what follows does not return to the main loop)
 		if(toContinue){
 			gameState.commands=toContinue.commands;
 			assert(options.continueFrame+1==gameState.commands.length);
