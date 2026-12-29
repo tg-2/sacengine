@@ -18033,6 +18033,9 @@ void updateCreaturePosition(B)(ref MovingObject!B object, ObjectState!B state){
 				break;
 			}
 			auto groundSpeed=object.speedOnGround(state);
+			// creatures that cannot walk (e.g. Shrike, Brainiac) have no deceleration on the ground either, so speed left over from
+			// flying would never decay and their corpses would slide forever
+			if(groundSpeed==0.0f) object.creatureState.speed=0.0f;
 			auto groundAcceleration=object.accelerationOnGround(state);
 			auto groundDeceleration=object.decelerationOnGround(state);
 			if(object.creatureState.mode==CreatureMode.meleeMoving){
