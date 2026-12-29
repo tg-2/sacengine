@@ -83,6 +83,7 @@ struct Options{
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
+	bool customCampaignWarlords=false; // custom campaigns: the Warlord bot plays the enemy wizards (see campaignoptions.d and campaign.CampaignRules)
 	// input options
 	string hotkeyFilename="";
 	Hotkeys hotkeys;
@@ -284,6 +285,8 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
                     "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
+// settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)
+enum campaignSettings=["customCampaignWarlords"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
@@ -300,7 +303,7 @@ string settingLine(string member)(ref const Options options){
 // the user settings that differ from those in previous
 string[] changedUserSettingLines(ref const Options options,ref const Options previous){
 	string[] result;
-	static foreach(member;userSettings)
+	static foreach(member;userSettings~campaignSettings)
 		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
 			result~=settingLine!member(options);
 	return result;

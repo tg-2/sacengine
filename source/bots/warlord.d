@@ -14,6 +14,7 @@ module bots.warlord;
 import state, sacobject, sacspell, spells, sids, nttData, stats, util;
 import bots.shiny: SideType;
 import ntts: Creature;
+import options: GameMode;
 import animations: AnimationState;
 import dlib.math, dlib.math.portable;
 import std.algorithm: among, canFind, max, min, move, startsWith;
@@ -88,6 +89,9 @@ struct WarlordAI{
 	float[maxWays] detours=1.0f;
 	int[maxWays] wayFrames=0;
 	int huntBlockedFrame=0; // no hunt until this frame (the last one took too long)
+	// set by the triggers of the map ("Set AI"), as for the original ai
+	bool paused=false;
+	float aggression=1.0f; // 0: only defends itself, between: attacks need more superiority
 }
 
 private enum{ // (tuned in matches against the original ai)
@@ -906,6 +910,7 @@ void updateWarlords(B)(ObjectState!B state){
 	foreach(side;0..cast(int)state.sid.sides.length){
 		auto data=&state.sid.sides[side];
 		if(data.sideType!=SideType.warlordBot||data.state!=SideState.playing) continue;
+		if(data.warlordAI.paused) continue;
 		if((state.frame+side)%thinkPeriod==0) think(data.warlordAI,state,side);
 	}
 }
@@ -1399,7 +1404,8 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 		}else if(s.worthDestroying){
 			auto distance=distance2D(s.pos,v.center);
 			if(v.numFighters<2||ai.squadStrength(v,s.id)>0.0f&&distance>200.0f) continue;
-			if(strong(ai.risk(v,s.pos),1.3f)&&v.localOwn>siteRatio*ai.enemyEstimate) offer(WarlordObjective.site,s.id,s.pos,(s.manalith?0.7f*manalithValue+3.0f:4.0f)*(v.atHome(s)?nearHome:1.0f),10.0f);
+			if(ai.aggression<=0.0f) continue;
+			if(strong(ai.risk(v,s.pos),1.3f/ai.aggression)&&ai.aggression*v.localOwn>siteRatio*ai.enemyEstimate) offer(WarlordObjective.site,s.id,s.pos,(s.manalith?0.7f*manalithValue+3.0f:4.0f)*(v.atHome(s)?nearHome:1.0f),10.0f);
 		}else if(s.own&&s.threat>raidThreat){
 			auto last=s.manalith&&v.numManaliths==1&&lastValue>1.0f;
 			if(ai.squadStrength(v,s.id)>1.3f*s.threat||!strong(s.threat,last?0.5f:0.8f)) continue;
@@ -1437,7 +1443,7 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 	}
 	foreach(ref e;v.enemies.data){ // a wizard who has lost his army must not recover
 		if(!e.wizard||e.ghost||first||v.numFighters<2||e.certainty<0.3f||state.frame<ai.huntBlockedFrame) continue;
-		if(v.localOwn<huntRatio*(v.escort(e)+0.5f*e.strength)) continue;
+		if(ai.aggression<=0.0f||ai.aggression*v.localOwn<huntRatio*(v.escort(e)+0.5f*e.strength)) continue;
 		int manaliths=0;
 		bool building=false;
 		foreach(ref s;v.sites.data){
@@ -1446,7 +1452,7 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 		}
 		offer(WarlordObjective.hunt,e.id,e.pos,huntValue*(manaliths==0?5.0f:manaliths==1?2.0f:1.0f)*(building?1.5f:1.0f),15.0f);
 	}
-	if(ai.targetAltar&&v.mainSouls>=armyShare*(1.0f-raidShare)*max(1,v.armySouls+v.souls)&&v.numFighters&&!first
+	if(ai.targetAltar&&(ai.aggression>0.0f||v.desecrating)&&v.mainSouls>=armyShare*(1.0f-raidShare)*max(1,v.armySouls+v.souls)&&v.numFighters&&!first
 	   &&(v.mainSouls>=minArmySouls||v.ownStrength+0.5f*v.allyStrength>1.5f*ai.enemyEstimate)&&(mana>=attackMana||ai.objective==WarlordObjective.siege)){
 		int enemyManaliths=0;
 		Vector3f position;
@@ -1455,7 +1461,7 @@ void chooseObjective(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state
 			if(s.id==ai.targetAltar) position=s.pos;
 		}
 		auto superiority=(v.localOwn+0.3f*(v.ownStrength-v.localOwn)+0.5f*v.allyStrength)/max(1.0f,ai.enemyEstimate);
-		auto value=siegeValue*max(0.0f,min(2.0f,v.boldness*superiority-siegeRatio));
+		auto value=siegeValue*max(0.0f,min(2.0f,ai.aggression*v.boldness*superiority-siegeRatio));
 		if(v.numManaliths>enemyManaliths) value*=1.3f;
 		if(enemyManaliths<=1) foreach(ref e;v.enemies.data){ // nothing stops the desecration while he has neither mana nor creatures, and his last manalith is usually guarded well
 			if(e.wizard&&(e.ghost||e.mana<800.0f)&&v.opposition<0.3f*v.localOwn) value=max(value,finishValue);
@@ -1532,7 +1538,14 @@ bool planEscape(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 void planTeleport(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	if(ai.planEscape(v,state)) return;
 	if(state.frame<ai.teleportFrame) return; // (the last one failed)
-	auto urgent=ai.objective==WarlordObjective.defend;
+	// some wizards of campaign maps start on another island than their altar: they can only leave it with a teleport, whatever it costs
+	int island(Vector3f position){ return state.pathFinder.getComponentId(position,state); }
+	bool stranded=false;
+	if(state.settings.gameMode==GameMode.scenario&&!v.self.ghost&&!isNaN(ai.objectivePosition.x)){
+		auto from=island(v.self.pos), to=island(ai.objectivePosition);
+		stranded=from>=0&&to>=0&&from!=to; // (-1: no ground)
+	}
+	auto urgent=ai.objective==WarlordObjective.defend||stranded;
 	bool possible=!v.self.ghost&&v.pressure<=0.3f*v.localOwn&&!v.desecrating&&ai.objective!=WarlordObjective.none&&ai.mode!=WarlordMode.retreat
 		&&v.self.mana>=(urgent?850.0f:teleportMana);
 	int site=0;
@@ -1547,9 +1560,10 @@ void planTeleport(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 	}
 	if(possible){
 		auto goal=ai.objectivePosition;
-		auto best=distance2D(v.self.pos,goal)-(urgent?0.6f:1.0f)*teleportGain;
+		auto best=stranded?float.infinity:distance2D(v.self.pos,goal)-(urgent?0.6f:1.0f)*teleportGain;
 		foreach(ref s;v.sites.data){
 			if(!s.own&&!s.ally||s.threat>raidThreat&&s.id!=ai.objectiveId) continue;
+			if(stranded&&island(s.pos)!=island(goal)) continue;
 			auto distance=distance2D(s.pos,goal);
 			if(distance<best){ best=distance; site=s.component; }
 		}
@@ -1618,7 +1632,7 @@ void commandSquads(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 		auto site=&v.sites[target];
 		auto ordered=v.goals&&v.goals.raid==site.id;
 		auto pressure=busy&&!site.own&&!ordered&&!site.guardians&&!raidSouls; // (one creature)
-		if(!site.own&&!ordered&&!pressure&&(v.mainSouls<minMainSouls||v.numManaliths==0||!ai.canRaid(v))) return;
+		if(!site.own&&!ordered&&!pressure&&(ai.aggression*v.mainSouls<minMainSouls||v.numManaliths==0||!ai.canRaid(v))) return;
 		auto needed=max(250.0f,1.2f*(site.own?site.threat:ai.risk(v,site.pos)));
 		int allowed=max(site.own?3:ordered?cast(int)(0.6f*v.armySouls):0,cast(int)((site.own?0.5f:raidShare)*v.armySouls)-raidSouls);
 		if(pressure) allowed=max(allowed,raiderSouls);
@@ -1696,6 +1710,7 @@ int chooseRaid(B)(ref WarlordAI ai,ref WarlordView!B v,Vector3f from,float stren
 	}
 	foreach(i,ref s;v.sites.data){
 		if(!s.worthDestroying&&!(s.own&&s.threat>raidThreat)) continue;
+		if(!s.own&&ai.aggression<=0.0f) continue;
 		bool taken=s.id==ai.objectiveId;
 		float spread=1.0f;
 		foreach(k;0..WarlordAI.maxSquads){
@@ -3022,7 +3037,7 @@ void castSpells(B)(ref WarlordAI ai,ref WarlordView!B v,ObjectState!B state){
 						}
 						break;
 					case desecrate:
-						if(v.desecrating||!v.wizard.closestEnemyAltar) break;
+						if(v.desecrating||!v.wizard.closestEnemyAltar||ai.aggression<=0.0f) break;
 						if(ai.mode!=WarlordMode.attack||v.combat&&v.localOwn<1.3f*v.localEnemy) break;
 						int best=-1;
 						float value=-noDistance;

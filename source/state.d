@@ -36725,6 +36725,7 @@ struct GameInit(B){
 	bool terrainScars=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
+	bool mapWarlords=false; // the Warlord bot plays the wizards of the map that are not allied to a player (otherwise the original ai)
 
 	// Games for one player (campaign, scenarios, tutorials) start without the settings that are only meant for custom and multiplayer
 	// games, whatever the options say. The original does the same (0x4a1b10: only the other game types start with allied vision, and
@@ -36827,8 +36828,20 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	if(!gameInit.blindOnShield) state.disableBlindOnShield();
 	if(!gameInit.terrainScars) state.disableTerrainScars();
 	if(gameInit.aiSides){
-		foreach(i,ref side;state.sides)
-			state.sid.sides[i].setSideType(side.assignment&PlayerAssignment.aiSide?SideType.shinyBot:SideType.neutral,gameInit.betaPatchBots);
+		uint warlords=0; // sides
+		if(gameInit.mapWarlords){
+			// (sides without a wizard keep the original ai, the Warlord cannot play them)
+			foreach(ref wizard;state.map.ntts.wizards) if(wizard.side<32) warlords|=1u<<wizard.side;
+			foreach(ref slot;gameInit.slots){
+				if(slot.wizardIndex==-1||slot.sideType!=SideType.human) continue;
+				auto player=gameInit.wizards[slot.wizardIndex].side;
+				foreach(side;0..32) if(warlords&1u<<side&&state.getStance(side,player)==Stance.ally) warlords&=~(1u<<side);
+			}
+		}
+		foreach(i,ref side;state.sides){
+			auto type=warlords&1u<<i?SideType.warlordBot:SideType.shinyBot;
+			state.sid.sides[i].setSideType(side.assignment&PlayerAssignment.aiSide?type:SideType.neutral,gameInit.betaPatchBots);
+		}
 	}
 	slots.length=gameInit.slots.length;
 	slots.data[]=SlotInfo.init;
