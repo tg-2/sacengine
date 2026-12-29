@@ -141,8 +141,9 @@ final class AudioBackend(B){
 	// (the responses of creatures to commands do not lower the other sounds)
 	private void updateDuckGain(ObjectState!B state){
 		float gain=1.0f;
-		if(state&&advisorSpeaking&&!finished(dialogSource)) gain=advisorDuckGain;
-		if(state) foreach(ref sound;triggerSounds.data)
+		auto speaking=state&&!gamePaused; // (speech pauses with the game: the music, which keeps playing, is not lowered for all of the pause)
+		if(speaking&&advisorSpeaking&&!finished(dialogSource)) gain=advisorDuckGain;
+		if(speaking) foreach(ref sound;triggerSounds.data)
 			if(sound.kind==0&&!finished(sound.source)) gain=min(gain,sound.attached?0.3f:0.5f);
 		auto newFadeGain=state?1.0f-max(0.0f,min(max(state.trig.fade.amount,startFade),1.0f)):1.0f;
 		if(gain==duckGain&&newFadeGain==fadeGain) return;
