@@ -185,6 +185,7 @@ struct Options{
 	bool testLag=false;
 	bool testRenderDelay=false;
 	bool advertiseGame=true;
+	bool shareView=false; // send the movements of the camera and the mouse of this player to the others, for observers and recordings (see playerview.d)
 	bool relay=false; // run as the relay of network games (--relay, see relay.d): the players connect to it, the first one hosts the game
 	bool dumpTraffic=false;
 	bool dumpNetworkStatus=false;

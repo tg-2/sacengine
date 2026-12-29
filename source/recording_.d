@@ -2,7 +2,7 @@
 // distributed under the terms of the gplv3 license
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
-import sacmap, state, util, serialize_;
+import sacmap, state, util, serialize_, playerview;
 import std.exception, std.stdio, std.algorithm;
 
 class Recording(B){
@@ -30,6 +30,8 @@ class Recording(B){
 		if(finalized) return;
 		sidechannelChatMessages~=move(message);
 	}
+	// camera and mouse of the players, for the replay only (see playerview.d; null: none)
+	PlayerViews views;
 	void finalize(ref Array!(Array!(Command!B)) commands){
 		if(finalized) return;
 		this.commands=commands;

@@ -6,7 +6,7 @@ import std.stdio, std.algorithm, std.exception;
 import std.datetime.stopwatch, std.conv;
 import core.time;
 import util: Array;
-import state, network, recording_;
+import state, network, recording_, playerview;
 import frameprof;
 
 struct GameTimer{
@@ -84,6 +84,9 @@ final class Controller(B){
 		this.network=network;
 		this.recording=recording;
 		this.playback=playback;
+		if(playback&&playback.views) views=playback.views;
+		else views=new PlayerViews();
+		if(recording) recording.views=views; // (saved with the recording)
 	}
 
 	void setControlledSlot(int controlledSlot){
@@ -220,6 +223,57 @@ final class Controller(B){
 			if(message.startFrame+message.lifetime<frame) continue; // (sent before the frame where the replay started)
 			sidechannel.chatMessages.addChatMessage(move(message));
 		}
+	}
+
+	// what the players see (see playerview.d): not part of the game state
+	PlayerViews views;
+	private Array!ViewDelay viewDelays; // (by slot)
+	private int nextViewFrame=0;
+	private Array!ViewSample unsentViews;
+	// whether a sample of the view of this player is due
+	bool viewDue(){
+		if(controlledSlot==-1||playback||!hasStarted||paused||menuPaused) return false;
+		if(network?!network.playing||!network.players[network.me].isControllingState:!recording) return false;
+		auto frame=currentFrame;
+		return frame>=nextViewFrame||frame<nextViewFrame-viewSampleInterval; // (the game can go back to an earlier frame)
+	}
+	void addView(ref PlayerView view)in{
+		assert(viewDue());
+	}do{
+		auto frame=currentFrame;
+		nextViewFrame=frame+viewSampleInterval;
+		auto sample=ViewSample(frame,view);
+		if(views.add(controlledSlot,sample)&&network) unsentViews~=sample;
+		if(!unsentViews.length||0<=frame-unsentViews[0].frame&&frame-unsentViews[0].frame<viewPacketInterval-viewSampleInterval) return;
+		Array!ubyte data;
+		data.length=int.sizeof+unsentViews.length*ViewSample.sizeof;
+		data.data[0..int.sizeof]=(*cast(ubyte[int.sizeof]*)&controlledSlot)[];
+		data.data[int.sizeof..$]=cast(ubyte[])unsentViews.data;
+		network.broadcast(Packet.playerView(data.length),data.data);
+		unsentViews.length=0;
+	}
+	// expectedSlot: the slot of the sender (-1: from the host, who has checked it). returns whether the data is valid
+	bool receiveViews(scope ubyte[] data,int expectedSlot){
+		enum maxSamples=64;
+		if(data.length<=int.sizeof||(data.length-int.sizeof)%ViewSample.sizeof) return false;
+		int slot=*cast(int*)data.ptr;
+		auto samples=cast(ViewSample[])data[int.sizeof..$];
+		if(slot<0||slot>=state.slots.length||expectedSlot!=-1&&slot!=expectedSlot||samples.length>maxSamples) return false;
+		if(slot==controlledSlot&&network.players[network.me].isControllingState) return true; // (own views)
+		auto frame=currentFrame;
+		foreach(ref sample;samples){
+			if(sample.frame<0||sample.frame>frame+60*updateFPS) return false;
+			views.add(slot,sample);
+		}
+		if(viewDelays.length<=slot) viewDelays.length=slot+1;
+		viewDelays[slot].received(frame,samples[$-1].frame);
+		return true;
+	}
+	// what the player in this slot sees at the moment, for observers. returns whether it is known
+	bool getView(int slot,out InterpolatedView view){
+		if(playback) return views.get(slot,state.currentFrame,view);
+		auto delay=0<=slot&&slot<viewDelays.length?viewDelays[slot].delay:0.0f;
+		return views.get(slot,currentFrame-delay,view);
 	}
 
 	void addCommand(Command!B command)in{

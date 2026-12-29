@@ -152,6 +152,24 @@ struct KeyboardList{
 	int scroll=0, scrollMax=0;
 }
 
+// the mouse of the player whom an observer watches (see playerview.d)
+struct PlayerCursor(B){
+	bool visible=false;
+	enum Location{
+		scene, // position in the world
+		minimap, // position in the world, shown on the minimap
+		screen, // position on the screen
+	}
+	Location location;
+	Vector3f position;
+	Cursor cursor;
+	bool showIcon=false;
+	MouseIcon icon;
+	SacSpell!B spell;
+	bool targetValid=true;
+	int side=-1;
+}
+
 struct RenderInfo(B){
 	int renderSlot=-1;
 	int renderSide=-1;
@@ -160,6 +178,7 @@ struct RenderInfo(B){
 	bool hudVisible=true;
 	bool minimapVisible=true;
 	Mouse!B mouse;
+	PlayerCursor!B playerCursor;
 	struct MouseSparkle{
 		float x,y;
 		int frame=0;
@@ -4365,8 +4384,75 @@ struct Renderer(B){
 			}
 		}
 	}
+	// the position on the minimap (in the coordinates of the screen) and the position in the world
+	private void minimapTransformation(ref RenderInfo!B info,out Vector3f mapCenter,out Vector3f minimapCenter,out Quaternionf mapRotation,out float minimapFactor){
+		auto radius=minimapRadius(info);
+		mapCenter=Vector3f(info.width-radius,info.height-radius,0.0f);
+		mapRotation=facingQuaternion(-degtorad(info.camera.turn));
+		minimapCenter=Vector3f(info.camera.position.x,info.camera.position.y,0.0f)+rotate(mapRotation,Vector3f(0.0f,info.camera.distance*3.73f,0.0f));
+		minimapFactor=info.hudScaling/info.camera.minimapZoom;
+	}
+	Vector3f minimapToWorld(Vector2f position,ref RenderInfo!B info){
+		Vector3f mapCenter,minimapCenter;
+		Quaternionf mapRotation;
+		float minimapFactor;
+		minimapTransformation(info,mapCenter,minimapCenter,mapRotation,minimapFactor);
+		auto offset=Vector3f(position.x,position.y,0.0f)-mapCenter;
+		return minimapCenter+rotate(mapRotation,Vector3f(offset.x,-offset.y,0.0f)/minimapFactor);
+	}
+	Vector2f worldToMinimap(Vector3f position,ref RenderInfo!B info){
+		Vector3f mapCenter,minimapCenter;
+		Quaternionf mapRotation;
+		float minimapFactor;
+		minimapTransformation(info,mapCenter,minimapCenter,mapRotation,minimapFactor);
+		auto relative=position-minimapCenter;
+		return (mapCenter+rotate(mapRotation,minimapFactor*Vector3f(relative.x,-relative.y,0.0f))).xy;
+	}
+	// the cursor of the player whom an observer watches, in the color of the player
+	void renderPlayerCursor(int size,ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		if(!info.playerCursor.visible) return;
+		Vector2f position;
+		final switch(info.playerCursor.location) with(PlayerCursor!B.Location){
+			case scene:
+				auto projected=transform(B.getModelViewProjectionMatrix(info.playerCursor.position,Quaternionf.identity()),Vector3f(0.0f,0.0f,0.0f));
+				if(!(projected.z<=1.0f)) return; // (behind the camera)
+				position=Vector2f(0.5f*(projected.x+1.0f)*info.width,0.5f*(1.0f-projected.y)*info.height);
+				break;
+			case minimap:
+				if(!info.minimapVisible||(state.trig.hiddenInterfaceElements&TriggerInterfaceBit.minimap)) return;
+				position=worldToMinimap(info.playerCursor.position,info);
+				auto radius=minimapRadius(info);
+				if((position-Vector2f(info.width-radius,info.height-radius)).lengthsqr>radius*radius) return;
+				break;
+			case screen:
+				if(!info.hudVisible) return;
+				position=info.playerCursor.position.xy;
+				break;
+		}
+		if(!(0.0f<=position.x&&position.x<=info.width&&0.0f<=position.y&&position.y<=info.height)) return;
+		auto tint=Color4f(1.0f,1.0f,1.0f,1.0f);
+		if(0<=info.playerCursor.side&&info.playerCursor.side<32){
+			auto color=state.sides.sideColor(info.playerCursor.side);
+			foreach(i;0..3) tint[i]=0.35f+0.65f*color[i];
+		}
+		auto mouse=info.mouse; // (the cursor is drawn as if it were the mouse of the observer)
+		scope(exit) info.mouse=mouse;
+		info.mouse.x=position.x;
+		info.mouse.y=position.y;
+		info.mouse.dragging=false;
+		info.mouse.status=info.playerCursor.showIcon?Mouse!B.Status.icon:Mouse!B.Status.standard;
+		info.mouse.icon=info.playerCursor.icon;
+		info.mouse.spell=info.playerCursor.spell;
+		info.mouse.targetValid=info.playerCursor.targetValid;
+		info.mouse.cursor=info.playerCursor.cursor;
+		auto cursorScale=size==-1?info.hudScaling:size/32.0f;
+		renderHudPart(position-Vector2f(0.5f*cursorScale*cursorPartWidth,0.0f),cursorPartWidth,cursorPartHeight,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+			renderCursorIcons(hudPart.active?-1:size,info,rc,&tint);
+		},cursorScale);
+	}
 	// the cursor and the icon below it (in the coordinates of its HUD part: the mouse at the top center)
-	void renderCursorIcons(int size,ref RenderInfo!B info,B.RenderContext rc){
+	// tint: color of the cursor (null: as it is)
+	void renderCursorIcons(int size,ref RenderInfo!B info,B.RenderContext rc,const(Color4f)* tint=null){
 		float scale=size==-1?32*info.hudScaling:size;
 		auto position=Vector3f(info.mouse.x-0.5f*scale,info.mouse.y,0);
 		if(!hudPart.active&&info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging) position.y-=1.0f;
@@ -4397,6 +4483,15 @@ struct Renderer(B){
 				quad.render(rc);
 				material.unbind(rc);
 			}
+		}
+		if(tint){
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.bindDiffuse(sacCursor.textures[info.mouse.cursor]);
+			B.colorHUDMaterialBackend.setColor(*tint);
+			B.colorHUDMaterialBackend.setTransformationScaled(position, Quaternionf.identity(), scaling, rc);
+			quad.render(rc);
+			B.colorHUDMaterialBackend.unbind(null,rc);
+			return;
 		}
 		auto material=sacCursor.materials[info.mouse.cursor];
 		material.bind(rc);
@@ -7423,6 +7518,7 @@ struct Renderer(B){
 			// original: cinematics hide all of the interface (0x4534e5) including the cursor (0x40ae57), a form shows it again (0x451da5)
 			// there is no cursor on the loading screen either
 			if(!info.loadingScreenVisible&&(!state||!state.trig.cinematics)||forms.length){
+				if(state&&!state.trig.cinematics) renderPlayerCursor(options.cursorSize,state,info,rc);
 				renderCursor(options.cursorSize,state,info,rc);
 				renderMouseoverBox(options.cursorSize,state,forms,info,rc);
 			}
@@ -7430,6 +7526,7 @@ struct Renderer(B){
 			if(state&&!state.trig.cinematics){
 				renderHUD(state,info,rc);
 				renderText(state,info,rc);
+				renderPlayerCursor(options.cursorSize,state,info,rc);
 			}
 			renderGameBlackout(info,rc);
 			renderMenuTunnel(info,rc);
