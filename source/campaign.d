@@ -50,16 +50,23 @@ Campaign loadCampaignNamed(const(char)[] name){
 	throw new Exception(text("campaign ",name," not found in maps/Campaign"));
 }
 
+// how a campaign is played (chosen in the Campaign Options for custom campaigns, see campaignoptions.d)
+struct CampaignRules{
+	bool warlords=false; // the Warlord bot plays the enemy wizards
+}
+
 final class CampaignSession{
 	string name; // file name of the campaign without extension
+	CampaignRules rules;
 	Campaign campaign;
 	SavedWiz saved;
 	Wiz atStart; // before the current mission: what a defeat goes back to
 	Wiz atMission; // at the start of the current mission, raised to its level
 	string mission=null; // map of the current mission
 
-	this(string name,SavedWiz saved){
+	this(string name,SavedWiz saved,CampaignRules rules=CampaignRules.init){
 		this.name=name;
+		this.rules=rules;
 		this.campaign=loadCampaignNamed(name);
 		this.saved=saved;
 	}
@@ -160,6 +167,7 @@ void initCampaignGame(B)(CampaignSession session,SacMap!B map,ref GameInit!B gam
 			foreach(tag;later.spells[known..$]) addSpell(later.level,tag);
 		}
 	}
+	gameInit.mapWarlords=session.rules.warlords;
 	gameInit.campaign.active=true;
 	foreach(i,stat;wiz.stats) gameInit.campaign.stats[i]=stat;
 	gameInit.campaign.maxMana=wiz.maxMana;

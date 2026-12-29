@@ -2141,6 +2141,14 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 	if(cast(TrigHideGameTimerAction)action){ hideValue(triggerState,TriggerState!B.displayedTimer); return true; }
 	if(auto setAi=cast(TrigSetAiSetting)action){
 		// Retail Set AI paused/unpaused calls AI::SetFlag with mask 8, the aggression is a percentage (0x47a425).
+		if(state.sid.sides[run.side].sideType==SideType.warlordBot){
+			auto warlord=&state.sid.sides[run.side].warlordAI;
+			if(cast(TrigAiPaused)setAi.aiSetting) warlord.paused=true;
+			else if(cast(TrigAiUnpaused)setAi.aiSetting) warlord.paused=false;
+			else if(auto aggression=cast(TrigAiAggressionToQuantity)setAi.aiSetting)
+				warlord.aggression=0.01f*max(0,min(evalQuantity(aggression.quantity,run,triggerState,state),100));
+			return false;
+		}
 		auto ai=state.sid.sides[run.side].shinyAI;
 		if(!ai){
 			runError(run,"AI trigger on non-ai side");

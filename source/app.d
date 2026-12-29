@@ -849,7 +849,7 @@ int run(string[] args){
 		campaignOptions.numSlots=1;
 		campaignOptions.slot=0; // (the player of the scenario, see sids.singlePlayerSide)
 		campaignOptions.sides=null;
-		import campaign: CampaignSession, MissionResult, finishedWizard, campaignFileName;
+		import campaign: CampaignSession, CampaignRules, MissionResult, finishedWizard, campaignFileName;
 		import wiz: SavedWiz, loadWiz, displayName;
 		CampaignSession campaign=null; // the campaign that is being played
 		string campaignMap=null; // the mission that starts next
@@ -858,7 +858,7 @@ int run(string[] args){
 			campaignMap=null;
 			campaignOptions.gameMode=GameMode.scenario;
 			campaignOptions.name=displayName(campaign.saved.wiz.name);
-			writeln("campaign: ",campaign.name,", wizard ",campaignOptions.name,", level ",campaign.saved.wiz.campaignLevel,", map ",campaignOptions.map);
+			writeln("campaign: ",campaign.name,", wizard ",campaignOptions.name,", level ",campaign.saved.wiz.campaignLevel,", map ",campaignOptions.map,campaign.rules.warlords?", Warlord bot":"");
 			auto campaignLobby=makeLobby!B(campaignOptions);
 			campaignLobby.campaign=campaign;
 			beginLobby(campaignLobby,campaignOptions);
@@ -906,9 +906,9 @@ int run(string[] args){
 				return true;
 			},
 			// campaign (form rost): the saved wizard continues it
-			startCampaign: (SavedWiz saved){
+			startCampaign: (SavedWiz saved,CampaignRules rules){
 				try{
-					campaign=new CampaignSession(campaignFileName(saved.wiz.campaign),saved);
+					campaign=new CampaignSession(campaignFileName(saved.wiz.campaign),saved,rules);
 					campaignMap=campaign.startLevel();
 				}catch(Exception e){
 					stderr.writeln("failed to start the campaign: ",e.msg);

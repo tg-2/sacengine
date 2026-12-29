@@ -25,11 +25,12 @@ import ritualcloud : RitualCloudBackend;
 import buildingportal : BuildingPortalBackend;
 import weatherbackend : WeatherBackend;
 import engineoptions;
+import campaignoptions;
 import flashlimiter : FlashLimiter;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
 import wiz: SavedWiz;
-import campaign: MissionResult;
+import campaign: CampaignRules, MissionResult;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
@@ -38,7 +39,7 @@ struct MainMenuActions{
 	bool wizardGiven; // the settings have the name and the wizard of the player (--name with --wizard or --random-wizard): multiplayer does not ask for them
 	void delegate(SavedWiz saved,bool multiplayer) chooseWizard; // the wizard for the games that are started next (multiplayer or scenarios)
 	// campaign, see campaign.d
-	bool delegate(SavedWiz saved) startCampaign; // starts the level at which the wizard is, returns whether it starts
+	bool delegate(SavedWiz saved,CampaignRules rules) startCampaign; // starts the level at which the wizard is, returns whether it starts
 	bool delegate() startCampaignMission; // the mission found by campaignNext
 	bool delegate() campaignActive;
 	void delegate(MissionResult result) campaignResult; // the mission is over (the state of the game is still available)
@@ -2063,6 +2064,7 @@ final class SacScene: Scene{
 			case "teni": connectInternet(); break; // Internet
 			case "pmcs": // campaign
 				import campaign: campaignFileName;
+				rosterCustomCampaign=false;
 				openRosterForm(campaignFileName("Sacrifice"),RosterMode.campaign);
 				break;
 			case "ctsc": openCampaignList(); break; // custom campaign
@@ -2202,10 +2204,11 @@ final class SacScene: Scene{
 		return mainMenuActions.campaignActive&&mainMenuActions.campaignActive()&&state&&state.current.trig.campaign;
 	}
 	void startCampaign(SavedWiz saved){
+		import cmp: compareNoCase;
 		auto actions=mainMenuActions;
 		mainMenuReturnTo="ltit";
 		closeMainMenu();
-		if(!actions.startCampaign(saved)) openMainMenu(actions,true);
+		if(!actions.startCampaign(saved,campaignRules(compareNoCase(saved.wiz.campaign,"Sacrifice")!=0))) openMainMenu(actions,true);
 	}
 	void updateCampaign(){
 		if(gameEnded||!campaignActive) return;
@@ -3725,6 +3728,7 @@ final class SacScene: Scene{
 	import ntts: God;
 	RosterMode rosterMode;
 	string rosterCampaign; // file name of the campaign (folder of the saved wizards)
+	bool rosterCustomCampaign=false; // (chosen in the list of the custom campaigns, which also has the original one)
 	SavedWiz[] rosterWizards; // (same order as info.savedWizards)
 	string[string] rosterLastWizards; // (by campaign) file of the wizard that was chosen last
 	int rosterShown=-2; // (selection for which the information and the picture were made)
@@ -3763,6 +3767,32 @@ final class SacScene: Scene{
 			if(element.id=="pmac") forms[$-1].activeIndex=to!int(i);
 			if(element.id=="__ko") element.enabled=list.entries.length!=0;
 		}
+	}
+	// Campaign Options (see campaignoptions.d), over the list of the custom campaigns; every change counts from the next campaign that is started
+	void openCampaignOptions(){
+		forms~=sacFormInstance!DagonBackend(campaignOptionsFormTag);
+		formsReplaced();
+		foreach(ref element;forms[$-1].elements.data){
+			switch(element.id){
+				case "~cwl": element.checked=options.customCampaignWarlords; break;
+				default: break;
+			}
+		}
+	}
+	void campaignOptionChanged(char[4] id){
+		foreach(ref element;forms[$-1].elements.data){
+			if(element.id!=id) continue;
+			switch(id){
+				case "~cwl": options.customCampaignWarlords=element.checked; break;
+				default: break;
+			}
+		}
+	}
+	CampaignRules campaignRules(bool custom){
+		CampaignRules rules;
+		if(!custom) return rules; // (the original campaign as in the original)
+		rules.warlords=options.customCampaignWarlords;
+		return rules;
 	}
 	void openRosterForm(string campaign,RosterMode mode,string selected=null){
 		import wiz: savedWizards, displayName;
@@ -3995,7 +4025,7 @@ final class SacScene: Scene{
 		auto actions=mainMenuActions, campaign=rosterCampaign;
 		mainMenuReturnTo="ltit";
 		closeMainMenu();
-		if(!actions.startCampaign(saved)){
+		if(!actions.startCampaign(saved,campaignRules(rosterCustomCampaign))){
 			openMainMenu(actions,true);
 			openRosterForm(campaign,RosterMode.campaign,saved.filename);
 		}
@@ -4054,8 +4084,19 @@ final class SacScene: Scene{
 				return true;
 			case "pmcc":
 				if(id=="__ko"){
-					if(auto name=info.campaigns.selected) openRosterForm(name,RosterMode.campaign);
-				}else if(id=="lcnc") openMainMenuDialog("ylp1",true);
+					if(auto name=info.campaigns.selected){
+						rosterCustomCampaign=true;
+						openRosterForm(name,RosterMode.campaign);
+					}
+				}else if(id==campaignOptionsFormTag) openCampaignOptions();
+				else if(id=="lcnc") openMainMenuDialog("ylp1",true);
+				return true;
+			case campaignOptionsFormTag:
+				if(id==campaignOptionsOkId){
+					saveUserSettings();
+					forms.length=forms.length-1; // (back to the list)
+					formsReplaced();
+				}else campaignOptionChanged(id);
 				return true;
 			default: return false;
 		}
@@ -4289,7 +4330,7 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","bpse","cled","pmcc": // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","bpse","cled","pmcc",campaignOptionsFormTag: // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="fnic"){ // (saved wizard: scrollbar)
 					import std.math: round;
 					info.savedWizardInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.savedWizardInfoScrollMax);

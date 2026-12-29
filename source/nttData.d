@@ -428,6 +428,8 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	forms=makeFormByTag(readFromWads);
 	import engineoptions: addEngineOptionsForms;
 	addEngineOptionsForms(); // (sacengine's own settings)
+	import campaignoptions: addCampaignOptionsForms;
+	addCampaignOptionsForms(); // (how custom campaigns are played)
 }
 
 
