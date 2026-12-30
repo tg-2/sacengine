@@ -15,6 +15,30 @@ string translated(string text){
 	return text;
 }
 
+// text with "%s" for each of the values, in this order. A value is a text, a number, or a delegate that writes it.
+void putTranslated(T...)(scope void delegate(scope const(char)[]) sink,string text,scope T values){ // (does not allocate)
+	import std.string: indexOf;
+	const(char)[] rest=translated(text);
+	foreach(ref value;values){
+		auto i=rest.indexOf("%s");
+		if(i==-1) break;
+		sink(rest[0..i]);
+		rest=rest[i+2..$];
+		static if(is(typeof(value()))) value();
+		else static if(is(typeof(value):const(char)[])) sink(value);
+		else{
+			import std.format: formattedWrite;
+			sink.formattedWrite!"%s"(value);
+		}
+	}
+	sink(rest);
+}
+string translated(T...)(string text,scope T values)if(T.length!=0){
+	string result;
+	putTranslated((scope const(char)[] part){ result~=part; },text,values);
+	return result;
+}
+
 string[string] parseTranslations(string data){
 	import std.string: lineSplitter, strip, startsWith, chompPrefix;
 	import std.algorithm: findSplit;

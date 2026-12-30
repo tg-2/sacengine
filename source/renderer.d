@@ -2,6 +2,7 @@
 // distributed under the terms of the gplv3 license
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
+import translation: translated;
 import dlib.math.portable;
 import dlib.math.vector, dlib.math.matrix, dlib.math.quaternion, dlib.math.transformation, dlib.math.utils: Axis, degtorad;
 import dlib.image.color;
@@ -6086,7 +6087,7 @@ struct Renderer(B){
 						break;
 					case SoulColor.green:
 						if(!sacGreenSoul) goto case SoulColor.red;
-						renderMouseoverText("Allied soul",cursorSize,info,rc,-6);
+						renderMouseoverText(translated("Allied soul"),cursorSize,info,rc,-6);
 						break;
 				}
 				break;
@@ -7165,7 +7166,7 @@ struct Renderer(B){
 				return godToString(cast(TrigGod)speech.actor);
 			case narrator:
 				if(speech.actor==TrigNarrator.playerWizard) return getShownSideName(speech.side,state);
-				return narratorToString(cast(TrigNarrator)speech.actor);
+				return translated(narratorToString(cast(TrigNarrator)speech.actor));
 		}
 	}
 	// original: 0x466430 (<n>, <time>), 0x466090 (hours, minutes and seconds of a number of frames)
@@ -7223,7 +7224,7 @@ struct Renderer(B){
 			auto tip=state.trig.tips[info.renderSide];
 			bool dismissed=options.dismissedTipSide==info.renderSide&&options.dismissedTipStartTick==tip.startTick&&options.dismissedTipText==tip.text;
 			if(tip.active&&!dismissed){
-				auto text=resolveTriggerText(tip.text,state.map.mapFolder)~"\n[Esc: dismiss]";
+				auto text=resolveTriggerText(tip.text,state.map.mapFolder)~"\n"~translated("[Esc: dismiss]");
 				auto width=min(520.0f*scale,0.75f*info.width);
 				triggerTextPanel(text,Vector2f(0.5f*(info.width-width),64.0f*scale),width,scale,Color4f(0.08f,0.10f,0.16f,0.85f),foreground,info,rc);
 			}

@@ -3,6 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import std.stdio, std.conv, std.string, std.algorithm, std.traits;
+import translation: translated;
 import util, keycodes;
 
 enum BindableText{
@@ -366,18 +367,22 @@ void addCommands(ref Hotkeys hotkeys){
 	foreach(mod;0..Modifiers.max+1) foreach(ref hotkey;hotkeys.hotkeys[mod]) add(hotkey.action,hotkey.parameter,ModKeycode(cast(Modifiers)mod,hotkey.keycode));
 }
 
+private string shownDefaultName(Bindable bindable){ // (commands with a number, e.g. "Cast spell #2", have one text)
+	auto name=defaultName(bindable).findSplitAfter("#");
+	return name[0].length?translated(name[0])~name[1]:translated(name[1]);
+}
 // name of a command as shown (Options, Keyboard: from the texts of the WADs where they have it)
 string bindableText(Bindable bindable){
 	import nttData: texts;
 	with(Bindable) if(bindable.among(moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut)){
 		static immutable char[4][6] tags=["rofM","kabM","tflM","tgrM","imzM","omzM"]; // (menu/keys/move)
 		static immutable Bindable[6] order=[moveForward,moveBackward,turnLeft,turnRight,cameraZoomIn,cameraZoomOut];
-		foreach(i,b;order) if(b==bindable) return texts.get(tags[i],defaultName(bindable));
+		foreach(i,b;order) if(b==bindable) return texts.get(tags[i],shownDefaultName(bindable));
 	}
 	if(isNeutralSpellCommand(bindable))
 		if(auto text=cast(char[4])bindable in texts) return texts.get("lpsK","Cast")~" "~*text;
 	if(auto text=cast(char[4])bindable in texts) return *text;
-	return defaultName(bindable);
+	return shownDefaultName(bindable);
 }
 // with the parameter: the spell to cast (as Sacrifice.exe 0x40dd23), the text of Send Chat Message
 string commandText(Bindable action,string parameter){
@@ -415,8 +420,8 @@ string categoryText(BindableCategory category){
 		case miscellaneous: return texts.get("csim","Miscellaneous");
 		case formations: return texts.get("mrof","Formations");
 		case taunts: return texts.get("nuat","Taunts");
-		case creationSpells: return "Cast creation spell #";
-		case spells: return "Cast spell #";
+		case creationSpells: return translated("Cast creation spell #");
+		case spells: return translated("Cast spell #");
 		case neutralSpells: return texts.get("eerf","Neutral Spell");
 		case persephoneSpells: return texts.get("filS",defaultCategoryName(category));
 		case persephoneCreatures: return texts.get("filC",defaultCategoryName(category));
@@ -597,7 +602,7 @@ Bindable[string] bindableTable;
 void initHotkeys(){
 	initKeycodes();
 	import nttData:texts;
-	_or_=texts.get("_or_","or");
+	_or_=texts.get("_or_",translated("or"));
 	shift=texts.get("tfsK","Shift");
 	shiftDash=shift~"-";
 	ctrl=texts.get("ltcK","Ctrl");

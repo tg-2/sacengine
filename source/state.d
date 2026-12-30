@@ -35757,7 +35757,8 @@ void checkWinConditions(B)(ref TriggerState!B triggerState,ObjectState!B state){
 	}
 }
 
-void triggerText(B)(scope void delegate(scope const(char)[]) sink,ref TriggerState!B triggerState,ObjectState!B state){
+void triggerText(B)(scope void delegate(scope const(char)[]) sink,ref TriggerState!B triggerState,ObjectState!B state){ // (as shown)
+	import translation: translated, putTranslated;
 	void putTeam(int team){
 		bool first=true;
 		bool hasComma=false;
@@ -35769,54 +35770,46 @@ void triggerText(B)(scope void delegate(scope const(char)[]) sink,ref TriggerSta
 				sink(", ");
 				hasComma=true;
 			}
-			if(!first&&last) sink(hasComma?"and ":" and ");
+			if(!first&&last){
+				if(hasComma) sink(translated("and")), sink(" ");
+				else sink(" "), sink(translated("and")), sink(" ");
+			}
 			first=false;
 			auto name=getSideName(i,state);
-			if(name=="") name="Anonymous";
-			sink(name);
-			sink("'s");
+			if(name=="") name=translated("Anonymous");
+			putTranslated(sink,"%s's",name);
 		}
-	}
-	void putNumber(int number){
-		import std.format:formattedWrite;
-		sink.formattedWrite!"%s"(number);
 	}
 	final switch(state.settings.gameMode){
 		case GameMode.scenario: break;
 		case GameMode.skirmish: break;
 		case GameMode.slaughter:
 			auto requiredNumKills=state.settings.gameModeParam;
-			putNumber(requiredNumKills);
-			sink(" kills required\n");
+			putTranslated(sink,"%s kills required",requiredNumKills);
+			sink("\n");
 			auto t=computeTeams(state);
 			foreach(team;t.teams[0..t.numTeams]){
-				putTeam(team);
-				sink(" kills: ");
-				putNumber(numTeamKills(team,state));
+				putTranslated(sink,"%s kills: %s",(){ putTeam(team); },numTeamKills(team,state));
 				sink("\n");
 			}
 			break;
 		case GameMode.domination:
 			auto requiredNumManaliths=state.settings.gameModeParam;
-			putNumber(requiredNumManaliths);
-			sink(" Manaliths required\n");
+			putTranslated(sink,"%s Manaliths required",requiredNumManaliths);
+			sink("\n");
 			auto t=computeTeams(state);
 			foreach(team;t.teams[0..t.numTeams]){
-				putTeam(team);
-				sink(" Manaliths: ");
-				putNumber(numTeamManaliths(team,state));
+				putTranslated(sink,"%s Manaliths: %s",(){ putTeam(team); },numTeamManaliths(team,state));
 				sink("\n");
 			}
 			break;
 		case GameMode.soulHarvest:
 			auto requiredNumSouls=state.settings.gameModeParam;
-			putNumber(requiredNumSouls);
-			sink(" souls required\n");
+			putTranslated(sink,"%s souls required",requiredNumSouls);
+			sink("\n");
 			auto t=computeTeams(state);
 			foreach(team;t.teams[0..t.numTeams]){
-				putTeam(team);
-				sink(" souls: ");
-				putNumber(numTeamSouls(team,state));
+				putTranslated(sink,"%s souls: %s",(){ putTeam(team); },numTeamSouls(team,state));
 				sink("\n");
 			}
 			break;
