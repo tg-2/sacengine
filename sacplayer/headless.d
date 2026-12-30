@@ -47,6 +47,7 @@ static:
 	alias ParticleInstance=HParticleInstance; alias ParticleInstanceBuffer=HBuf; alias ParticleTable=HBuf;
 	alias MeshInstance=HParticleInstance; alias MeshInstanceFlags=HMeshInstanceFlags;
 	Texture makeTexture(SuperImage i,bool m=true){ return new HTexture(i); }
+	Texture makeCutoutTexture(SuperImage i,bool m=true){ return makeTexture(i,m); }
 	Texture makeInterfaceTexture(SuperImage i,bool m=true){ return new HTexture(i); }
 	void updateTexture(Texture t,bool m=false){}
 	Mesh makeMesh(size_t nv,size_t nf){ auto m=new HMesh; m.vertices=new Vector3f[](nv); m.normals=new Vector3f[](nv); m.texcoords=new Vector2f[](nv); m.indices=new uint[3][](nf); return m; }
