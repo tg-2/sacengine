@@ -99,6 +99,7 @@ dchar decodeByte(ubyte b,CodePage page){ // (undefined bytes stay as they are)
 import wadmanager;
 WadManager wadManager;
 bool fileExists(string filename){
+	if(!filename.length) return false; // (on WASI std.file.exists("") is true for the working directory)
 	filename=fixPath(filename); // (as readFile: the names of files in WADs have backslashes on Windows)
 	if(wadManager&&filename in wadManager.files)
 		return true;

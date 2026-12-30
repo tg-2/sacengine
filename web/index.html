@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SacEngine</title>
+<link rel="icon" href="data:,">
+<style>
+	html, body { margin: 0; height: 100%; background: #0d0b0a; color: #d9cfc0; font: 16px/1.5 Verdana, "DejaVu Sans", sans-serif; }
+	canvas { display: block; position: fixed; inset: 0; width: 100vw; height: 100vh; outline: none; cursor: none; }
+	#panel { position: fixed; inset: 0; overflow: auto; display: grid; place-items: center; background: #0d0b0a; z-index: 1; }
+	#panel > div { max-width: 38rem; padding: 2rem 1.25rem; }
+	h1 { font-size: 1.6rem; font-weight: normal; margin: 0 0 1rem; color: #f0e4cc; }
+	button, input, textarea { font: inherit; }
+	button { background: #6b2f1c; color: #fff4e0; border: 1px solid #a8593b; padding: .6rem 1.1rem; cursor: pointer; }
+	button:hover { background: #84402a; } button:disabled { opacity: .5; cursor: default; }
+	button:focus-visible, textarea:focus-visible, summary:focus-visible { outline: 2px solid #f0c674; outline-offset: 2px; }
+	textarea { box-sizing: border-box; width: 100%; height: 6rem; background: #1a1614; color: inherit; border: 1px solid #4a3f36; font: 14px monospace; padding: .5rem; }
+	pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.4 monospace; color: #a89c8b; max-height: 12rem; overflow: auto; }
+	.error { color: #ff9a7a; } details { margin: 1rem 0; } a { color: #f0c674; }
+	#status { position: fixed; right: 0; bottom: 0; z-index: 2; background: #000a; font: 12px monospace; padding: .2rem .5rem; pointer-events: none; }
+	[hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<canvas id="canvas" tabindex="0"></canvas>
+<div id="status" hidden></div>
+<div id="panel"><div>
+	<h1>SacEngine</h1>
+	<div id="setup">
+		<p>You need your own copy of Sacrifice. Choose its folder (the one that contains <code>data</code> and <code>maps</code>). The files stay on this computer, nothing is uploaded.</p>
+		<p><button id="pick">Choose the Sacrifice folder</button> <input id="files" type="file" webkitdirectory multiple hidden></p>
+		<p id="found" role="status"></p>
+		<details><summary>Options</summary>
+			<p>One per line, as in <code>settings.txt</code>, for example <code>--volume=0.5</code>:</p>
+			<textarea id="options" spellcheck="false" aria-label="Options"></textarea>
+		</details>
+		<p><button id="start" disabled>Start</button></p>
+	</div>
+	<p id="message" role="status"></p>
+	<pre id="log"></pre>
+</div></div>
+<script src="audio.js"></script>
+<script src="main.js"></script>
+</body>
+</html>

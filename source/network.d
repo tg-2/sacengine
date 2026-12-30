@@ -819,19 +819,19 @@ abstract class ConnectionImpl: Connection{
 			return;
 		}
 		if(isHeaderType(packet.type)){
-			if(rawData.length==0) rawData.length=packet.rawDataSize;
+			if(rawData.length==0) rawData.length=cast(size_t)packet.rawDataSize;
 			if(rawDataIndex<rawData.length) rawDataIndex+=tryReceive(rawData.data[rawDataIndex..$]); // (the raw data can be empty)
 			if(rawDataIndex==rawData.length)
 				ready_=true;
 		}else ready_=true;
 	}
 	Array!ubyte remainingData;
-	long remainingIndex=0;
+	size_t remainingIndex=0;
 	private bool sendRemaining(){
 		while(remainingIndex<remainingData.length){
 			auto sent=trySend(remainingData.data[remainingIndex..$]);
 			if(sent==0) return false;
-			remainingIndex+=sent;
+			remainingIndex+=cast(size_t)sent;
 		}
 		return true;
 	}
@@ -854,7 +854,7 @@ abstract class ConnectionImpl: Connection{
 	}
 	private void send(scope ubyte[] data){
 		auto sent=sendRemaining()?trySend(data):0;
-		bufferData(data[sent..$]);
+		bufferData(data[cast(size_t)sent..$]);
 	}
 	final override void send(Packet packet){
 		/+if(packet.type==PacketType.commit){
@@ -888,7 +888,8 @@ abstract class ConnectionImpl: Connection{
 	}
 }
 
-import std.socket;
+version(WebAssembly) import websocket_; // (browsers have no TCP or UDP, same interface over WebSockets)
+else import std.socket;
 class TCPConnection: ConnectionImpl{
 	Socket tcpSocket;
 	this(Socket tcpSocket)in{
@@ -2360,7 +2361,7 @@ final class Network(B){
 					stderr.flush();
 					return false;
 				}
-				mapData.length=p.rawDataSize;
+				mapData.length=cast(size_t)p.rawDataSize;
 				mapData.data[]=rawData[];
 				return true;
 			case PacketType.sendState:
@@ -2377,7 +2378,7 @@ final class Network(B){
 					stderr.flush();
 					return false;
 				}
-				gameInitData.length=p.rawDataSize;
+				gameInitData.length=cast(size_t)p.rawDataSize;
 				gameInitData.data[]=rawData[];
 				return true;
 			case PacketType.loadGame:

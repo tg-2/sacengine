@@ -33,3 +33,20 @@ On Windows, you may need the following additional DLLs:
 * https://mpg123.org/download/win64/1.29.2/
 * https://www.libsdl.org/download-2.0.php
 * https://github.com/ubawurinna/freetype-windows-binaries
+
+Web browsers
+-----------
+
+`build-web.sh` builds the engine for web browsers (WebAssembly and WebGL 2) into `build-web/`. This needs LDC 1.43.0 or newer, as earlier versions do not support WASI:
+* https://github.com/ldc-developers/ldc/releases/tag/v1.43.0 with `ldc2-1.43.0-addon-wasi.tar.xz` unpacked into the same directory
+* the [WASI SDK](https://github.com/WebAssembly/wasi-sdk) (35 is known to work) and the sources of [FreeType](https://github.com/freetype/freetype) (2.13.3 is known to work)
+* DerelictUtil, DerelictFT, DerelictAL and audio-formats (in `~/.dub/packages`, or in a directory given with `DEPS`)
+
+```bash
+$ LDC=ldc2-1.43.0-linux-x86_64/bin/ldc2 WASI_SDK_PATH=wasi-sdk-35.0-x86_64-linux FREETYPE=freetype-VER-2-13-3 bash build-web.sh
+$ python3 build-web/serve.py
+```
+
+Use absolute paths. The compiler needs about 25 GB of memory (including swap) for the optimized build. `build-web/` consists of static files, so it can be put on any web server. Players choose the folder of their own copy of Sacrifice, its files are read on their computer and not uploaded.
+
+Browsers cannot host games. They can join a game through a WebSocket proxy on the side of the host, for example `websockify 9117 localhost:9116` and `--join=host` with `?socket=ws://host:9117/` in the address of the page. A page from an `https` address can only use `wss`. `?debug` shows the frame rate and memory, `?debug=gl` checks for errors after every OpenGL call (slow).
