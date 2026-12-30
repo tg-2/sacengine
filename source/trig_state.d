@@ -14,7 +14,7 @@ import util, options: GameMode;
 import trig, ntts;
 import sacobject, sacspell, stats;
 import bots.shiny: SideType, isBot, botSideChanged;
-import nttData: texts, samps, tipTags, spels, SpellTag;
+import nttData: texts, referenceTexts, samps, tipTags, spels, SpellTag;
 import text_, samp, sset: SoundType;
 import state, weather;
 
@@ -1639,13 +1639,15 @@ string triggerResourceFilename(char[4] tag){
 	reverse(cast(ubyte[])name[]);
 	return normalizeFilename(name[].idup);
 }
-string genericTriggerText(char[4] tag,string mapFolder,string resourceFolder){
+// (as shown)
+string genericTriggerText(char[4] tag,string mapFolder,string resourceFolder,bool reference=false){
 	auto filename=buildPath(mapFolder,"ENGL.LANG",resourceFolder,triggerResourceFilename(tag)~".TEXT");
 	if(fileExists(filename)) return loadText(filename);
-	return texts.get(tag,"");
+	return (reference?referenceTexts:texts).get(tag,"");
 }
+// (for the game logic: does not depend on the language of the player, --text-folder)
 string genericSpeechText(char[4] tag,string mapFolder){
-	return genericTriggerText(tag,mapFolder,"TRIG.FLDR");
+	return genericTriggerText(tag,mapFolder,"TRIG.FLDR",true);
 }
 // counts characters, as the original (the number of UTF-8 bytes would depend on the code page of the local version, see util.CodePage)
 int textSpeechDuration(char[4] tag,string mapFolder){
@@ -1657,8 +1659,15 @@ string genericSpeechSample(char[4] tag,string mapFolder){
 	if(fileExists(filename)) return filename;
 	return samps.get(tag,null);
 }
-int genericSpeechSampleDuration(string filename){
+// (does not depend on the language of the player, --voice-folder: see getSoundDuration)
+int genericSpeechSampleDuration(char[4] tag,string mapFolder){
+	auto filename=genericSpeechSample(tag,mapFolder);
 	if(!filename.length) return 0;
+	if(filename is samps.get(tag,null)){ // (not a sample of the map)
+		import sounddurations: referenceSoundDuration;
+		auto duration=referenceSoundDuration(tag);
+		if(duration!=-1) return duration;
+	}
 	auto samp=loadSAMP(filename);
 	return sampDuration(samp,updateFPS);
 }
@@ -1676,7 +1685,7 @@ int genericSpeechDuration(B)(TrigSpeechWithTextAction speech,ref TriggerRun run,
 	int duration=-1;
 	if(auto withSample=cast(TrigWithSample)speech.sampleSpec){
 		auto filename=genericSpeechSample(withSample.sample,state.map.mapFolder);
-		if(filename) duration=genericSpeechSampleDuration(filename);
+		if(filename) duration=genericSpeechSampleDuration(withSample.sample,state.map.mapFolder);
 	}
 	if(duration<0) duration=textSpeechDuration(speech.text,state.map.mapFolder);
 	return max(0,duration-subtract);
@@ -1684,7 +1693,7 @@ int genericSpeechDuration(B)(TrigSpeechWithTextAction speech,ref TriggerRun run,
 
 bool triggerTextAvailable(char[4] tag,string mapFolder){
 	auto filename=buildPath(mapFolder,"ENGL.LANG","TRIG.FLDR",triggerResourceFilename(tag)~".TEXT");
-	return fileExists(filename)||(tag in texts)!is null;
+	return fileExists(filename)||(tag in referenceTexts)!is null;
 }
 
 bool triggerSampleAvailable(char[4] tag,string mapFolder){
@@ -1713,7 +1722,7 @@ char[4] triggerSampleSpecTag(TrigSampleSpec sampleSpec){
 
 int automaticSpeechDuration(B)(char[4] text,char[4] sample,ObjectState!B state){
 	auto filename=genericSpeechSample(sample,state.map.mapFolder);
-	if(filename.length) return genericSpeechSampleDuration(filename);
+	if(filename.length) return genericSpeechSampleDuration(sample,state.map.mapFolder);
 	return textSpeechDuration(text,state.map.mapFolder);
 }
 
@@ -1838,7 +1847,7 @@ void startTriggerAsk(B)(char[4] question,TrigSampleSpec sampleSpec,char[4] optio
 	run.wakeTick=int.max;
 	auto sample=triggerSampleSpecTag(sampleSpec);
 	if(sample!="\0\0\0\0"&&triggerSampleAvailable(sample,state.map.mapFolder))
-		ask.audioEventId=addTriggerAudioEvent(triggerState,run.side,sample,genericSpeechSampleDuration(genericSpeechSample(sample,state.map.mapFolder)));
+		ask.audioEventId=addTriggerAudioEvent(triggerState,run.side,sample,genericSpeechSampleDuration(sample,state.map.mapFolder));
 	triggerState.asks~=ask;
 }
 
@@ -1962,7 +1971,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 			runError(run,text("missing sample ",sample.sample));
 			return false;
 		}
-		auto duration=genericSpeechSampleDuration(filename);
+		auto duration=genericSpeechSampleDuration(sample.sample,state.map.mapFolder);
 		addTriggerAudioEvent(triggerState,run.side,sample.sample,duration);
 		setTimer(run,triggerState,duration);
 		return false;
@@ -2017,7 +2026,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 		if(cast(TrigSampleLengthMinusFrames)speechAction.timing){
 			// the text disappears before the end of the sample, the run waits for the end (retail: 0x4742a1)
 			auto filename=genericSpeechSample(speech.sample,state.map.mapFolder);
-			if(filename.length) speech.tail=max(0,genericSpeechSampleDuration(filename)-speech.duration);
+			if(filename.length) speech.tail=max(0,genericSpeechSampleDuration(speech.sample,state.map.mapFolder)-speech.duration);
 		}
 		speech.pauseForInput=cast(TrigPauseForInput)speechAction.timing!is null;
 		speech.cutSample=cast(TrigForFrames)speechAction.timing!is null;

@@ -2563,6 +2563,14 @@ final class SacScene: Scene{
 				case "~lbt": element.checked=options.lobbyTunnel; break;
 				case "~ffl": setElementText(*element,formFilterText(options.formFilter)); break;
 				case "~smr": setElementText(*element,shadowMapResolutionText(options.shadowMapResolution)); break;
+				case "~lng":
+					setElementText(*element,languageText(options.textFolder));
+					element.enabled=textFolderChoices().length>1;
+					break;
+				case "~voi":
+					setElementText(*element,languageText(options.voiceFolder));
+					element.enabled=availableLanguages.voiceFolders.length!=0;
+					break;
 				case "opit": element.checked=true; break; // (default)
 				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
 				case "ykdc": element.visible=false; break; // (CD key)
@@ -2581,6 +2589,17 @@ final class SacScene: Scene{
 	static string formFilterText(FormFilterMode filter){
 		static immutable string[] texts=[FormFilterMode.sharpBilinear: "Sharp",FormFilterMode.nearest: "Nearest",FormFilterMode.linear: "Linear"];
 		return texts[filter];
+	}
+	// languages: the folders in data that have texts or voices (see findLanguages)
+	static string[] textFolderChoices(){ return "local"~availableLanguages.textFolders; }
+	static string[] voiceFolderChoices(){ return ["","local"]~availableLanguages.voiceFolders; }
+	static string languageText(string folder){
+		return folder==""?"Automatic":folder=="local"?"Default":folder;
+	}
+	static string nextLanguage(string[] choices,string folder){ // (the first one if folder is not installed)
+		import std.uni: icmp;
+		foreach(i,choice;choices) if(icmp(choice,folder)==0) return choices[(i+1)%$];
+		return choices[0];
 	}
 	static immutable int[] shadowMapResolutions=[512,1024,2048,4096,8192];
 	static string shadowMapResolutionText(int resolution){
@@ -2666,6 +2685,14 @@ final class SacScene: Scene{
 					options.shadowMapResolution=next;
 					setShadowMapResolution(options.shadowMapResolution);
 					setElementText(*element,shadowMapResolutionText(options.shadowMapResolution));
+					break;
+				case "~lng": // (the texts and voices are loaded when the program starts)
+					options.textFolder=nextLanguage(textFolderChoices(),options.textFolder);
+					setElementText(*element,languageText(options.textFolder));
+					break;
+				case "~voi":
+					options.voiceFolder=nextLanguage(voiceFolderChoices(),options.voiceFolder);
+					setElementText(*element,languageText(options.voiceFolder));
 					break;
 				default: result=false; break;
 			}
@@ -3195,13 +3222,13 @@ final class SacScene: Scene{
 	}
 
 	void saveUserSettings(){
-		if(!options.persistSettings) return;
-		saveHotkeys();
-		auto lines=changedUserSettingLines(options,savedOptions);
+		if(options.persistSettings) saveHotkeys();
+		auto lines=options.persistSettings?changedUserSettingLines(options,savedOptions):changedLanguageSettingLines(options,savedOptions);
 		if(!lines.length) return;
 		try{
 			persistSettings(options.settingsFile,lines);
-			savedOptions=options;
+			if(options.persistSettings) savedOptions=options;
+			else static foreach(member;languageSettings) __traits(getMember,savedOptions,member)=__traits(getMember,options,member);
 		}catch(Exception e){
 			import std.stdio: stderr;
 			stderr.writeln("error: could not save the settings to '",options.settingsFile,"': ",e.msg);

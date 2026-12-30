@@ -30,6 +30,7 @@ final class SacObject(B){
 	char[4] tag;
 	char[4] nttTag;
 	string name;
+	string referenceName; // (does not depend on --text-folder)
 	int[RenderMode.max+1] stateIndex=-1;
 	B.Mesh[][] meshes;
 	B.Texture[] textures;
@@ -600,6 +601,7 @@ final class SacObject(B){
 		this.tag=tag;
 		this.nttTag=nttTag;
 		this.name=texts.get(nttTag,"");
+		this.referenceName=referenceTexts.get(nttTag,"");
 		cre8=nttTag in cre8s;
 		wizd=nttTag in wizds;
 		strc=nttTag in strcs;

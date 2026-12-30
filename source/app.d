@@ -199,6 +199,8 @@ int applySettings(string[] args,ref Options options){
 				case "1252": options.codePage=CodePage.windows1252; break;
 				default: stderr.writeln("unknown code page (auto, 1250, 1251, 1252): ",opt["--code-page=".length..$]); break;
 			}
+		}else if(opt.startsWith("--text-folder=")){
+			options.textFolder=opt["--text-folder=".length..$];
 		}else if(opt.startsWith("--voice-folder=")){
 			options.voiceFolder=opt["--voice-folder=".length..$];
 		}else if(opt.startsWith("--hotkeys=")){
@@ -717,7 +719,7 @@ int run(string[] args){
 	}
 	Lobby!B.stepZerotier(options);
 	import nttData:initNTTData;
-	initNTTData(options.enableReadFromWads,options.voiceFolder,options.codePage);
+	initNTTData(options.enableReadFromWads,options.voiceFolder,options.codePage,options.textFolder);
 	import hotkeys_:initHotkeys,defaultHotkeys,loadHotkeys;
 	initHotkeys();
 	if(options.hotkeyFilename.length){
