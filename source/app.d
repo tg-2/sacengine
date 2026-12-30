@@ -641,9 +641,11 @@ int applyLateSettings(B)(string[] args,ref Options options){
 }
 
 int run(string[] args){
-	import std.file:thisExePath,chdir;
-	import std.path:dirName;
-	chdir(dirName(thisExePath()));
+	version(WebAssembly){}else{ // (in the browser, the working directory is the root of the virtual file system)
+		import std.file:thisExePath,chdir;
+		import std.path:dirName;
+		chdir(dirName(thisExePath()));
+	}
 	import core.memory;
 	GC.disable();
 	if(args.length==0) args~="";
@@ -1037,14 +1039,20 @@ int run(string[] args){
 			stdout.flush();
 		}
 	}+/
-	scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
-	scope(exit) abortJoining(*activeOptions); // (quit while joining from the main menu)
-	scope(exit) B.releaseMouse();
-	scope(exit) if(B.controller&&B.controller.recording){
-		B.controller.recording.finalize(B.state.commands);
-		writeln("saving recording to '",activeOptions.recordingFilename,"'");
-		B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
+	void shutdown(){
+		scope(exit) if(lobby&&lobby.network) lobby.network.shutdown(); // (also if the game has not started yet)
+		scope(exit) abortJoining(*activeOptions); // (quit while joining from the main menu)
+		scope(exit) B.releaseMouse();
+		if(B.controller&&B.controller.recording){
+			B.controller.recording.finalize(B.state.commands);
+			writeln("saving recording to '",activeOptions.recordingFilename,"'");
+			B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
+		}
 	}
+	version(WebAssembly){
+		import web_platform: onQuit;
+		onQuit=&shutdown; // (B.run does not return, the browser runs the main loop)
+	}else scope(exit) shutdown();
 	GC.collect();
 	if(options.lowmem) GC.enable();
 	B.run();

@@ -39,9 +39,12 @@ void loadingYield(bool force=false){
 	if(!task||!task.yielding) return;
 	auto now=MonoTime.currTime;
 	if(!force&&now-task.lastYield<LoadingTask.yieldInterval) return;
-	import core.thread: Fiber;
-	Fiber.yield();
-	task.lastYield=MonoTime.currTime;
+	version(WebAssembly) assert(0);
+	else{
+		import core.thread: Fiber;
+		Fiber.yield();
+		task.lastYield=MonoTime.currTime;
+	}
 }
 
 final class LoadingTask{

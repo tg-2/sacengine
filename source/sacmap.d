@@ -461,7 +461,7 @@ struct ScarPool{
 				auto pixels=slots[slot].pixels[];
 				foreach(gy;max(y0,64*cy)..min(yend,64*(cy+1))){
 					foreach(gx;max(x0,64*cx)..min(xend,64*(cx+1))){
-						auto texel=scar.texels[(gy-y0)*scar.width+(gx-x0)];
+						auto texel=scar.texels[cast(size_t)((gy-y0)*scar.width+(gx-x0))];
 						uint alpha=texel[1];
 						if(!alpha) continue;
 						auto color=scar.palette[texel[0]];

@@ -203,7 +203,7 @@ final class SecureConnection: ConnectionImpl{
 		while(incoming.length-incomingIndex<2*buffer.length&&plain.length-plainIndex<4*maxRecord){
 			auto amount=base.alive?base.tryReceive(buffer[]):0;
 			if(amount<=0) break;
-			incoming~=buffer[0..amount];
+			incoming~=buffer[0..cast(size_t)amount];
 		}
 	}
 	private bool take(size_t amount,scope ubyte[] data){

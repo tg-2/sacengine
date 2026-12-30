@@ -140,10 +140,10 @@ class Recording(B){
 	}
 
 	ObjectState!B stateReplacement(int frame){
-		long l=-1,r=stateReplacements.length;
+		sizediff_t l=-1,r=stateReplacements.length;
 		enforce(l<r);
 		while(l+1<r){
-			long m=l+(r-l)/2;
+			sizediff_t m=l+(r-l)/2;
 			if(stateReplacements[m].frame<=frame) l=m;
 			else r=m;
 		}
@@ -152,10 +152,10 @@ class Recording(B){
 		return stateReplacements[l];
 	}
 	ObjectState!B desynch(int frame,out int slot){
-		long l=-1,r=desynchs.length;
+		sizediff_t l=-1,r=desynchs.length;
 		enforce(l<r);
 		while(l+1<r){
-			long m=l+(r-l)/2;
+			sizediff_t m=l+(r-l)/2;
 			if(desynchs[m].desynchedState.frame<frame) l=m;
 			else r=m;
 		}

@@ -123,17 +123,38 @@ void deserialize(T,R,B)(ref T rotation,ObjectState!B state,ref R data)if(is(T==Q
 	foreach(ref x;rotation.tupleof) deserialize(x,state,data);
 }
 
-void serialize(alias sink,T,size_t n)(ref SmallArray!(T,n) values){ return serializeStruct!sink(values); }
+void serialize(alias sink,T,size_t n)(ref SmallArray!(T,n) values){
+	static foreach(i;0..values.tupleof.length){ // (the length: same format with 32 bit and 64 bit)
+		static if(is(typeof(values.tupleof[i])==size_t)) serialize!sink(cast(ulong)values.tupleof[i]);
+		else serialize!sink(values.tupleof[i]);
+	}
+}
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==SmallArray!(S,n),S,size_t n)){
-	deserializeStruct(result,state,data);
+	static foreach(i;0..result.tupleof.length){
+		static if(is(typeof(result.tupleof[i])==size_t)){{
+			ulong value;
+			deserialize(value,state,data);
+			enforce(value<=size_t.max,"invalid length");
+			result.tupleof[i]=cast(size_t)value;
+		}}else deserialize(result.tupleof[i],state,data);
+	}
 }
 
 void serialize(alias sink,T)(ref Queue!T queue){
 	queue.compactify();
-	serializeStruct!sink(queue);
+	static assert(queue.tupleof.length==3&&is(size_t:ulong));
+	serialize!sink(queue.payload);
+	serialize!sink(cast(ulong)queue.first); // (same format with 32 bit and 64 bit)
+	serialize!sink(cast(ulong)queue.last);
 }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Queue!S,S)){
-	deserializeStruct(result,state,data);
+	deserialize(result.payload,state,data);
+	ulong first,last;
+	deserialize(first,state,data);
+	deserialize(last,state,data);
+	enforce(first<=last&&last<=size_t.max&&last-first<=result.payload.length,"invalid queue");
+	result.first=cast(size_t)first;
+	result.last=cast(size_t)last;
 }
 
 void serialize(alias sink,B)(SacObject!B obj){ serialize!sink(obj?obj.nttTag:cast(char[4])"\0\0\0\0"); }
@@ -1023,7 +1044,7 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Fal
 void serialize(alias sink,B)(ref PermanentDisplacement!B permanentDisplacement){
 	enum dlen=permanentDisplacement.displacement.length*permanentDisplacement.displacement[0].length;
 	auto data=cast(uint[])(*cast(float[dlen]*)&permanentDisplacement.displacement)[];
-	ulong i=0;
+	size_t i=0;
 	while(i<data.length){
 		auto cur=i;
 		while(i<data.length&&data[i]==0) i++;
@@ -1037,17 +1058,20 @@ void serialize(alias sink,B)(ref PermanentDisplacement!B permanentDisplacement){
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==PermanentDisplacement!B)){
 	enum dlen=result.displacement.length*result.displacement[0].length;
 	auto disp=cast(uint[])(*cast(float[dlen]*)&result.displacement)[];
-	ulong i=0;
+	size_t i=0;
 	while(i<dlen){
 		ulong len;
 		deserialize(len,state,data);
-		disp[i..i+len]=0;
-		i+=len;
+		enforce(len<=dlen-i,"invalid displacement");
+		disp[i..i+cast(size_t)len]=0;
+		i+=cast(size_t)len;
 		deserialize(len,state,data);
-		enforce(4*len<=data.length,"not enough data");
-		disp[i..i+len]=cast(uint[])data[0..4*len];
-		data=data[4*len..$];
-		i+=len;
+		enforce(len<=dlen-i,"invalid displacement");
+		auto n=cast(size_t)len;
+		enforce(4*n<=data.length,"not enough data");
+		disp[i..i+n]=cast(uint[])data[0..4*n];
+		data=data[4*n..$];
+		i+=n;
 	}
 	enforce(i==dlen);
 	result.recomputeHash();

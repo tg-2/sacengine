@@ -3,12 +3,12 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import util;
-import std.mmfile;
+version(WebAssembly){}else import std.mmfile;
 import std.stdio, std.zlib, std.algorithm, std.path, std.conv;
 import std.string, std.exception;
 
 class WadManager{
-	MmFile[] wads;
+	version(WebAssembly){}else MmFile[] wads;
 	ubyte[][string] files;
 	string[][char[4]] byExt;
 	private void toFile(alias filenameCallback,T...)(ubyte[] data,string name,T args){
@@ -39,7 +39,9 @@ class WadManager{
 		writeln();
 	}
 	void indexWAD(alias filenameCallback=0,alias dataCallback=0,bool memoryMap=true,T...)(string wadPath,string dirPath,T args){
-		static if(memoryMap){
+		version(WebAssembly) enum useMmFile=false; // (no mmap)
+		else enum useMmFile=memoryMap;
+		static if(useMmFile){
 			auto wad=new MmFile(wadPath);
 			wads~=wad;
 			auto input=cast(ubyte[])wad[];

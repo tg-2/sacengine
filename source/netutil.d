@@ -4,7 +4,9 @@
 module netutil;
 import util;
 
-version(Android){
+version(WebAssembly){
+Array!string getBroadcastAddresses(){ return typeof(return).init; } // (no UDP in browsers)
+}else version(Android){
 Array!string getBroadcastAddresses(){ return typeof(return).init; } // TODO
 }else version(Posix){
 import core.sys.posix.sys.socket;
