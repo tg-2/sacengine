@@ -5584,7 +5584,7 @@ struct Renderer(B){
 			bindFont(font,rc);
 			if(lineColors){
 				foreach(i,line;enumerate(text.splitter('\n'))){
-					setFontColor(font,lineColors[i]);
+					setFontColor(font,lineColors[min(i,$-1)]); // (a localized text can have more lines)
 					drawText(font,line,textPos.x,textPos.y+i*hudScaling*font.lineHeight,settings,info,rc);
 				}
 			}else{
@@ -5889,8 +5889,8 @@ struct Renderer(B){
 			return;
 		char[4096] buffer='\0';
 		auto buf=buffer[];
-		// TODO: localization!
-		import std.format: formattedWrite;
+		import nttData: texts;
+		import text_: formatText;
 		final switch(target.type){
 			case TargetType.none, TargetType.terrain: break;
 			case TargetType.creature, TargetType.building:
@@ -5969,7 +5969,7 @@ struct Renderer(B){
 				auto nttInfo=getNTTInfo(target.id);
 				if(!nttInfo.valid) break;
 				if(nttInfo.dead){
-					buf.formattedWrite!"%s's corpse"(nttInfo.name);
+					buf.formatText(texts.get("proc","%s's corpse."),nttInfo.name);
 					renderMouseoverText(buffer[0..buf.ptr-buffer.ptr],cursorSize,info,rc);
 					break;
 				}
@@ -6001,11 +6001,13 @@ struct Renderer(B){
 				auto font=SacFont!B.get(FontType.fnwt);
 				/+B.colorHUDMaterialBackend.bind(null,rc);
 				B.colorHUDMaterialBackend.bindDiffuse(font.texture);+/
-				if(nttInfo.sideName.length) buf.formattedWrite!"%s's %s"(nttInfo.sideName,nttInfo.name);
-				else buf.formattedWrite!"%s"(nttInfo.name);
-				if(nttInfo.level!=-1) buf.formattedWrite!"\nLevel %d"(nttInfo.level);
-				if(nttInfo.foesKilled!=-1) buf.formattedWrite!"\nFoes killed: %d"(nttInfo.foesKilled);
-				if(nttInfo.foesGibbed!=-1) buf.formattedWrite!"\nFoes gibbed: %d"(nttInfo.foesGibbed);
+				if(nttInfo.sideName.length){ // (0x45f904: some languages have the other order, e.g. German "%s von %s")
+					if(auto text="WfoN" in texts) buf.formatText(*text,nttInfo.name,nttInfo.sideName);
+					else buf.formatText(texts.get("NfoW","%s's %s"),nttInfo.sideName,nttInfo.name);
+				}else buf.formatText("%s",nttInfo.name);
+				if(nttInfo.level!=-1) buf.formatText("\n"), buf.formatText(texts.get("#lvl","Level %d"),nttInfo.level);
+				if(nttInfo.foesKilled!=-1) buf.formatText("\n"), buf.formatText(texts.get("likn","Foes killed: %d"),nttInfo.foesKilled);
+				if(nttInfo.foesGibbed!=-1) buf.formatText("\n"), buf.formatText(texts.get("bign","Foes gibbed: %d"),nttInfo.foesGibbed);
 				//if(nttInfo.foesDipped!=-1) buf.formattedWrite!"\nFoes dipped: %d"(nttInfo.foesDipped);
 				//if(nttInfo.foesDipped!=-1) buf.formattedWrite!"\nSouls dipped: %d"(nttInfo.soulsDipped);
 				//if(!isNaN(nttInfo.damageDealt)) buf.formattedWrite!"\nDamage dealt: %d"(cast(int)nttInfo.damageDealt);
@@ -6024,7 +6026,7 @@ struct Renderer(B){
 				if(renderXP){
 					auto xpPos=upperLeft+Vector3f(9*hudScaling,75*hudScaling);
 					//font.write!drawLetter("Experience:",xpPos.x,xpPos.y,settings);
-					drawText(font,"Experience:",xpPos.x,xpPos.y,settings,info,rc);
+					drawText(font,texts.get("pxeu","Experience:"),xpPos.x,xpPos.y,settings,info,rc);
 				}
 				unbindFont(font,rc);
 				void renderStatBar(Vector3f position,Vector3f maxScaling,float endScaling,float emptyScaling,float relativeSize){
@@ -6075,10 +6077,10 @@ struct Renderer(B){
 				if(!state) break;
 				final switch(color(info.mouse.target.id,info.renderSide,state)){
 					case SoulColor.blue:
-						renderMouseoverText("Soul",cursorSize,info,rc);
+						renderMouseoverText(texts.get("RIPS","Soul"),cursorSize,info,rc);
 						break;
 					case SoulColor.red:
-						renderMouseoverText("Heathen soul\nConvert this.",cursorSize,info,rc,-6);
+						renderMouseoverText(texts.get("rips","Heathen soul\nConvert this."),cursorSize,info,rc,-6);
 						break;
 					case SoulColor.green:
 						if(!sacGreenSoul) goto case SoulColor.red;
@@ -6087,13 +6089,13 @@ struct Renderer(B){
 				}
 				break;
 			case TargetType.creatureTab:
-				renderMouseoverText("Creation spells",cursorSize,info,rc);
+				renderMouseoverText(texts.get("8rcS","Creation spells"),cursorSize,info,rc);
 				break;
 			case TargetType.spellTab:
-				renderMouseoverText("Spells",cursorSize,info,rc);
+				renderMouseoverText(texts.get("gamS","Spells"),cursorSize,info,rc);
 				break;
 			case TargetType.structureTab:
-				renderMouseoverText("Structure spells",cursorSize,info,rc);
+				renderMouseoverText(texts.get("rtsS","Structure spells"),cursorSize,info,rc);
 				break;
 			case TargetType.spell:
 				if(!state) break;
@@ -6109,12 +6111,14 @@ struct Renderer(B){
 				int yoffset=-6;
 				auto red=Color4f(1.0f,0.0f,0.0f,1.0f);
 				Color4f[3] lineColors=Color4f(1.0f,1.0f,1.0f,1.0);
-				buf.formattedWrite!"%s\nMana: %d/%d"(targetSpell.name,cast(int)floor(mana),cast(int)floor(availableMana));
+				buf.formatText("%s\n",targetSpell.name);
+				buf.formatText(texts.get("tsoc","Mana: %d/%d"),cast(int)floor(mana),cast(int)floor(availableMana));
 				int numLines=2;
 				bool manaRed=availableMana<mana;
 				if(manaRed) lineColors[1]=red;
 				if(targetSpell.type==SpellType.creature){
-					buf.formattedWrite!"\nSouls: %d"(souls);
+					buf.formatText("\n");
+					buf.formatText(texts.get("qrps","Souls: %d"),souls);
 					numLines++;
 					bool soulsRed=availableSouls<souls;
 					if(soulsRed) lineColors[2]=red;
@@ -6132,13 +6136,13 @@ struct Renderer(B){
 					renderMouseoverText(sacXmenu.get(info.mouse.xmenuTargetId).name,cursorSize,info,rc);
 				break;
 			case TargetType.soulStat:
-				renderMouseoverText("Soul counter",cursorSize,info,rc);
+				renderMouseoverText(texts.get("rabs","Soul counter"),cursorSize,info,rc);
 				break;
 			case TargetType.manaStat:
-				renderMouseoverText("Mana bar",cursorSize,info,rc);
+				renderMouseoverText(texts.get("rabm","Mana bar"),cursorSize,info,rc);
 				break;
 			case TargetType.healthStat:
-				renderMouseoverText("Health bar",cursorSize,info,rc);
+				renderMouseoverText(texts.get("rabh","Health bar"),cursorSize,info,rc);
 				break;
 			case TargetType.formElement:
 				auto mouseoverText=forms[target.formIndex].elements[target.elementIndex].mouseoverText;
