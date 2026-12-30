@@ -75,6 +75,7 @@ final class AudioBackend(B){
 	this(float volume,float musicVolume,float soundVolume){
 		baseMusicGain=musicGain=volume*musicVolume;
 		baseSoundGain=speechGain=soundGain=volume*soundVolume;
+		themes[Theme.normal]=MP3(godThemes[currentTileset]);
 		themes[Theme.sacrifice]=MP3("data/music/Sacrifice 1.mp3");
 		themes[Theme.battle1]=MP3("data/music/Battle 1.mp3");
 		themes[Theme.battle2]=MP3("data/music/Battle 2.mp3");
