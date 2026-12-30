@@ -1088,6 +1088,7 @@ struct CreatureAI{
 	int evasionTimer=0;
 	int targetId=0;
 	int lastAttackerId=0;
+	int meleePauseEnd=0; // frame when the pause after a melee attack without an attack order ends
 	uint behaviorFlags=0;
 	uint grudgeMask=0; // bitmask of sides personally treated as enemies if behaviorFlags bit 14 is set
 	int grudgeTimer=0; // frames until grudgeMask is cleared (refreshed to 2*updateFPS on damage)
@@ -10781,12 +10782,12 @@ void startTumbling(B)(ref MovingObject!B object,int attackerSide,ObjectState!B s
 	object.creatureState.tumbleAttackerSide=attackerSide;
 }
 
-void startMeleeAttacking(B)(ref MovingObject!B object,bool downward,ObjectState!B state){
+bool startMeleeAttacking(B)(ref MovingObject!B object,bool downward,ObjectState!B state){
 	with(CreatureMode) with(CreatureMovement)
 		if(!object.creatureState.mode.among(idle,moving)||
 		   !object.creatureState.movement.among(onGround,flying)||
 		   !object.sacObject.canAttack)
-			return;
+			return false;
 	object.creatureState.mode=CreatureMode.meleeMoving;
 	auto sacObject=object.sacObject;
 	playVoiceAt(sacObject,object.id,SoundType.melee,true,state);
@@ -10806,6 +10807,7 @@ void startMeleeAttacking(B)(ref MovingObject!B object,bool downward,ObjectState!
 			assert(0);
 	}
 	object.setCreatureState(state);
+	return true;
 }
 
 float rangedMeleeAttackDistance(B)(ref MovingObject!B object,ObjectState!B state){
@@ -14586,6 +14588,7 @@ bool order(B)(ref MovingObject!B object,Order order,ObjectState!B state,int side
 		previousOrder=object.creatureAI.order;
 	object.creatureAI.orderQueue.clear();
 	object.creatureAI.order=order;
+	object.creatureAI.meleePauseEnd=0;
 	object.creatureAI.blockedDestination=Vector3f.init;
 	if(previousOrder.command!=CommandType.none){
 		if(object.hasOrders(state)) object.creatureAI.orderQueue.pushFront(object.creatureAI.order);
@@ -14643,6 +14646,7 @@ bool prequeueOrder(B)(ref MovingObject!B object,Order order,ObjectState!B state,
 				object.creatureAI.orderQueue.pushFront(object.creatureAI.order);
 		}
 		object.creatureAI.order=order;
+		object.creatureAI.meleePauseEnd=0;
 		object.creatureAI.blockedDestination=Vector3f.init;
 	}
 	return true;
@@ -15471,7 +15475,11 @@ bool meleeAttackIsDownward(B)(ref MovingObject!B object,Vector3f target,ObjectSt
 	return target.z+downwardThreshold<object.center.z;
 }
 
-bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
+// original (0x473130, 0x495320, 0x493b70): creatures choose what to do every 17 frames. An attack they chose themselves (also while
+// they advance, guard or patrol) is over with its animation, and the next one starts when they choose again (a multiple of 17 frames after
+// the start of the previous one). An attack order stays, and the next attack starts at once.
+enum decisionInterval=17;
+bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool ordered=false){
 	if(!isValidAttackTarget(targetId,state)) return false;
 	enum meleeHitboxFactor=0.8f;
 	auto meleeHitbox=scaleBox(object.meleeHitbox,meleeHitboxFactor);
@@ -15532,7 +15540,10 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state){
 	}
 	if(target){
 		bool downward=object.meleeAttackIsDownward(targetPosition,state);
-		object.startMeleeAttacking(downward,state);
+		if((ordered||object.creatureAI.meleePauseEnd<=state.frame)&&object.startMeleeAttacking(downward,state)){
+			auto duration=object.sacObject.numFrames(object.animationState)*updateAnimFactor;
+			object.creatureAI.meleePauseEnd=ordered?0:state.frame+(duration/decisionInterval+1)*decisionInterval;
+		}
 		object.creatureState.targetFlyingHeight=float.nan;
 	}else if(!object.rangedAttack){ // TODO: revisit, probably this should be removed
 		if(object.creatureState.movement==CreatureMovement.flying){
@@ -17017,7 +17028,7 @@ void updateCreatureAI(B)(ref MovingObject!B object,ObjectState!B state){
 			// unless the target itself stands in it (its value 1-danger/160 is then not positive)
 			if(state.isValidTarget(targetId)&&state.dangerGrid.dangerFactor(state.objectById!((obj)=>obj.position)(targetId))>0.0f&&object.retreatFromDanger(state))
 				break;
-			if(!state.isValidTarget(targetId)||!object.attack(targetId,state)) targetId=object.creatureAI.order.target.id=0;
+			if(!state.isValidTarget(targetId)||!object.attack(targetId,state,true)) targetId=object.creatureAI.order.target.id=0;
 			// TODO: unqueue order if targetId==0?
 			if(targetId==0&&!object.patrol(state)) goto case CommandType.move;
 			break;
