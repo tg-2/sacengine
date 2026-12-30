@@ -2588,13 +2588,15 @@ final class SacScene: Scene{
 	}
 	static string formFilterText(FormFilterMode filter){
 		static immutable string[] texts=[FormFilterMode.sharpBilinear: "Sharp",FormFilterMode.nearest: "Nearest",FormFilterMode.linear: "Linear"];
-		return texts[filter];
+		import translation: translated;
+		return translated(texts[filter]);
 	}
 	// languages: the folders in data that have texts or voices (see findLanguages)
 	static string[] textFolderChoices(){ return "local"~availableLanguages.textFolders; }
 	static string[] voiceFolderChoices(){ return ["","local"]~availableLanguages.voiceFolders; }
 	static string languageText(string folder){
-		return folder==""?"Automatic":folder=="local"?"Default":folder;
+		import translation: translated;
+		return folder==""?translated("Automatic"):folder=="local"?translated("Default"):folder;
 	}
 	static string nextLanguage(string[] choices,string folder){ // (the first one if folder is not installed)
 		import std.uni: icmp;
@@ -2613,7 +2615,8 @@ final class SacScene: Scene{
 			auto value=optionSliderValue(*slider);
 			import std.format: sformat;
 			char[16] buffer;
-			if(slider.id=="~csz"&&value==0){ setElementText(*element,"Auto"); return; } // (cursor size: scaled with the HUD)
+			import translation: translated;
+			if(slider.id=="~csz"&&value==0){ setElementText(*element,translated("Auto")); return; } // (cursor size: scaled with the HUD)
 			setElementText(*element,slider.divisor?sformat(buffer[],"%1.2f",float(value)/slider.divisor):sformat(buffer[],"%d",value));
 		});
 	}

@@ -5561,7 +5561,9 @@ struct Renderer(B){
 		auto font=SacFont!B.get(FontType.fnwt);
 		auto hudScaling=info.hudScaling;
 		auto cursor=Vector3f(info.mouse.x, info.mouse.y, 0.0f);
-		FormatSettings nativeSettings = {flowType:FlowType.left, scale:1.0f};
+		// (long texts, e.g. of the Engine Options, are broken into lines: up to this width the box fits on one side of the cursor)
+		auto maxWidth=lineColors?float.infinity:0.45f*info.width/hudScaling;
+		FormatSettings nativeSettings = {flowType:FlowType.left, scale:1.0f, maxWidth:maxWidth};
 		auto nativeSize=font.getSize(text,nativeSettings)+Vector2f(3.0f+3.0f,2.0f+4.0f);
 		auto boxScale=hudScaling*Vector3f(nativeSize.x,nativeSize.y,0.0f);
 		auto offset=Vector3f(cursorSize==-1?16*hudScaling:0.5f*cursorSize,yoffset*hudScaling, 0.0f);
@@ -5579,7 +5581,7 @@ struct Renderer(B){
 			B.colorHUDMaterialBackend.setTransformationScaled(boxPosition,Quaternionf.identity(),hudScaling*Vector3f(nativeSize.x,nativeSize.y,0.0f),rc);
 			quad.render(rc);
 			B.colorHUDMaterialBackend.unbind(null,rc);
-			FormatSettings settings = {flowType:FlowType.left, scale:hudScaling};
+			FormatSettings settings = {flowType:FlowType.left, scale:hudScaling, maxWidth:hudScaling*(maxWidth+0.01f)}; // (the same lines)
 			auto textPos=boxPosition+Vector3f(3.0f*hudScaling,2.0f*hudScaling);
 			bindFont(font,rc);
 			if(lineColors){

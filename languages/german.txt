@@ -1,0 +1,83 @@
+# sacengine's own texts in German, for languages in data with lang_german.wad.
+# Each line: English text = German text. A text that is missing here is shown in English.
+# To add a language, copy this file: the name is the one of its lang_*.wad (e.g. polish.txt for lang_polish.wad).
+# The file is in UTF-8. \n is a line break, lines that start with # are ignored.
+
+# Engine Options (short names: they have to fit next to the checkboxes and sliders)
+Engine Options = Engine-Optionen
+Capture mouse = Maus einfangen
+Keeps the mouse inside the window (--capture-mouse). = Hält die Maus im Fenster (--capture-mouse).
+Focus on start = Fokus beim Start
+Brings the window to the front when a game starts (--focus-on-start). = Holt das Fenster nach vorn, wenn ein Spiel beginnt (--focus-on-start).
+Mute when inactive = Stumm wenn inaktiv
+No sounds and music while another window is active (--mute-when-inactive). = Kein Ton und keine Musik, solange ein anderes Fenster aktiv ist (--mute-when-inactive).
+Scale to fit = Bild einpassen
+Scales the image to fit the window (--scale-to-fit). = Passt die Bildgröße an das Fenster an (--scale-to-fit).
+Center viewport = Bild zentrieren
+Centers the image in the window (--center-viewport). = Zeigt das Bild in der Mitte des Fensters (--center-viewport).
+FreeType fonts = FreeType-Schriften
+High-resolution fonts (--freetype-fonts). = Hochaufgelöste Schriften (--freetype-fonts).
+Pixel-perfect menus = Pixelgenaue Menüs
+Menus and HUD drawn at their native size, then scaled with the menu filter (--pixel-perfect-forms). = Zeichnet Menüs und Anzeigen in Originalgröße und vergrößert sie dann mit dem Menüfilter (--pixel-perfect-forms).
+Objectives overlay = Missionsziele anzeigen
+Shows the mission objectives at the top left (--objectives-overlay). = Zeigt die Missionsziele oben links (--objectives-overlay).
+X-menu = X-Menü
+The X-menu around the cursor (--xmenu). = Das X-Menü um den Mauszeiger (--xmenu).
+HDR lighting = HDR-Beleuchtung
+The previous HDR environment and terrain lighting (--hdr). = Die frühere HDR-Beleuchtung von Umgebung und Gelände (--hdr).
+Dynamic lights = Dynamische Lichter
+Lights of creatures, buildings, effects and lava (--lights). = Licht von Kreaturen, Gebäuden, Effekten und Lava (--lights).
+NTT lighting = Objektbeleuchtung
+Lighting of the objects by the environment pass (--ntt-lighting). = Beleuchtet Kreaturen und Gebäude mit dem Licht der Umgebung (--ntt-lighting).
+Glow = Leuchten
+Glow around bright effects (--glow). = Lichtschein um helle Effekte (--glow).
+Ambient occlusion = Umgebungsschatten
+Screen-space ambient occlusion (--ssao). = Weiche Schatten in Ecken und Vertiefungen (--ssao).
+Map bottom = Kartenunterseite
+The underside of the map at its edges (--map-bottom). = Die Unterseite der Karte an ihren Rändern (--map-bottom).
+Reduce flashing = Weniger Blitzen
+The image only gets brighter slowly, for photosensitive players (--reduce-flashing). = Das Bild wird nur langsam heller, für lichtempfindliche Spieler (--reduce-flashing).
+Lobby music = Musik in der Lobby
+Music of the menus in the lobby (--lobby-music). = Spielt die Menümusik auch in der Lobby (--lobby-music).
+Lobby tunnel = Tunnel in der Lobby
+The moving tunnel of the menus behind the lobby (--lobby-tunnel). = Zeigt den bewegten Tunnel der Menüs auch hinter der Lobby (--lobby-tunnel).
+Scale = Skalierung
+Size of the window relative to the resolution; without Scale to fit also the scale of the image (--scale). = Größe des Fensters im Verhältnis zur Auflösung, ohne "Bild einpassen" auch die Größe des Bildes (--scale).
+Aspect distortion = Bildverzerrung
+Horizontal stretch of the 3D view (--aspect-distortion). = Streckt die 3D-Ansicht in der Breite (--aspect-distortion).
+Glow brightness = Leuchtstärke
+Brightness of the glow (--glow-brightness). = Helligkeit des Leuchtens (--glow-brightness).
+Cursor size = Zeigergröße
+Size of the cursor in pixels; Auto: scaled with the HUD (--cursor-size). = Größe des Mauszeigers in Pixeln, Auto: passend zu den Anzeigen (--cursor-size).
+X-menu hidden scale = X-Menü verborgen
+Size of the X-menu's icons while it is hidden (--xmenu-hidden-scale). = Größe der Symbole des X-Menüs, solange es verborgen ist (--xmenu-hidden-scale).
+Camera mouse speed = Kamera mit Maus
+Speed of the camera when it is turned with the mouse (--camera-mouse-sensitivity). = Tempo der Kamera beim Drehen mit der Maus (--camera-mouse-sensitivity).
+Mouse wheel speed = Mausrad-Tempo
+Speed of the mouse wheel zoom (--mouse-wheel-sensitivity). = Tempo beim Zoomen mit dem Mausrad (--mouse-wheel-sensitivity).
+Window scroll X = Randscrollen X
+Speed of horizontal window scrolling (--window-scroll-x-factor). = Tempo beim waagerechten Scrollen am Fensterrand (--window-scroll-x-factor).
+Window scroll Y = Randscrollen Y
+Speed of vertical window scrolling (--window-scroll-y-factor). = Tempo beim senkrechten Scrollen am Fensterrand (--window-scroll-y-factor).
+Menu filter = Menüfilter
+How menus and the HUD are scaled to the screen: Sharp, Nearest or Linear (--form-filter). = Wie Menüs und Anzeigen vergrößert werden: Scharf, Pixelig oder Weich (--form-filter).
+Shadow resolution = Schattenauflösung
+Resolution of the shadow maps (--shadow-map-resolution). = Je höher, desto feiner sind die Schatten (--shadow-map-resolution).
+Language = Sprache
+Language of the texts, from the folders in data. Used after a restart (--text-folder). = Sprache der Texte, aus den Ordnern in data. Gilt nach einem Neustart (--text-folder).
+Voices = Stimmen
+Language of the voices; Automatic: as the texts if there are any. Used after a restart (--voice-folder). = Sprache der Stimmen, Automatisch: wie die Texte, falls vorhanden. Gilt nach einem Neustart (--voice-folder).
+
+# values in the Engine Options
+Auto = Auto
+Sharp = Scharf
+Nearest = Pixelig
+Linear = Weich
+Automatic = Automatisch
+Default = Standard
+
+# Campaign Options (list of the custom campaigns)
+Campaign Options = Kampagnenoptionen
+How the custom campaigns are played. = Wie die eigenen Kampagnen gespielt werden.
+Warlord bot for enemy wizards = Warlord-Bot für feindliche Zauberer
+A stronger opponent (--custom-campaign-warlords) = Ein stärkerer Gegner (--custom-campaign-warlords)

@@ -494,6 +494,10 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	LocalizedFolders localized;
 	if(textFolder!="local"){
 		localized=localizedFolders(readFromWads,textFolder);
+		if(auto lang=localizedFolder(readFromWads,textFolder,"lang_")){ // (e.g. "extracted/Deutsch/lang_german/LANG.WAD!": "german")
+			import translation: loadTranslations;
+			loadTranslations(lang.dirName.baseName["lang_".length..$]);
+		}
 		if(localized.texts.length) writeln("using texts from data/",textFolder);
 		else stderr.writeln("warning: no texts found in data/",textFolder,"/lang_*.wad, using default texts");
 	}
