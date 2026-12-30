@@ -285,7 +285,7 @@ final class SacScene: Scene{
 	static FormSound formElementSound(char[4] form,char[4] id){
 		switch(form){
 			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
-			case "cniw","rniw","esol","nsol": return id.among("vsbo","lcnc")?FormSound.click:FormSound.none; // end of the game (0x450f70): OK and Restart fade out
+			case "cniw","rniw","esol","nsol": return FormSound.click; // end of the game (0x450f70)
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
 			case "jbom","tsih": return FormSound.click;
 			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
@@ -310,6 +310,7 @@ final class SacScene: Scene{
 	}
 	void playFormElementSound(int formIndex,int elementIndex){
 		if(formIndex<0||formIndex>=forms.length||elementIndex<0||elementIndex>=forms[formIndex].elements.length) return;
+		if(isEndForm(forms[formIndex].sacForm.tag)&&endFormAction!="\0\0\0\0") return; // (the screen fades out, further clicks do nothing)
 		playFormSound(formElementSound(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id));
 	}
 	// a trigger has hidden the list of spells, e.g. in the ethereal realm: the hotkeys of spells and tabs do nothing (0x46207c and others)
