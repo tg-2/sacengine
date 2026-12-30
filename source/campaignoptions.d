@@ -3,7 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 // Campaign Options: how custom campaigns are played, on a screen that the list of the custom campaigns (form ccmp) opens with a button.
-// The original has nothing like it, so the forms are built in memory from copies of its elements and the texts are in English, as in
+// The original has nothing like it, so the forms are built in memory from copies of its elements and the texts are translated, as in
 // engineoptions.d. Ids and text tags are as in memory (the original's tags are reversed).
 //
 // A new option needs an entry here, a setting in options.campaignSettings, a rule in campaign.CampaignRules, and its two cases in
@@ -41,10 +41,12 @@ private void addForm(char[4] tag,FormHeader header,Element[] elements){
 }
 private void addText(char[4] tag,string text){
 	enforce(tag !in formTexts,"campaign option text tag already used");
-	(cast(string[char[4]])formTexts)[tag]=text;
+	import translation: translated;
+	(cast(string[char[4]])formTexts)[tag]=translated(text);
 }
 private void addMouseoverText(char[4] tag,string text){
-	(cast(string[char[4]])mouseoverTexts)[tag]=text;
+	import translation: translated;
+	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }
 
 // adds the form and its button to the forms of the WADs (after initNTTData has loaded them)

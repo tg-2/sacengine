@@ -5,7 +5,7 @@
 // Engine Options: sacengine's own settings (not the game settings of the lobby), on a screen of the main menu's Options (button Engine
 // Options below the original's buttons, subform EOPT) and of the in-game options (button Engine Options in igop, form ieop with OK).
 // The forms are built in memory from copies of elements of the original's Options forms, so they are handled as any other form; their
-// texts are in English (the original's WADs have none for them). Ids and text tags are as in memory (the original's tags are reversed).
+// texts are translated with languages/*.txt (the original's WADs have none for them, see translation.d). Ids and text tags are as in memory (the original's tags are reversed).
 module engineoptions;
 import form, nttData;
 import std.exception: enforce;
@@ -139,10 +139,12 @@ private void addForm(char[4] tag,FormHeader header,Element[] elements){
 }
 private void addText(char[4] tag,string text){
 	enforce(tag !in formTexts,"engine option text tag already used");
-	(cast(string[char[4]])formTexts)[tag]=text;
+	import translation: translated;
+	(cast(string[char[4]])formTexts)[tag]=translated(text);
 }
 private void addMouseoverText(char[4] tag,string text){
-	(cast(string[char[4]])mouseoverTexts)[tag]=text;
+	import translation: translated;
+	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }
 
 // adds the forms of the Engine Options to the forms of the WADs (after initNTTData has loaded them)
