@@ -23,6 +23,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import ritualcloud : RitualCloudBackend;
+import cutout : uploadCutoutLevels;
 import buildingportal : BuildingPortalBackend;
 import weatherbackend : WeatherBackend;
 import engineoptions;
@@ -7305,6 +7306,12 @@ static:
 		auto texture=New!WorldTexture(scene.assetManager);
 		texture.image=i;
 		texture.createFromImage(texture.image,true,repeat);
+		return texture;
+	}
+	// a texture of the world with transparent parts that are cut out (see cutout)
+	Texture makeCutoutTexture(SuperImage i,bool mirroredRepeat=true){
+		auto texture=makeTexture(i,mirroredRepeat);
+		uploadCutoutLevels(texture.tex,texture.image);
 		return texture;
 	}
 	// a texture of the interface (forms, fonts, HUD, icons), not affected by the texture filtering option
