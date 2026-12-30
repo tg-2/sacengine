@@ -144,6 +144,14 @@ int sampDuration(Samp samp,int framesPerSecond){
 	return cast(int)((samp.data.length*framesPerSecond+byteRate-1)/byteRate);
 }
 
+Samp silentSamp(int duration,int framesPerSecond){
+	auto header=new SampHeader;
+	header.sampleRate=10*framesPerSecond; // (low: there can be many of them)
+	header.byteRate=cast(uint)(short.sizeof*header.sampleRate);
+	header.size=cast(uint)(short.sizeof*(duration>0?cast(long)duration*header.sampleRate/framesPerSecond:1));
+	return Samp(header,new ubyte[](header.size));
+}
+
 Samp loadSAMP(string filename){
 	enforce(filename.endsWith(".SAMP"),text("not a SAMP file: ",filename));
 	return parseSAMP(readFile(filename),filename);

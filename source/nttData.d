@@ -256,105 +256,152 @@ immutable(Sset)[char[4]] ssets;
 immutable(Sset)[char[4]] makeSsetByTag(bool readFromWads){
 	return makeByTag!loadSSET(readFromWads,ssetFolders,"SSET");
 }
-immutable string[] sampFolders=["extracted/sounds/SFX_.WAD!",
-                                "extracted/local/sfx_english/SFXe.WAD!"].fixPaths;
+immutable string[] sampFolders=["extracted/sounds/SFX_.WAD!"].fixPaths; // (and the voices, see makeSampByTag)
 immutable char[4][] commandAppliedSoundTags=["1lcI","2lcI"];
 immutable char[4][] menuActionSoundTags=["1lcM","2lcM","3lcM","4lcM"];
 
-// the root folder of the WAD in data/<folder> whose name starts with prefix, e.g. "extracted/Deutsch/lang_german/LANG.WAD!" for
-// "lang_"; null: there is none. The case of the folder is ignored. The names of the WAD and of its root folder depend on the
-// language (e.g. SFXg.WAD! in sfx_german.wad, and the one in lang_german.wad has no name). English is preferred.
-string localizedFolder(bool readFromWads,string folder,string prefix){
-	import std.path: dirSeparator;
-	static bool startsWithIgnoringCase(string a,string b){ // (letters a to z)
-		import std.ascii: toLower;
-		if(a.length<b.length) return false;
-		foreach(i,char c;b) if(toLower(a[i])!=toLower(c)) return false;
-		return true;
+// Languages: the texts, voices and some pictures are in lang_*.wad, langp3_*.wad, sfx_*.wad and gfx_*.wad. These can be
+// - next to each other in data/local, e.g. lang_english.wad and lang_german.wad: the languages "english" and "german",
+// - in a folder in data/local, e.g. data/local/Deutsch/lang_german.wad: the language "Deutsch",
+// - in a folder in data, e.g. data/Lokal/sfx_english.wad (Polish): the language "Lokal".
+// A language does not need to have all of them. To add one, it is enough to put its files there. The names are compared ignoring
+// their case. "local" is the default language: English if it is in data/local, otherwise the first one that is installed.
+private struct LanguageWad{
+	string folder; // "local", "local/Deutsch" or "Lokal" (with /, as spelled there)
+	string prefix,suffix; // e.g. "lang_", "german"
+	string root; // the root folder of the WAD. Its name depends on the language (e.g. SFXg.WAD!, and the one in lang_german.wad has no name)
+}
+private LanguageWad[] languageWads(bool readFromWads){
+	import std.uni: icmp;
+	LanguageWad[] result;
+	bool[string] known;
+	void handle(string root){ // e.g. "extracted/local/Deutsch/lang_german/LANG.WAD!"
+		if(root in known) return;
+		known[root]=true;
+		auto parts=pathSplitter(root).array;
+		if(parts[0]!="extracted"||parts.length<4||parts.length>5||parts.length==5&&icmp(parts[1],"local")!=0) return;
+		static immutable prefixes=["lang_","langp3_","sfx_","gfx_"];
+		foreach(prefix;prefixes){
+			auto name=parts[$-2];
+			if(name.length<=prefix.length||icmp(name[0..prefix.length],prefix)!=0) continue;
+			result~=LanguageWad(parts[1..$-2].join("/"),prefix,name[prefix.length..$],root);
+		}
 	}
-	static bool isEnglish(string name,string prefix){ return name.length==prefix.length+"english".length&&startsWithIgnoringCase(name,prefix~"english"); }
-	string result=null, resultName=null;
-	while(folder.length&&isDirSeparator(folder[$-1])) folder=folder[0..$-1]; // (e.g. completed by the shell)
-	auto start=buildPath("extracted",fixPath(folder))~dirSeparator;
-	void handle(string path){
-		if(!startsWithIgnoringCase(path,start)) return;
-		auto rest=path[start.length..$].findSplit(dirSeparator);
-		auto root=rest[2].findSplitBefore(dirSeparator)[0];
-		if(!startsWithIgnoringCase(rest[0],prefix)||!root.endsWith(".WAD!")) return;
-		if(result&&(isEnglish(resultName,prefix)||!isEnglish(rest[0],prefix)&&rest[0]>=resultName)) return;
-		result=path[0..start.length+rest[0].length+dirSeparator.length+root.length];
-		resultName=rest[0];
-	}
+	enum rootExtension=".WAD!";
 	if(readFromWads){
 		enforce(!!wadManager);
 		static immutable char[4][3] extensions=["TEXT","SAMP","ICON"];
 		foreach(extension;extensions)
-			foreach(file;wadManager.byExt.get(extension,[])) handle(file);
+			foreach(file;wadManager.byExt.get(extension,[])){
+				auto end=file.indexOf(rootExtension);
+				if(end!=-1) handle(file[0..end+rootExtension.length]);
+			}
 	}else{
 		import std.file: dirEntries, SpanMode, exists;
-		if(exists(start))
-			foreach(wad;dirEntries(start,SpanMode.shallow))
-				if(wad.isDir) foreach(root;dirEntries(wad.name,SpanMode.shallow)) handle(root.name);
+		void search(string folder,int depth){
+			foreach(entry;dirEntries(folder,SpanMode.shallow)){
+				if(!entry.isDir) continue;
+				if(entry.name.endsWith(rootExtension)) handle(entry.name);
+				else if(depth) search(entry.name,depth-1);
+			}
+		}
+		if(exists("extracted")) search("extracted",3);
 	}
+	static string key(ref LanguageWad wad){ // (English first)
+		import std.uni: toLower;
+		return wad.folder.toLower~"/"~(icmp(wad.suffix,"english")==0?"":wad.suffix.toLower);
+	}
+	result.sort!((a,b)=>key(a)<key(b),SwapStrategy.stable);
 	return result;
 }
+private string findLanguageWad(LanguageWad[] wads,string folder,string prefix,string suffix=null){ // (suffix null: any)
+	import std.uni: icmp;
+	foreach(ref wad;wads)
+		if(icmp(wad.folder,folder)==0&&wad.prefix==prefix&&(!suffix.length||icmp(wad.suffix,suffix)==0)) return wad.root;
+	return null;
+}
+// the name of the default language, null: there are no texts
+private string defaultLanguage(LanguageWad[] wads){
+	import std.uni: icmp;
+	foreach(ref wad;wads) if(icmp(wad.folder,"local")==0&&wad.prefix=="lang_") return wad.suffix;
+	foreach(ref wad;wads) if(wad.prefix=="lang_") return wad.folder.pathSplitterLast;
+	return null;
+}
+// the name of the language that localizedFolder finds for "local", null: there is none
+private string defaultLanguageOf(LanguageWad[] wads,string prefix){
+	import std.uni: icmp;
+	auto root=localizedFolder(wads,"local",prefix);
+	foreach(ref wad;wads) if(root&&wad.root==root) return icmp(wad.folder,"local")==0?wad.suffix:wad.folder.pathSplitterLast;
+	return null;
+}
+private string pathSplitterLast(string folder){ return folder[folder.lastIndexOf('/')+1..$]; }
+private string localizedFolder(LanguageWad[] wads,string language,string prefix){
+	import std.uni: icmp;
+	while(language.length&&isDirSeparator(language[$-1])) language=language[0..$-1]; // (e.g. completed by the shell)
+	if(!language.length) return null;
+	if(icmp(language,"local")==0){
+		if(auto name=defaultLanguage(wads)) if(icmp(name,"local")!=0) if(auto result=localizedFolder(wads,name,prefix)) return result;
+		return findLanguageWad(wads,"local",prefix);
+	}
+	if(auto result=findLanguageWad(wads,"local/"~language,prefix)) return result;
+	if(auto result=findLanguageWad(wads,"local",prefix,language)) return result;
+	return findLanguageWad(wads,language,prefix);
+}
+// the root folder of the WAD of a language, e.g. "extracted/local/Deutsch/lang_german/LANG.WAD!" for "Deutsch", "lang_", null: there is none
+string localizedFolder(bool readFromWads,string language,string prefix){ return localizedFolder(languageWads(readFromWads),language,prefix); }
 
-// the languages that are installed: folders in data/ (as spelled there) with lang_*.wad or sfx_*.wad, sorted, without "local". A
-// language does not need to have both. To add one, it is enough to put its files into a new folder.
+// the languages that are installed, sorted, without the default one
 struct AvailableLanguages{
 	string[] textFolders,voiceFolders;
 }
 AvailableLanguages availableLanguages;
-string shownTextFolder="local",shownVoiceFolder="local"; // the ones that are used (see initNTTData), also for maps (see maplanguage.d)
+string shownTextFolder,shownVoiceFolder; // the names of the ones that are used (not "local"), also for maps (see maplanguage.d)
 AvailableLanguages findLanguages(bool readFromWads){
-	import std.algorithm: sort;
-	import std.path: dirSeparator;
 	import std.uni: icmp;
-	bool[string] folders;
-	void handle(string path){
-		auto parts=path.findSplit(dirSeparator);
-		if(parts[0]!="extracted") return;
-		auto folder=parts[2].findSplit(dirSeparator);
-		if(folder[1].length&&icmp(folder[0],"local")!=0) folders[folder[0]]=true;
+	auto wads=languageWads(readFromWads);
+	string[] list(string prefix){
+		string[] result;
+		auto default_=localizedFolder(wads,"local",prefix);
+		foreach(ref wad;wads){
+			if(wad.prefix!=prefix) continue;
+			auto name=icmp(wad.folder,"local")==0?wad.suffix:wad.folder.pathSplitterLast;
+			if(localizedFolder(wads,name,prefix)!=default_&&!result.any!(other=>icmp(other,name)==0)) result~=name;
+		}
+		result.sort!((a,b)=>icmp(a,b)<0);
+		return result;
 	}
-	if(readFromWads){
-		enforce(!!wadManager);
-		static immutable char[4][2] extensions=["TEXT","SAMP"];
-		foreach(extension;extensions)
-			foreach(file;wadManager.byExt.get(extension,[])) handle(file);
-	}else{
-		import std.file: dirEntries, SpanMode, exists;
-		if(exists("extracted")) foreach(folder;dirEntries("extracted",SpanMode.shallow)) if(folder.isDir) handle(folder.name~dirSeparator);
-	}
-	AvailableLanguages result;
-	foreach(folder;folders.keys.sort!((a,b)=>icmp(a,b)<0)){
-		if(localizedFolder(readFromWads,folder,"lang_")) result.textFolders~=folder;
-		if(localizedFolder(readFromWads,folder,"sfx_")) result.voiceFolders~=folder;
-	}
-	return result;
+	return AvailableLanguages(list("lang_"),list("sfx_"));
 }
 
 string[char[4]] samps;
-// voiceFolder: folder in data/ whose sfx_*.wad provides the localized sounds (voices),
-// e.g. "Lokal" for the Polish dubbing. This only changes what the local player hears:
-// the game logic uses fixed reference durations for these sounds (see sounddurations.d).
+// voiceFolder: the language of the localized sounds (voices), e.g. "Lokal" for the Polish dubbing. This only changes what the
+// local player hears: the game logic uses fixed reference durations for these sounds (see sounddurations.d) and sampleExists.
 string[char[4]] makeSampByTag(bool readFromWads,string voiceFolder="local"){
+	import sounddurations: referenceSoundDuration;
+	import std.uni: icmp;
 	auto r=makeFileIndex(readFromWads,sampFolders,"SAMP",false);
+	size_t add(string language){
+		auto folder=localizedFolder(readFromWads,language,"sfx_");
+		if(!folder) return 0;
+		auto voices=makeFileIndex(readFromWads,[folder],"SAMP",false);
+		bool all=icmp(folder.dirName,buildPath("extracted","local","sfx_english"))==0; // (it can have been changed)
+		foreach(tag,file;voices) if(all||referenceSoundDuration(tag)!=-1) r[tag]=file; // (all players have to have the same samples)
+		return voices.length;
+	}
+	if(!add("local")) stderr.writeln("warning: no voices found in data/local (sfx_*.wad)");
 	if(voiceFolder!="local"){
-		auto folder=localizedFolder(readFromWads,voiceFolder,"sfx_");
-		auto voices=folder?makeFileIndex(readFromWads,[folder],"SAMP",false):null;
-		if(voices.length){
-			foreach(tag,file;voices) if(tag in r) r[tag]=file; // (all players have to have the same samples)
-			writeln("using voices from data/",voiceFolder," (",voices.length," samples)");
-		}else stderr.writeln("warning: no voices found in data/",voiceFolder,"/sfx_*.wad, using default voices");
+		if(auto number=add(voiceFolder)) writeln("using voices: ",voiceFolder," (",number," samples)");
+		else stderr.writeln("warning: no voices found for '",voiceFolder,"' (sfx_*.wad), using default voices");
 	}
 	// samp names flp1, flp2, flp3, flp4, flp5 appear in both pyro and comn. TODO: figure this out
 	r["5plf"]="extracted/sounds/SFX_.WAD!/comn.FLDR/flp5.SAMP";
 	return r;
 }
-
-immutable string[] textFolders=["extracted/local/lang_english/LANG.WAD!/ENGL.LANG",
-                                "extracted/local/langp3_english/LNG+.WAD!/addl.LANG"].fixPaths;
+// for the game logic: does not depend on the installed languages (the file can be missing in the one of this player)
+bool sampleExists(char[4] tag){
+	import sounddurations: referenceSoundDuration;
+	return referenceSoundDuration(tag)!=-1||(tag in samps)!is null;
+}
 
 // SCAR resources: images that are blended into the terrain textures (blood stains, scorch marks, cracks, ...)
 struct ScarImage{
@@ -377,20 +424,15 @@ ScarImage loadScar(string filename){
 }
 immutable(ScarImage)[char[4]] scarImages;
 
-immutable(string)[char[4]] texts; // (as shown, see --text-folder)
-immutable(string)[char[4]] referenceTexts; // of data/local: for everything that all players of a game have to agree on
-immutable string[] tipFolders=["extracted/local/lang_english/LANG.WAD!/ENGL.LANG/spit.FLDR"].fixPaths;
+// (as shown, in the language of the player. What all players of a game have to agree on is in referencetexts.d)
+immutable(string)[char[4]] texts;
 char[4][] tipTags;
-void makeTipIndex(bool readFromWads){
-	auto files=makeFileIndex(readFromWads,tipFolders,"TEXT",false);
+void makeTipIndex(bool readFromWads,const string[] folders){
+	auto files=makeFileIndex(readFromWads,folders.map!(folder=>buildPath(folder,"spit.FLDR")).filter!(folder=>readFromWads||folderExists(folder)).array,"TEXT",false);
 	tipTags=files.keys;
 	sort(tipTags);
 }
-immutable(string)[char[4]] makeTextByTag(bool readFromWads){
-	import text_;
-	// TODO: split into multiple tables to avoid duplicate tags
-	return makeByTag!loadText(readFromWads,textFolders,"TEXT",false);
-}
+private bool folderExists(string folder){ static import std.file; return std.file.exists(folder); }
 
 string randomWizardName(){ // random wizard names are in wnam.FLDR/rw00-49.TEXT
 	import std.random: uniform;
@@ -403,31 +445,12 @@ string randomWizardName(){ // random wizard names are in wnam.FLDR/rw00-49.TEXT
 	return "";
 }
 
-immutable string[] formTextFolders=["extracted/menus/MENU.WAD!", // ("TCP/IP", "IP:" of the form tcpi; the localized texts that follow take precedence)
-                                    "extracted/local/lang_english/LANG.WAD!/ENGL.LANG/menu.FLDR",
-                                    "extracted/local/langp3_english/LNG+.WAD!/addl.LANG"].fixPaths;
+immutable string[] formTextFolders=["extracted/menus/MENU.WAD!"].fixPaths; // ("TCP/IP", "IP:" of the form tcpi; the localized texts take precedence)
 immutable(string)[char[4]] formTexts;
-immutable(string)[char[4]] referenceFormTexts; // of data/local: for texts that are sent to other players
-immutable(string)[char[4]] makeFormTextByTag(bool readFromWads){
-	import text_;
-	// TODO: split into even more tables to avoid duplicate tags...
-	return makeByTag!loadText(readFromWads,formTextFolders,"TEXT",false);
-}
-
-immutable string[] mouseoverTextFolders=["extracted/local/lang_english/LANG.WAD!/ENGL.LANG/hlpt.FLDR"].fixPaths;
 immutable(string)[char[4]] mouseoverTexts;
-immutable(string)[char[4]] makeMouseoverTextByTag(bool readFromWads){
-	import text_;
-	return makeByTag!loadText(readFromWads,mouseoverTextFolders,"TEXT",true);
-}
 
-immutable string[] formIconFolders=["extracted/local/gfx_english/GFX_.WAD!",
-                                    "extracted/main/MAIN.WAD!/icon.FLDR"].fixPaths;
+immutable string[] formIconFolders=["extracted/main/MAIN.WAD!/icon.FLDR"].fixPaths;
 immutable(string)[char[4]] formIcons;
-immutable(string)[char[4]] makeFormIconByTag(bool readFromWads){
-	// TODO: split into even more tables to avoid duplicate tags...
-	return makeByTag!(x=>x)(readFromWads,formIconFolders,"ICON",false);
-}
 
 immutable string[] formTxtrFolders=["extracted/main/MAIN.WAD!/titl.FLDR"].fixPaths;
 immutable(string)[char[4]] formTxtrs;
@@ -446,7 +469,7 @@ immutable(Form)[char[4]] makeFormByTag(bool readFromWads){
 }
 
 
-// texts and pictures of another language (--text-folder), these replace the ones of data/local where they exist
+// the folders with the texts and pictures of a language
 struct LocalizedFolders{
 	string[] texts,formTexts,mouseoverTexts,formIcons;
 }
@@ -475,7 +498,7 @@ immutable(string)[char[4]] replaceByTag(alias load)(bool readFromWads,immutable(
 	return cast(immutable(string)[char[4]])result;
 }
 
-CodePage detectCodePage(bool readFromWads,const string[] textFolders=.textFolders){
+CodePage detectCodePage(bool readFromWads,const string[] textFolders){
 	import text_: CodePageDetector;
 	CodePageDetector detector;
 	foreach(tag,files;makeFileIndex!true(readFromWads,textFolders,"TEXT"))
@@ -483,27 +506,30 @@ CodePage detectCodePage(bool readFromWads,const string[] textFolders=.textFolder
 	return detector.codePage;
 }
 
+// textFolder, voiceFolder: names of languages (see languageWads), "local": the default one, voiceFolder empty: the one of the texts if it has voices
 void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=CodePage.automatic,string textFolder="local"){
 	import text_: loadText;
+	import translation: loadTranslations;
 	availableLanguages=findLanguages(readFromWads);
 	if(!textFolder.length) textFolder="local";
-	if(!voiceFolder.length) // (automatic: the voices of the language of the texts if it has any)
-		voiceFolder=textFolder!="local"&&localizedFolder(readFromWads,textFolder,"sfx_")?textFolder:"local";
-	shownTextFolder=textFolder;
-	shownVoiceFolder=voiceFolder;
+	if(!voiceFolder.length) voiceFolder=textFolder!="local"&&localizedFolder(readFromWads,textFolder,"sfx_")?textFolder:"local";
+	auto wads=languageWads(readFromWads);
+	auto defaultName=defaultLanguage(wads);
+	shownTextFolder=textFolder=="local"?defaultName:textFolder;
+	shownVoiceFolder=voiceFolder=="local"?defaultLanguageOf(wads,"sfx_"):voiceFolder; // (can be another one than defaultName)
+	// the texts of the default language, and the ones of the chosen language, which replace them where they exist
+	auto defaults=localizedFolders(readFromWads,"local");
 	LocalizedFolders localized;
 	if(textFolder!="local"){
 		localized=localizedFolders(readFromWads,textFolder);
-		if(auto lang=localizedFolder(readFromWads,textFolder,"lang_")){ // (e.g. "extracted/Deutsch/lang_german/LANG.WAD!": "german")
-			import translation: loadTranslations;
-			loadTranslations(textFolder,lang.dirName.baseName["lang_".length..$]);
-		}
-		if(localized.texts.length) writeln("using texts from data/",textFolder);
-		else stderr.writeln("warning: no texts found in data/",textFolder,"/lang_*.wad, using default texts");
+		if(localized.texts.length) writeln("using texts: ",textFolder);
+		else stderr.writeln("warning: no texts found for '",textFolder,"' (lang_*.wad), using default texts");
 	}
-	// (before the texts are loaded, the ones of data/local do not depend on the other language)
-	codePage=page!=CodePage.automatic&&!localized.texts.length?page:detectCodePage(readFromWads);
-	referenceCodePage=codePage;
+	if(!defaults.texts.length) stderr.writeln("warning: no texts found in data/local (lang_*.wad)");
+	auto textLanguage=localized.texts.length?textFolder:"local";
+	if(auto lang=localizedFolder(readFromWads,textLanguage,"lang_")) // (e.g. "extracted/local/Deutsch/lang_german/LANG.WAD!": "Deutsch", "german")
+		loadTranslations(textLanguage=="local"?defaultName:textFolder,lang.dirName.baseName["lang_".length..$]);
+	codePage=page!=CodePage.automatic&&!localized.texts.length?page:detectCodePage(readFromWads,defaults.texts);
 	auto shownCodePage=page!=CodePage.automatic?page:localized.texts.length?detectCodePage(readFromWads,localized.texts):codePage;
 	bldgs=makeBldgByTag(readFromWads);
 	bldgTags=makeBldgTags();
@@ -526,16 +552,18 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	ssets=makeSsetByTag(readFromWads);
 	samps=makeSampByTag(readFromWads,voiceFolder);
 
-	referenceTexts=makeTextByTag(readFromWads);
 	scarImages=makeByTag!loadScar(readFromWads,["extracted"],"SCAR",false);
-	makeTipIndex(readFromWads);
-	referenceFormTexts=formTexts=makeFormTextByTag(readFromWads);
-	mouseoverTexts=makeMouseoverTextByTag(readFromWads);
+	makeTipIndex(readFromWads,defaults.texts);
+	// TODO: split into multiple tables to avoid duplicate tags
+	texts=makeByTag!loadText(readFromWads,defaults.texts,"TEXT",false);
+	formTexts=makeByTag!loadText(readFromWads,formTextFolders~defaults.formTexts,"TEXT",false);
+	mouseoverTexts=makeByTag!loadText(readFromWads,defaults.mouseoverTexts,"TEXT",false);
+	formIcons=makeByTag!(x=>x)(readFromWads,defaults.formIcons~formIconFolders,"ICON",false);
 	codePage=shownCodePage;
-	texts=replaceByTag!loadText(readFromWads,referenceTexts,localized.texts,"TEXT");
+	texts=replaceByTag!loadText(readFromWads,texts,localized.texts,"TEXT");
 	formTexts=replaceByTag!loadText(readFromWads,formTexts,localized.formTexts,"TEXT");
 	mouseoverTexts=replaceByTag!loadText(readFromWads,mouseoverTexts,localized.mouseoverTexts,"TEXT");
-	formIcons=replaceByTag!(x=>x)(readFromWads,makeFormIconByTag(readFromWads),localized.formIcons,"ICON");
+	formIcons=replaceByTag!(x=>x)(readFromWads,formIcons,localized.formIcons,"ICON");
 	formTxtrs=makeFormTxtrByTag(readFromWads);
 	forms=makeFormByTag(readFromWads);
 	import engineoptions: addEngineOptionsForms;

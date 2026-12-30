@@ -2595,11 +2595,15 @@ final class SacScene: Scene{
 		static immutable string[] texts=[FormFilterMode.sharpBilinear: "Sharp",FormFilterMode.nearest: "Nearest",FormFilterMode.linear: "Linear"];
 		return translated(texts[filter]);
 	}
-	// languages: the folders in data that have texts or voices (see findLanguages)
+	// languages: the ones that have texts or voices (see findLanguages)
 	static string[] textFolderChoices(){ return "local"~availableLanguages.textFolders; }
 	static string[] voiceFolderChoices(){ return ["","local"]~availableLanguages.voiceFolders; }
 	static string languageText(string folder){
-		return folder==""?translated("Automatic"):folder=="local"?translated("Default"):folder;
+		import std.uni: asCapitalized, toLower;
+		import std.conv: to;
+		if(folder=="") return translated("Automatic");
+		if(folder=="local") return translated("Default");
+		return folder==folder.toLower?folder.asCapitalized.to!string:folder; // (e.g. "german")
 	}
 	static string nextLanguage(string[] choices,string folder){ // (the first one if folder is not installed)
 		import std.uni: icmp;
@@ -6303,7 +6307,7 @@ final class SacScene: Scene{
 			default: break;
 		}
 	}
-	// Observe (losn): the player keeps watching the game, everybody is told (plob, "<name> is now an observer.")
+	// Observe (losn): the player keeps watching the game, everybody is told (plob, "<name> is now observing.")
 	// (sent as observer chat, outside of the game state: the host checks it and puts in the name of the player)
 	void observeAfterDefeat(){
 		closeEndForm();
@@ -6312,8 +6316,7 @@ final class SacScene: Scene{
 		if(!network.players[network.me].settings.observerChat) return; // (the host would refuse it)
 		auto name=network.players[network.me].settings.name;
 		if(!name.length) name="Anonymous";
-		import nttData: referenceFormTexts;
-		auto text=referenceFormTexts.get("bolp","is now an observer."); // (sent to the others)
+		auto text="is now observing."; // (sent to the others)
 		auto chatMessage=makeChatMessage!DagonBackend(controller.controlledSlot,-1,ChatMessageType.observer,name,text,state.current.frame);
 		controller.addCommand(Command!DagonBackend(-1,move(chatMessage)));
 	}

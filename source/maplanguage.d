@@ -4,7 +4,8 @@
 
 // Maps in other languages: the texts, voices and the loading picture of a map (e.g. of a campaign mission) are in the map file. A
 // language (see nttData.findLanguages) can have its own version of a map, with the same name and folder as in maps/, for example
-// data/Deutsch/maps/Campaign/Sacrifice/(ch01).scp. The game always loads the map in maps/, which has to be the same for all players:
+// data/local/Deutsch/maps/Campaign/Sacrifice/(ch01).scp (or data/Deutsch/maps/..., for a data/local/lang_german.wad it is
+// data/local/german/maps/...). The game always loads the map in maps/, which has to be the same for all players:
 // only what is shown and heard is from the other version, and what it does not have is from the map in maps/.
 module maplanguage;
 
@@ -14,7 +15,7 @@ import nttData: shownTextFolder, shownVoiceFolder;
 
 // the version of a map in the language: null if there is none
 string localizedMap(string path,string language){
-	if(!language.length||language=="local"||!isScpFilename(path)) return null;
+	if(!language.length||!isScpFilename(path)) return null;
 	import std.array: array;
 	import std.uni: icmp;
 	auto parts=pathSplitter(path.replace("\\","/")).array;
@@ -24,7 +25,9 @@ string localizedMap(string path,string language){
 	// (maps that are kept for recordings or received from other players have their hash in the name, e.g. "name.01234567.scp")
 	auto name=parts[$-1].stripExtension, hash=name.extension;
 	if(hash.length==9&&hash[1..$].all!(c=>'0'<=c&&c<='9'||'a'<=c&&c<='f')) parts[$-1]=name.stripExtension~parts[$-1].extension;
-	return findFileIgnoringCase(["data"]~pathSplitter(language).array~["maps"]~parts);
+	parts=pathSplitter(language).array~["maps"]~parts;
+	if(auto result=findFileIgnoringCase(["data","local"]~parts)) return result;
+	return findFileIgnoringCase(["data"]~parts);
 }
 
 private struct LocalizedMap{
@@ -71,8 +74,8 @@ void findMapLanguage(string path,string mapFolder,string trigName){
 	}
 	auto language=MapLanguage(find(shownTextFolder),find(shownVoiceFolder));
 	mapLanguages[mapFolder]=language;
-	if(language.texts) writeln("using texts of the map from data/",shownTextFolder);
-	if(language.voices) writeln("using voices of the map from data/",shownVoiceFolder);
+	if(language.texts) writeln("using texts of the map: ",shownTextFolder);
+	if(language.voices) writeln("using voices of the map: ",shownVoiceFolder);
 }
 private string shownFile(string mapFolder,LocalizedMap* map,string[] file...){
 	if(map){

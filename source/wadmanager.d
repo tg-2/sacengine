@@ -25,11 +25,13 @@ class WadManager{
 			enforce(wad.startsWith(dataDir));
 			auto directory=buildPath("extracted",relativePath(absolutePath(wad[0..$-".wad".length]),absolutePath(dataDir)));
 			auto folder=relativePath(absolutePath(wad),absolutePath(dataDir)).pathSplitter.front;
-			bool required=folder==wad.baseName||icmp(folder,"local")==0;
+			auto name=wad.baseName;
+			bool isLanguage=["lang_","langp3_","sfx_","gfx_"].any!(prefix=>name.length>prefix.length&&icmp(name[0..prefix.length],prefix)==0);
+			bool required=!isLanguage&&(folder==name||icmp(folder,"local")==0);
 			try indexWAD(wad,directory);
 			catch(Exception e){
 				if(required) throw e;
-				stderr.writeln("\nwarning: ",e.msg); // (another language, the game also works without it)
+				stderr.writeln("\nwarning: ",e.msg); // (it can be one of several languages)
 			}
 			write(".");
 			stdout.flush();

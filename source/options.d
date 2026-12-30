@@ -79,8 +79,8 @@ struct Options{
 	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
 	CodePage codePage=CodePage.automatic; // of the texts and fonts of the game (--code-page=auto|1250|1251|1252; auto: detected from the texts)
-	string textFolder="local"; // folder in data/ with the localized texts that are shown, e.g. "Deutsch" (--text-folder)
-	string voiceFolder=""; // folder in data/ with the localized voices, e.g. "Lokal" (Polish); empty: the ones of textFolder if it has any
+	string textFolder="local"; // language of the texts that are shown, e.g. "german" or the name of its folder (see nttData.languageWads), "local": the default one (--text-folder)
+	string voiceFolder=""; // language of the voices, e.g. "Lokal" (Polish); empty: the one of textFolder if it has any (--voice-folder)
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)

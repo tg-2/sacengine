@@ -64,7 +64,7 @@ enum CodePage{
 	windows1252=1252,
 }
 __gshared CodePage codePage=CodePage.windows1252;
-__gshared CodePage referenceCodePage=CodePage.windows1252; // (does not depend on --text-folder: for sizes in the game state)
+enum referenceCodePage=CodePage.windows1252; // (for sizes in the game state, which do not depend on the language of the player)
 private auto withCodePage(alias dg,T...)(CodePage page,T args){
 	import std.encoding: Windows1250Char, Windows1251Char, Windows1252Char;
 	final switch(page){

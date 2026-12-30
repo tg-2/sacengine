@@ -296,7 +296,9 @@ final class AudioBackend(B){
 		if(sound in buffers) return buffers[sound];
 		import frameprof: timeLoad, LoadKind;
 		auto timer=timeLoad(LoadKind.sound,sound[]);
-		auto samp=loadSAMP(samps[sound]);
+		import sounddurations: referenceSoundDuration;
+		auto file=sound in samps; // (null: a voice that is not installed, it is still part of the game state, see nttData.sampleExists)
+		auto samp=file?loadSAMP(*file):silentSamp(referenceSoundDuration(sound),updateFPS);
 		auto duration=sampDuration(samp,updateFPS);
 		return buffers[sound]=BufferWithDuration(makeBuffer(samp),duration,distanceScale(samp));
 	}
