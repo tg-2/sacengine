@@ -124,6 +124,8 @@ SacMap!B loadSacMap(B)(string filename,ubyte[]* mapData=null){
 		}
 	}
 	auto mapFolder=dirName(levlName);
+	import maplanguage: findMapLanguage;
+	findMapLanguage(filename,mapFolder,trigName);
 	loadingStatus.mapFolder=mapFolder; // (loading screen picture, description and sample)
 	loadingYield(true); // (draw the loading screen with the empty bar once before loading the map)
 	loadingStep(1,4);

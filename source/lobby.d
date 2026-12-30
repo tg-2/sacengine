@@ -651,6 +651,13 @@ MapInfo readMapInfo(string map){
 		if(authData.length) result.author=parseText(authData).strip;
 		if(descData.length) result.description=parseText(descData).strip;
 		result.valid=true;
+		import maplanguage: localizedMap;
+		import nttData: shownTextFolder;
+		if(auto localized=localizedMap(map,shownTextFolder)) if(localized!=map){
+			auto info=readMapInfo(localized);
+			if(info.author.length) result.author=info.author;
+			if(info.description.length) result.description=info.description;
+		}
 	}catch(Exception e){
 		stderr.writeln("warning: failed to read the map ",map," (",e.msg,")");
 	}
@@ -2518,6 +2525,10 @@ class Lobby(B){
 		if(campaign&&!network){
 			import campaign: initCampaignGame;
 			initCampaignGame(campaign,map,gameInit);
+		}
+		if(!network){ // (otherwise the players can have different languages)
+			import maplanguage: localizedSpeechDurations;
+			gameInit.speechDurations=localizedSpeechDurations(map.mapFolder);
 		}
 		foreach(i,ref lobbySlot;data.slots.data){
 			if(i<data.gameSlots&&gameInit.slots[i].wizardIndex!=-1) continue;

@@ -8,7 +8,7 @@ import std.math: isNaN;
 import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
-import trig_state: genericSpeechSample;
+import trig_state: shownSpeechSample;
 import util;
 
 enum Theme{
@@ -338,7 +338,7 @@ final class AudioBackend(B){
 	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,bool attached=false){
 		string filename=null;
 		if(kind<2){
-			filename=genericSpeechSample(sample,mapFolder);
+			filename=shownSpeechSample(sample,mapFolder);
 			if(!filename.length) return;
 		}else if(sample !in samps) return;
 		auto source=makeSource();
@@ -427,7 +427,7 @@ final class AudioBackend(B){
 		}
 	}
 	void playTriggerSample(char[4] sample,string mapFolder){
-		auto filename=genericSpeechSample(sample,mapFolder);
+		auto filename=shownSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		auto source=makeSource();
 		if(!source.valid) return;
@@ -466,7 +466,7 @@ final class AudioBackend(B){
 	void playHistorySample(char[4] sample,string mapFolder){
 		stopHistorySample();
 		if(!device) return;
-		auto filename=genericSpeechSample(sample,mapFolder);
+		auto filename=shownSpeechSample(sample,mapFolder);
 		if(!filename.length) return;
 		historySampleSource=makeSource();
 		if(!historySampleSource.valid) return;

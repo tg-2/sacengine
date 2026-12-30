@@ -7178,8 +7178,10 @@ struct Renderer(B){
 		auto triggers=state.triggers;
 		foreach_reverse(i,offset;triggers.variableOffsets){
 			if(offset>value) continue;
-			auto text=triggers.variableNames[i];
-			if(triggers.variablePerSide[i]) text=text[6..$]; // (without "[SIDE]")
+			import maplanguage: shownVariableName;
+			import std.uni: asUpperCase;
+			auto text=shownVariableName(state.map.mapFolder,i,triggers.variableNames);
+			if(text.asUpperCase.startsWith("[SIDE]")) text=text[6..$];
 			else if(text.startsWith("[CAMPAIGN]")) text=text[10..$];
 			if(text.length==4){
 				auto localized=resolveTriggerText(cast(char[4])text[0..4],state.map.mapFolder,"TVAR.FLDR");

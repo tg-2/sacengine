@@ -1245,6 +1245,11 @@ void serialize(alias sink,B)(ref GameInit!B.Campaign campaign){ serializeStruct!
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==GameInit!B.Campaign)){ deserializeStruct(result,state,data); }
 void serialize(alias sink,B)(ref GameInit!B.CampaignVariable variable){ serializeStruct!sink(variable); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==GameInit!B.CampaignVariable)){ deserializeStruct(result,state,data); }
+import maplanguage: SpeechDuration, SpeechDurations;
+void serialize(alias sink)(ref SpeechDuration duration){ serializeStruct!sink(duration); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==SpeechDuration)){ deserializeStruct(result,state,data); }
+void serialize(alias sink)(ref SpeechDurations durations){ serializeStruct!sink(durations); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==SpeechDurations)){ deserializeStruct(result,state,data); }
 void serialize(alias sink,B)(ref GameInit!B.StanceSetting stanceSetting){ serializeStruct!sink(stanceSetting); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==GameInit!B.StanceSetting)){ deserializeStruct(result,state,data); }
 
