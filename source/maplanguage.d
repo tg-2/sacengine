@@ -4,9 +4,9 @@
 
 // Maps in other languages: the texts, voices and the loading picture of a map (e.g. of a campaign mission) are in the map file. A
 // language (see nttData.findLanguages) can have its own version of a map, with the same name and folder as in maps/, for example
-// data/local/Deutsch/maps/Campaign/Sacrifice/(ch01).scp (or data/Deutsch/maps/..., for a data/local/lang_german.wad it is
-// data/local/german/maps/...). The game always loads the map in maps/, which has to be the same for all players:
-// only what is shown and heard is from the other version, and what it does not have is from the map in maps/.
+// maps/Deutsch/Campaign/Sacrifice/(ch01).scp for maps/Campaign/Sacrifice/(ch01).scp and the language files in data/local/Deutsch
+// (maps/german/... for data/local/lang_german.wad). The game always loads the map without the language, which has to be the same for
+// all players: only what is shown and heard is from the other version, and what it does not have is from the map itself.
 module maplanguage;
 
 import std.algorithm, std.path, std.stdio, std.exception, std.string;
@@ -25,9 +25,24 @@ string localizedMap(string path,string language){
 	// (maps that are kept for recordings or received from other players have their hash in the name, e.g. "name.01234567.scp")
 	auto name=parts[$-1].stripExtension, hash=name.extension;
 	if(hash.length==9&&hash[1..$].all!(c=>'0'<=c&&c<='9'||'a'<=c&&c<='f')) parts[$-1]=name.stripExtension~parts[$-1].extension;
-	parts=pathSplitter(language).array~["maps"]~parts;
-	if(auto result=findFileIgnoringCase(["data","local"]~parts)) return result;
-	return findFileIgnoringCase(["data"]~parts);
+	return findFileIgnoringCase(["maps"]~pathSplitter(language).array~parts);
+}
+
+// all maps in maps/ and its folders, without the ones that are versions of another one in a language: maps/<language>/<name> if there
+// is maps/<name> (the languages are not known yet when this is called)
+string[] mapsWithoutLanguages(){
+	import std.array: array, join;
+	import std.file: dirEntries, SpanMode, exists, isDir;
+	import std.uni: toLower;
+	if(!exists("maps")||!isDir("maps")) return null;
+	auto files=dirEntries("maps",SpanMode.depth).filter!(entry=>entry.isFile&&isScpFilename(entry.name)).map!(entry=>cast(string)entry.name).array;
+	static string key(string[] parts){ return parts.join("/").toLower; }
+	bool[string] known;
+	foreach(file;files) known[key(pathSplitter(file).array[1..$])]=true;
+	return files.filter!((file){
+		auto parts=pathSplitter(file).array;
+		return parts.length<3||key(parts[2..$]) !in known;
+	}).array;
 }
 
 private struct LocalizedMap{

@@ -500,15 +500,11 @@ bool skipMainMenu(ref Options options){
 
 // map of a tutorial of the original (Maps/Tutorial/(TU01).SCP etc.), searched in maps/ ignoring case, null if missing
 string tutorialMap(int number){
-	import std.file: exists, isDir, dirEntries, SpanMode;
+	import maplanguage: mapsWithoutLanguages;
 	import std.path: baseName;
 	import std.uni: toLower;
 	auto name=text("(tu0",number,").scp");
-	if(!exists("maps")||!isDir("maps")) return null;
-	foreach(entry;dirEntries("maps",SpanMode.depth)){
-		if(entry.isFile&&entry.name.baseName.toLower==name)
-			return entry.name;
-	}
+	foreach(map;mapsWithoutLanguages()) if(map.baseName.toLower==name) return map;
 	return null;
 }
 
@@ -538,8 +534,8 @@ int finalizeSettings(ref Options options,bool mainMenu=false){
 	}else options.spellbook=defaultSpells[options.god];
 
 	if(options.map==""&&!options.noMap&&options.joinIP==""&&!mainMenu&&!options.lobby){
-		import std.file:dirEntries,SpanMode;
-		if(auto r=pickMap(dirEntries("maps","*.scp",SpanMode.depth).map!(x=>cast(string)x).array,options))
+		import maplanguage: mapsWithoutLanguages;
+		if(auto r=pickMap(mapsWithoutLanguages(),options))
 			return r;
 	}
 	if(options.noMap&&options.host){
