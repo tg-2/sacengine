@@ -33,6 +33,26 @@ string loadText(string filename){
 	return parseText(readFile(filename));
 }
 
+// writes a text of the game to buf, with args in place of its %s and %d, in this order (like formattedWrite, buf is advanced).
+// The text is from a file: placeholders without an argument and arguments without a placeholder are left out.
+void formatText(T...)(ref char[] buf,scope const(char)[] text,T args){
+	import std.format: formattedWrite;
+	void put(char c){ if(buf.length){ buf[0]=c; buf=buf[1..$]; } }
+	size_t next=0;
+	for(size_t i=0;i<text.length;i++){
+		if(text[i]!='%'||i+1==text.length){ put(text[i]); continue; }
+		switch(text[++i]){
+			case 's','d','i','u':
+				static foreach(k;0..T.length)
+					if(next==k) buf.formattedWrite!"%s"(args[k]);
+				next++;
+				break;
+			case '%': put('%'); break;
+			default: put('%'); put(text[i]); break;
+		}
+	}
+}
+
 // the code page of the texts of a localized version of the game. The western languages use the same letters in 1252 and 1250,
 // the Polish ones that are not letters in 1252 (e.g. l with stroke is a superscript 3) do not follow a letter there. In 1251,
 // the letters are the bytes from 0xC0.
