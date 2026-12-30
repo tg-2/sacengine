@@ -834,6 +834,8 @@ final class SacScene: Scene{
 	void enableMenu(){
 		if(mouse.menuMode) return;
 		stopMoving();
+		hideXmenu();
+		if(mouse.status.among(MouseStatus.icon,MouseStatus.rectangleSelect)) mouse.status=MouseStatus.standard; // original: 0x451d10
 		oldMouseVisible=mouse.visible;
 		mouse.visible=true;
 		fpview.active=false;
