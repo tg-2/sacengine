@@ -1807,6 +1807,7 @@ class Lobby(B){
 			B.lobbyChat(translated("/bots [n] [shiny|warlord], /swap name name (or numbers of slots),"));
 			B.lobbyChat(translated("/observe name, /open, /close (the open slots), /start,"));
 			B.lobbyChat(translated("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,"));
+			B.lobbyChat(translated("/slaughter n, /domination n, /soulharvest n,"));
 			B.lobbyChat(translated("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,"));
 			B.lobbyChat(translated("/aidamage x, /friendlydamage x, /gibchance x,"));
 			B.lobbyChat(translated("switches (on, off, or nothing to switch): /randomaltar, /randomgods,"));
@@ -1866,7 +1867,7 @@ class Lobby(B){
 	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
 	// "/bots n shiny|warlord" (number of computer players, without n: in all open slots), "/swap name name" (their slots),
 	// "/observe name" (or plays again), "/start", "/map name", "/shuffle" (the slots),
-	// "/mode" (game type), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
+	// "/mode" (game type), "/slaughter n", "/domination n", "/soulharvest n" (short for "/mode slaughter n" etc.), "/souls n", "/level n", "/minlevel n", "/maxlevel n" (of all wizards),
 	// "/xp x" (experience rate), "/aidamage x", "/friendlydamage x", "/gibchance x", and switches (no argument: the other value), the other
 	// players propose the command to the host instead (the command is checked here, the map only by the host)
 	// returns 0: not a setting command, 1: action to send, -1: not sent (the line saying why is shown)
@@ -1981,6 +1982,7 @@ class Lobby(B){
 		}
 		auto settings=data.settings;
 		auto flag=switchOf(settings,toLower(command[0]));
+		auto isGameModeCommand=isCommand("/slaughter","/domination","/soulharvest");
 		if(flag){
 			switch(toLower(rest)){
 				case "": *flag=!*flag; break;
@@ -1990,8 +1992,12 @@ class Lobby(B){
 					B.lobbyChat(translated("Usage: %s [on|off]",command[0]));
 					return -1;
 			}
-		}else if(isCommand("/mode")){
-			auto words=rest.findSplit(" ");
+		}else if(isCommand("/mode")||isGameModeCommand){
+			auto words=(isGameModeCommand?text[1..$]:rest).findSplit(" "); // (the names of these commands are those of the game types)
+			void usage(){
+				if(isGameModeCommand) B.lobbyChat(translated("Usage: %s [number]",command[0]));
+				else B.lobbyChat(translated("Usage: /mode skirmish|slaughter n|domination n|harvest n"));
+			}
 			GameMode mode;
 			switch(toLower(words[0])){
 				case "skirmish": mode=GameMode.skirmish; break;
@@ -1999,7 +2005,7 @@ class Lobby(B){
 				case "domination": mode=GameMode.domination; break;
 				case "harvest","soulharvest": mode=GameMode.soulHarvest; break;
 				default:
-					B.lobbyChat(translated("Usage: /mode skirmish|slaughter n|domination n|harvest n"));
+					usage();
 					return -1;
 			}
 			if(settings.gameMode==GameMode.scenario){
@@ -2010,10 +2016,10 @@ class Lobby(B){
 			if(words[2].strip.length){
 				try settings.gameModeParam=to!int(words[2].strip);
 				catch(Exception e){
-					B.lobbyChat(translated("Usage: /mode skirmish|slaughter n|domination n|harvest n"));
+					usage();
 					return -1;
 				}
-			}
+			}else if(mode!=GameMode.skirmish&&settings.gameModeParam<=0) settings.gameModeParam=10; // (as in the game settings form)
 		}else if(isCommand("/souls","/level","/minlevel","/maxlevel")){
 			int value;
 			try value=to!int(rest);
@@ -2062,6 +2068,7 @@ class Lobby(B){
 			else put(sformat(buffer[]," %g",value));
 		}
 		if(flag) put(*flag?" on":" off"); // (none of the switches is limited)
+		else if(isGameModeCommand) putNumber(settings.gameModeParam);
 		else if(isCommand("/mode")){
 			final switch(settings.gameMode) with(GameMode){
 				case scenario: break; // (see above)
