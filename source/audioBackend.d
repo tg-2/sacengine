@@ -518,6 +518,12 @@ final class AudioBackend(B){
 		}
 		dialogQueue.push(DialogSound(sound,priority));
 	}
+	void dropQueuedAdvisorSounds(){ // (what is already playing goes on)
+		foreach(_;0..dialogQueue.last-dialogQueue.first){
+			auto sound=dialogQueue.removeFront();
+			if(sound.priority<DialogPriority.advisorAnnoy) dialogQueue.push(sound);
+		}
+	}
 
 	struct Sound0{
 		Source source;

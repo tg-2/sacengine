@@ -5754,6 +5754,7 @@ final class SacScene: Scene{
 		updateHUD(dt);
 		if(!state) mouse.frame+=1;
 
+		if(state) updateAdvisorCinematics();
 		if(state&&camera.target){
 			if(auto wizard=state.current.getWizard(camera.target))
 				stateAdvisorHelpSpeech(wizard);
@@ -5786,15 +5787,26 @@ final class SacScene: Scene{
 		static assert(updateFPS%2==0);
 		enum altarBeingDesecratedCooldownFrames=updateFPS/2;
 		int altarBeingDesecratedCooldown=-1;
+		int lastCinematicsFrame=-1;
 	}
 	AdvisorCooldowns advisorCooldowns;
+
+	// original (0x472b80): the advisor is silent during cinematics, and does not report afterwards what happened in them
+	private void updateAdvisorCinematics(){
+		if(!state.current.trig.cinematics) return;
+		advisorCooldowns.lastCinematicsFrame=state.current.frame;
+		if(audio) audio.dropQueuedAdvisorSounds();
+	}
+	private bool advisorReports(int trigger,int cooldownFrames){
+		return trigger>advisorCooldowns.lastCinematicsFrame&&trigger<=int.max-cooldownFrames&&trigger+cooldownFrames>=state.current.frame;
+	}
 
 	private void manalithDestroyedImpl(B)(WizardInfo!B* wizard){
 		auto trigger=wizard.lastManalithDestroyedFrame;
 		int cooldown=advisorCooldowns.allManalithsDestroyedCooldown;
 		scope(exit) advisorCooldowns.allManalithsDestroyedCooldown=cooldown;
 		auto cooldownFrames=advisorCooldowns.allManalithsDestroyedCooldownFrames;
-		if(trigger<=int.max-cooldownFrames&&trigger+cooldownFrames>=state.current.frame){
+		if(advisorReports(trigger,cooldownFrames)){
 			if(cooldown<state.current.frame){
 				bool hasManalith=false;
 				state.current.eachBuilding!((ref bldg,state,renderSide,hasManalith){
@@ -5817,7 +5829,7 @@ final class SacScene: Scene{
 		int cooldown=advisorCooldowns.allManahoarsSlaughteredCooldown;
 		scope(exit) advisorCooldowns.allManahoarsSlaughteredCooldown=cooldown;
 		auto cooldownFrames=advisorCooldowns.allManahoarsSlaughteredCooldownFrames;
-		if(trigger<=int.max-cooldownFrames&&trigger+cooldownFrames>=state.current.frame){
+		if(advisorReports(trigger,cooldownFrames)){
 			if(cooldown<state.current.frame){
 				bool hasManahoar=false;
 				state.current.eachMovingOf!((ref obj,state,renderSide,hasManahoar){
@@ -5836,7 +5848,7 @@ final class SacScene: Scene{
 	}
 
 	private void stateAdvisorHelpSpeechImpl(AdvisorHelpSound sound,DialogPriority priority,ref int cooldown,int cooldownFrames,int trigger){
-		if(trigger<=int.max-cooldownFrames&&trigger+cooldownFrames>=state.current.frame){
+		if(advisorReports(trigger,cooldownFrames)){
 			if(cooldown<state.current.frame){
 				if(audio) audio.queueDialogSound(sound,priority);
 			}
@@ -5845,7 +5857,7 @@ final class SacScene: Scene{
 	}
 
 	void stateAdvisorHelpSpeech(B)(WizardInfo!B* wizard){
-		if(!options.advisorHelpSpeech) return;
+		if(!options.advisorHelpSpeech||state.current.trig.cinematics) return;
 		with(AdvisorHelpSound) with(DialogPriority) with(advisorCooldowns){
 			stateAdvisorHelpSpeechImpl(buildingUnderAttack,advisorCrucial,buildingUnderAttackCooldown,buildingUnderAttackCooldownFrames,wizard.lastBuildingDamageFrame);
 			manalithDestroyedImpl(wizard);
@@ -6355,6 +6367,7 @@ final class SacScene: Scene{
 	void restartGame(){
 		closeEndForm();
 		gameEnded=false;
+		advisorCooldowns=AdvisorCooldowns.init;
 		screenFade=0.0f;
 		setListenerGain(1.0f);
 		if(audio) audio.restartTheme(Theme.normal);
