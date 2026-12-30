@@ -4066,6 +4066,7 @@ struct Renderer(B){
 			if(state.fogOfWar3d&&info.renderSide!=obj.side&&!state.positionVisibleToSide(info.renderSide,obj.position)) return;
 			auto speechStyle=speech is null?TriggerSpeechStyle.none:speech.style;
 			if(state.trig.cinematics&&speechStyle==TriggerSpeechStyle.none) return; // original: cinematics hide status arrows and bars, but not speech bubbles (0x4534e5, 0x459cab, 0x459cba)
+			if(speechStyle==TriggerSpeechStyle.none&&(obj.sacObject.behaviorFlags&0x80)) return; // original: familiar and Zyzyx, they only have speech bubbles (0x459c60)
 			auto isBlinking=obj.notificationState.isBlinkingForSide(obj.side,info.renderSide,state);
 			auto color=speechStyle!=TriggerSpeechStyle.none?Color4f(1.0f,1.0f,1.0f,1.0f):isBlinking?Color4f(1.0f,0.0f,0.0f,1.0f):state.sides.sideColor(obj.side);
 			// TODO: how is this actually supposed to work?
