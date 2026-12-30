@@ -56,7 +56,7 @@ string[string] parseTranslations(string data,scope void delegate(string line,str
 	return result;
 }
 
-// names: of the folder in data/, or the name in lang_<name>.wad (the first one that has a file)
+// names: of the language (e.g. of its folder), or the name in lang_<name>.wad (the first one that has a file)
 void loadTranslations(string[] names...){
 	import std.stdio: stderr;
 	import std.file: readText;

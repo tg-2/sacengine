@@ -2705,7 +2705,7 @@ struct WizardInfos(B){
 		return &wizards[index];
 	}
 }
-// (as shown: wizards that are named after their type have the name of data/local in the game state)
+// (as shown: wizards that are named after their type have the name from referencetexts.d in the game state)
 string shownName(B)(ref WizardInfo!B wiz,SacObject!B sacObject){
 	return wiz.name.length&&wiz.name!=sacObject.referenceName?wiz.name:sacObject.name;
 }
@@ -36131,7 +36131,7 @@ bool soundObjectPosition(B)(int object,ref Vector3f position,ObjectState!B state
 	return true;
 }
 int addSoundEvent(B)(char[4] sample,int side,int object,Vector3f position,float gain,SoundEventFlags flags,ObjectState!B state,Vector3f end=Vector3f(0.0f,0.0f,0.0f)){
-	if(sample!in samps) return 0;
+	if(!sampleExists(sample)) return 0;
 	auto duration=flags&SoundEventFlags.loop?int.max:getSoundDuration(sample,state);
 	if(duration<=0) return 0;
 	if(object) soundObjectPosition(object,position,state);

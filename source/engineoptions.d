@@ -61,7 +61,7 @@ static immutable EngineOption[] engineOptions=[
 	{"~syf",EngineOptionKind.slider,"Window scroll Y","Speed of vertical window scrolling (--window-scroll-y-factor)."},
 	{"~ffl",EngineOptionKind.cycle,"Menu filter","How menus and the HUD are scaled to the screen: Sharp, Nearest or Linear (--form-filter)."},
 	{"~smr",EngineOptionKind.cycle,"Shadow resolution","Resolution of the shadow maps (--shadow-map-resolution)."},
-	{"~lng",EngineOptionKind.cycle,"Language","Language of the texts, from the folders in data. Used after a restart (--text-folder)."},
+	{"~lng",EngineOptionKind.cycle,"Language","Language of the texts, from the installed language files. Used after a restart (--text-folder)."},
 	{"~voi",EngineOptionKind.cycle,"Voices","Language of the voices; Automatic: as the texts if there are any. Used after a restart (--voice-folder)."},
 ];
 

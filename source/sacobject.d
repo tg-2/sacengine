@@ -6,6 +6,7 @@ import dlib.math, dlib.image.color;
 import util;
 import mrmm, _3dsm, txtr, saxs, sxsk, widg, data_;
 import animations, ntts, nttData, spells, sacspell, bldg, sset;
+import referencetexts: referenceNameOf;
 static import frameprof;
 import stats;
 import std.typecons: Tuple, tuple;
@@ -30,7 +31,7 @@ final class SacObject(B){
 	char[4] tag;
 	char[4] nttTag;
 	string name;
-	string referenceName; // (does not depend on --text-folder)
+	string referenceName; // (does not depend on the language of the player, see referencetexts.d)
 	int[RenderMode.max+1] stateIndex=-1;
 	B.Mesh[][] meshes;
 	B.Texture[] textures;
@@ -601,7 +602,7 @@ final class SacObject(B){
 		this.tag=tag;
 		this.nttTag=nttTag;
 		this.name=texts.get(nttTag,"");
-		this.referenceName=referenceTexts.get(nttTag,"");
+		this.referenceName=referenceNameOf(nttTag);
 		cre8=nttTag in cre8s;
 		wizd=nttTag in wizds;
 		strc=nttTag in strcs;
