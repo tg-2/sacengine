@@ -4415,6 +4415,12 @@ struct AirShield(B){
 		int frame=0;
 	}
 	Array!Particle particles;
+	float particleScale=0.0f; // the scale of the shield before it started to shrink
+	// the target when the shield was last attached to it: a shrinking shield stays there
+	Vector3f position;
+	Quaternionf rotation;
+	Vector3f[2] relativeHitbox;
+	Vector3f boxSize;
 }
 
 struct FreezeCasting(B){
@@ -21662,10 +21668,30 @@ bool updateAirShieldCasting(B)(ref AirShieldCasting!B airShieldCast,ObjectState!
 		}
 	}
 }
+// original (0x41f870): at the end (also if casting is interrupted or the wizard dies) the protection is gone at once and the shield
+// stays where it is, shrinking (by 0.05 per frame, from between 1.25 and 1.5) and fading; no sound is played
+enum airShieldShrinkFrames=28;
 bool updateAirShield(B)(ref AirShield!B airShield,ObjectState!B state,int scaleFrames=15,bool casting=false){
 	with(airShield){
-		if(!state.isValidTarget(target,TargetType.creature)) return false;
-		auto relHitbox=state.movingObjectReadById!((ref objects,i)=>objects.relativeHitbox(i),()=>(Vector3f[2]).init)(airShield.target);
+		void end(){
+			status=AirShieldStatus.shrinking;
+			if(!casting) state.movingObjectById!((ref obj){ obj.creatureStats.effects.airShield=false; },(){})(target);
+		}
+		if(status!=AirShieldStatus.shrinking){
+			if(!state.isValidTarget(target,TargetType.creature)){
+				end();
+				if(casting){
+					state.addEffect(move(airShield));
+					return false;
+				}
+			}else state.movingObjectReadById!((ref objects,i,airShield){
+				airShield.position=objects.positions[i];
+				airShield.rotation=objects.rotations[i];
+				airShield.relativeHitbox=objects.relativeHitbox(i);
+				airShield.boxSize=.boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor));
+			},(){})(target,&airShield);
+		}
+		auto relHitbox=airShield.relativeHitbox;
 		auto boxSize=.boxSize(relHitbox);
 		auto boxCenter=.boxCenter(relHitbox);
 		boxSize.x=boxSize.y=sqrt(0.5f*(boxSize.x^^2+boxSize.y^^2));
@@ -21682,13 +21708,14 @@ bool updateAirShield(B)(ref AirShield!B airShield,ObjectState!B state,int scaleF
 				}
 			}
 		}
-		auto numParticles=!state.uniform(2)+!state.uniform(2);
+		auto numParticles=scale>0.0f||status!=AirShieldStatus.shrinking?!state.uniform(2)+!state.uniform(2):0;
+		auto emitterScale=status==AirShieldStatus.shrinking&&particleScale>0.0f?scale/particleScale:1.0f;
 		foreach(i;0..numParticles){
 			float height=state.uniform(-1.0f,1.0f);
 			float radius=sqrt(1-height^^2)*state.uniform(0.05f,1.25f);
 			float θ=state.uniform(-pi!float,pi!float);
-			radius*=0.5f*dimensions.x;
-			height=boxCenter.z+height*0.5f*dimensions.z;
+			radius*=0.5f*dimensions.x*emitterScale;
+			height=boxCenter.z+height*0.5f*dimensions.z*emitterScale;
 			particles~=AirShield!B.Particle(height,radius,θ);
 		}
 		++frame;
@@ -21697,8 +21724,8 @@ bool updateAirShield(B)(ref AirShield!B airShield,ObjectState!B state,int scaleF
 				assert(objects.creatureStatss[index].effects.airShield);
 				return objects.creatureStates[index].mode.canShield;
 			}
-			if(!state.movingObjectReadById!(check,()=>false)(target)||frame+scaleFrames>=spell.duration*updateFPS)
-				status=AirShieldStatus.shrinking;
+			if(!state.movingObjectReadById!(check,()=>false)(target)||frame>=spell.duration*updateFPS)
+				end();
 			auto hitboxSide=state.movingObjectReadById!((ref objects,i)=>tuple(objects.hitbox(i),objects.sides[i]),()=>tuple((Vector3f[2]).init,-1))(airShield.target);
 			auto hitbox=hitboxSide[0], side=hitboxSide[1];
 			static bool filter(ref ProximityEntry entry,ObjectState!B state,int side){
@@ -21715,18 +21742,10 @@ bool updateAirShield(B)(ref AirShield!B airShield,ObjectState!B state,int scaleF
 			case AirShieldStatus.stationary:
 				break;
 			case AirShieldStatus.shrinking:
-				scale=max(0.0f,scale-1.0f/scaleFrames);
-				if(scale==0.0f){
-					static void removeAirShield(B)(ref MovingObject!B object){
-						object.creatureStats.effects.airShield=false;
-					}
-					state.movingObjectById!(removeAirShield,(){})(target);
-					playSoundAt("dhsa",target,state);
-					updateRenderMode(target,state);
-					return false;
-				}
-				break;
+				scale=max(0.0f,scale-1.0f/airShieldShrinkFrames);
+				return scale>0.0f||particles.length;
 		}
+		particleScale=scale;
 		return true;
 	}
 }

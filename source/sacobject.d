@@ -2735,6 +2735,7 @@ B.Mesh[][] makeNoisySphereMeshes(B)(int numU,int numV,int nU,int nV,float radius
 }
 
 struct SacAirShield(B){
+	enum alpha=0.075f; // at full size
 	B.Texture texture;
 	static B.Texture loadTexture(){
 		return B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Stra.FLDR/txtr.FLDR/shld.TXTR"));

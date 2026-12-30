@@ -611,7 +611,7 @@ struct Renderer(B){
 		mat.depthWrite=false;
 		mat.blending=B.Blending.Transparent;
 		mat.energy=5.0f;
-		mat.transparency=0.075f;
+		mat.transparency=SacAirShield!B.alpha;
 		mat.diffuse=texture;
 		auto meshes=typeof(return).createMeshes;
 		return SacAirShield!B(texture,mat,meshes);
@@ -2504,23 +2504,26 @@ struct Renderer(B){
 						auto target=airShield.target;
 						auto positionRotationBoxSize=state.movingObjectReadById!((ref objects,i)=>tuple(objects.center(i),objects.positions[i],objects.rotations[i],boxSize(objects.sacObject.largeHitbox(Quaternionf.identity(),objects.scales[i],objects.animationStates[i],objects.frames[i]/updateAnimFactor))), function Tuple!(Vector3f,Vector3f,Quaternionf,Vector3f)(){ return typeof(return).init; })(target);
 						auto position=positionRotationBoxSize[0], rawPosition=positionRotationBoxSize[1], rotation=positionRotationBoxSize[2], boxSize=positionRotationBoxSize[3];
+						if(airShield.status==AirShieldStatus.shrinking) // not attached to the target anymore
+							position=airShield.position+boxCenter(airShield.relativeHitbox), rawPosition=airShield.position, rotation=airShield.rotation, boxSize=airShield.boxSize;
 						if(isNaN(position.x)) return;
-						auto scale=airShield.scale+0.05f*(1.0f*sin(2.0f*pi!float*2.0f*airShield.frame/updateFPS));
+						auto pulse=1.0f+0.05f*sin(2.0f*pi!float*2.0f*airShield.frame/updateFPS);
+						auto scale=airShield.scale*pulse, alpha=SacAirShield!B.alpha*airShield.scale;
 						boxSize.x=boxSize.y=sqrt(0.5f*(boxSize.x^^2+boxSize.y^^2));
 						auto dimensions=Vector3f(2.0f,2.0f,1.5f)*boxSize;
 						auto model=modelTransformationScaled(position,rotation,scale*dimensions);
-						foreach(v;0..3){
+						if(airShield.scale>0.0f) foreach(v;0..3){
 							auto mesh1Mesh2Progress=self.airShield.getFrame(airShield.frame+20*v,airShield.frame);
 							auto mesh1=mesh1Mesh2Progress[0], mesh2=mesh1Mesh2Progress[1], progress=mesh1Mesh2Progress[2];
-							self.morphBatch.add(mesh1,mesh2,progress,model);
+							self.morphBatch.add(mesh1,mesh2,progress,model,alpha);
 						}
 						self.morphBatch.flush(material,rc,true,(){ B.enableTransparency(); B.disableDepthMask(); });
 						foreach(ref particle;airShield.particles.data){
-							auto location=Vector3f(particle.radius*cos(particle.θ),particle.radius*sin(particle.θ),particle.height)*airShield.scale;
+							auto location=Vector3f(particle.radius*cos(particle.θ),particle.radius*sin(particle.θ),particle.height)*airShield.particleScale;
 							auto pposition=rawPosition+rotate(rotation,location);
 							auto frame=particle.frame;
 							auto pmesh=self.airShieldEffect.getFrame(frame%self.airShieldEffect.numFrames);
-							self.meshBatch.add(pmesh,modelSpriteTransformationScaled(pposition,scale,rc));
+							self.meshBatch.add(pmesh,modelSpriteTransformationScaled(pposition,airShield.particleScale*pulse,rc));
 						}
 						self.meshBatch.flush(effectMaterial,rc);
 					}
