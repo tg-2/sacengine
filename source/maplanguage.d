@@ -116,7 +116,9 @@ SpeechDurations localizedSpeechDurations(string mapFolder){
 	if(language.voices) foreach(file;language.voices.samples){
 		auto tag=tagOf(file);
 		if(!fileExists(buildPath(mapFolder,"SAMP.FLDR",triggerResourceFilename(tag)~".SAMP"))) continue;
-		auto duration=sampDuration(loadSAMP(file),updateFPS);
+		int duration;
+		try duration=sampDuration(loadSAMP(file),updateFPS);
+		catch(Exception e) continue; // (damaged, the duration of the original is used)
 		if(duration!=genericSpeechSampleDuration(tag,mapFolder)) result.samples~=SpeechDuration(tag,duration);
 	}
 	if(language.texts){
