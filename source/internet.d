@@ -53,6 +53,7 @@
 //   bye, text                              (the server closes the connection)
 
 import network, secure, util;
+import translation: translated;
 import std.algorithm, std.array, std.exception, std.conv, std.utf: validate;
 import core.time;
 
@@ -201,8 +202,8 @@ final class InternetSession{
 				send("part",download.number.to!string,download.data.length.to!string);
 			}
 			if(status!=Status.closed&&connection&&!connection.alive)
-				close(connection.error.length?"Connection failed: "~connection.error:status==Status.online?"The connection to the server was lost.":"The server does not answer.");
-			if(!online&&status!=Status.closed&&MonoTime.currTime>=deadline) close("The server does not answer.");
+				close(connection.error.length?translated("Connection failed: %s",connection.error):translated(status==Status.online?"The connection to the server was lost.":"The server does not answer."));
+			if(!online&&status!=Status.closed&&MonoTime.currTime>=deadline) close(translated("The server does not answer."));
 		}catch(Exception e) close(e.msg);
 	}
 	void close(string reason=null){
@@ -237,7 +238,7 @@ final class InternetSession{
 	private void startDownload(int number,string name,int size){
 		enforce(number>=0&&0<size&&size<=maxReplaySize,"bad recording");
 		if(download.number!=-1){
-			chat~=ServerLine("Wait until the other recording has arrived.",true);
+			chat~=ServerLine(translated("Wait until the other recording has arrived."),true);
 			return;
 		}
 		import std.ascii: isAlphaNum;
@@ -258,8 +259,8 @@ final class InternetSession{
 		try{
 			if(!exists(replayFolder)) mkdirRecurse(replayFolder);
 			write(download.filename,download.data);
-			chat~=ServerLine(text("The recording was saved to '",download.filename,"'."),true);
-		}catch(Exception e) chat~=ServerLine(text("The recording cannot be saved: ",e.msg),true);
+			chat~=ServerLine(translated("The recording was saved to '%s'.",download.filename),true);
+		}catch(Exception e) chat~=ServerLine(translated("The recording cannot be saved: %s",e.msg),true);
 	}
 	string takeTicket(){
 		auto result=ticket;
@@ -284,7 +285,7 @@ final class InternetSession{
 				break;
 			case "nickname": nickname=argument(1); break;
 			case "room":
-				if(room!=argument(1)&&room.length) show("Room: ",argument(1));
+				if(room!=argument(1)&&room.length) show(translated("Room: %s",argument(1)));
 				room=argument(1);
 				if(topic!=argument(2)&&argument(2).length) show(argument(2));
 				topic=argument(2);
@@ -306,7 +307,7 @@ final class InternetSession{
 			case "notice": showPersonal(argument(1)); break;
 			case "action": show("* ",argument(1)," ",argument(2)); break;
 			case "whisper": showPersonal("*",argument(1),"* ",argument(2)); break; // (formats of the original's internet chat)
-			case "whispered": showPersonal("*to ",argument(1),"* ",argument(2)); break;
+			case "whispered": showPersonal(translated("*to %s* %s",argument(1),argument(2))); break;
 			case "play": ticket=argument(2); break;
 			case "refused":
 				refusedReason=argument(1);

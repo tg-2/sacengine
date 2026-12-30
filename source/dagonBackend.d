@@ -3,6 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 import dagon;
+import translation: translated;
 import dynamiclighting : DynamicLighting;
 import dlib.math.portable;
 import options,util;
@@ -1180,7 +1181,7 @@ final class SacScene: Scene{
 		forms~=sacFormInstance!DagonBackend("TOOB");
 		foreach(ref element;forms[$-1].elements.data){
 			if(element.id!="?OOB") continue;
-			const(char)[] name=data.slots[slot].name.length?data.slots[slot].name.data:"Anonymous";
+			const(char)[] name=data.slots[slot].name.length?data.slots[slot].name.data:translated("Anonymous");
 			auto question=formTexts.get("?OOB","Are you sure you want to boot %s?").findSplit("%s"); // (the name replaces %s)
 			foreach(part;only(question[0],question[1].length?name:"",question[2]))
 				foreach(char c;part) element.textInput~=c;
@@ -1192,8 +1193,8 @@ final class SacScene: Scene{
 	}
 	static string lobbyGodName(ref const LobbySlot slot){
 		static immutable godNames=["Custom","Persephone","Pyro","James","Stratos","Charnel"];
-		if(slot.type==LobbySlotType.human&&slot.observer) return "Observer";
-		return slot.god==randomGod?"Random":slot.god<godNames.length?godNames[slot.god]:null;
+		if(slot.type==LobbySlotType.human&&slot.observer) return translated("Observer");
+		return slot.god==randomGod?translated("Random"):slot.god<godNames.length?translated(godNames[slot.god]):null;
 	}
 	// slot of a slot form element in the lobby form (-1: none)
 	int lobbySlotOfElement(int elementIndex){
@@ -1363,7 +1364,7 @@ final class SacScene: Scene{
 		}
 		with(data.settings){
 			final switch(gameMode){
-				case GameMode.scenario: line("Scenario"); break;
+				case GameMode.scenario: line(gameModeLabel(gameMode)); break;
 				case GameMode.skirmish: line(label("pmTG","Skirmish")); break;
 				case GameMode.slaughter: setting(label("lsTG","Slaughter"),gameModeParam); put(" "); put(label("knTG","kills")); break;
 				case GameMode.domination: setting(label("mdTG","Domination"),gameModeParam); put(" "); put(label("amTG","manaliths")); break;
@@ -1374,10 +1375,9 @@ final class SacScene: Scene{
 				putTeamSizes!put(data.teamSizes.data);
 			}
 			if(saveReplay&&internet){ // (only a dedicated server saves it, near the top so that everyone sees it)
-				if(!data.replayDeclined.length) line("The server saves a replay");
+				if(!data.replayDeclined.length) line(translated("The server saves a replay"));
 				else{
-					line("Replay not saved, declined by ");
-					put(data.replayDeclined.data);
+					line(translated("Replay not saved, declined by %s",data.replayDeclined.data));
 				}
 			}
 			if(level!=-1&&level!=minLevel) setting(label("#lvl","Level"),level);
@@ -1396,7 +1396,7 @@ final class SacScene: Scene{
 			if(alwaysGib) line(label("biga","Always gib"));
 			if(alliedVision) line(label("siva","Allied vision"));
 			if(revealBlueSouls) line(label("sbvr","Reveal blue souls"));
-			if(randomGods) line("Random gods");
+			if(randomGods) line(translated("Random gods"));
 			if(observers) line(label("+sbo","Observers")); // (as the original)
 			if(observerChat) line(label("csbo","Observer chat"));
 			if(customSpellbooks) line(label("+tsc","Custom spellbooks"));
@@ -1421,9 +1421,9 @@ final class SacScene: Scene{
 				put(": ");
 				put(sformat(buffer[],"%1.2f",gibChance));
 			}
-			if(shuffleAltars) line("Shuffle altars");
+			if(shuffleAltars) line(translated("Shuffle altars"));
 			if(shuffleSides) line(label("clpr","Random altar"));
-			if(shuffleSlots) line("Shuffle slots");
+			if(shuffleSlots) line(translated("Shuffle slots"));
 			if(!mapCreatures) line(label("rcon","No map creatures"));
 			if(!mapSouls) line(label("sbon","No map souls"));
 		}
@@ -1476,7 +1476,7 @@ final class SacScene: Scene{
 	}
 	static string gameModeLabel(GameMode mode){
 		with(GameMode) final switch(mode){
-			case scenario: return "Scenario";
+			case scenario: return translated("Scenario");
 			case skirmish: return formTexts.get("pmTG","Skirmish");
 			case slaughter: return formTexts.get("lsTG","Slaughter");
 			case domination: return formTexts.get("mdTG","Domination");
@@ -1604,8 +1604,8 @@ final class SacScene: Scene{
 		gameSettings=lobbyView.data.settings;
 		selectCurrentGameSettingsMap();
 		if("lpeR" !in formTexts){ // (not in the WADs)
-			(cast(string[char[4]])formTexts)["lpeR"]="Save replay";
-			(cast(string[char[4]])formTexts)["hpeR"]="The server saves a replay, if all players agree";
+			(cast(string[char[4]])formTexts)["lpeR"]=translated("Save replay");
+			(cast(string[char[4]])formTexts)["hpeR"]=translated("The server saves a replay, if all players agree");
 		}
 		forms~=internet?sacFormInstance(SacForm!DagonBackend.internetGameSettings()):sacFormInstance!DagonBackend("magc");
 		formsReplaced();
@@ -1856,7 +1856,7 @@ final class SacScene: Scene{
 					case "eman":
 						element.visible=human||computer;
 						element.enabled=true;
-						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?"Anonymous":computer?"Computer":"";
+						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?translated("Anonymous"):computer?translated("Computer"):"";
 						if(human&&lobbySlot.download!=-1){ // (getting the map: how much has arrived)
 							import std.format: sformat;
 							char[128] buffer;
@@ -2042,12 +2042,12 @@ final class SacScene: Scene{
 		}
 		with(MainMenuJoinStatus)
 		if(status.among(failed,startFailed,aborted)){
-			line(status==failed?formTexts.get("onGJ","Failed to join game."):status==startFailed?"Failed to start game.":"Game aborted.");
+			line(status==failed?formTexts.get("onGJ","Failed to join game."):translated(status==startFailed?"Failed to start game.":"Game aborted."));
 			if(detail.length) line(detail);
 		}else{
-			if(status>=finding) line("Finding game...");
-			if(status>=joining) line("Joining game...");
-			if(status>=joined) line("Joined");
+			if(status>=finding) line(translated("Finding game..."));
+			if(status>=joining) line(translated("Joining game..."));
+			if(status>=joined) line(translated("Joined"));
 		}
 	}
 	void closeMainMenuDialog(){
@@ -2196,7 +2196,7 @@ final class SacScene: Scene{
 		else numSlowFrames=dt>maxFrameTime||numSlowFrames==-1?numSlowFrames+1:0;
 		if(leaveGamePending||startFailedPending) return; // (already leaving)
 		if(controller.tooSlow||numSlowFrames>=2)
-			abortGame(text("The game is too slow (more than ",maxFrameTime.total!"seconds"," seconds per frame)."));
+			abortGame(translated("The game is too slow (more than %s seconds per frame).",maxFrameTime.total!"seconds"));
 	}
 	// campaign (single player): the results of the mission are stored when the victory/defeat form opens (Sacrifice.exe 0x450f70),
 	// after a victory OK continues with the next mission; "End mission" continues right away, without a form
@@ -2588,14 +2588,12 @@ final class SacScene: Scene{
 	}
 	static string formFilterText(FormFilterMode filter){
 		static immutable string[] texts=[FormFilterMode.sharpBilinear: "Sharp",FormFilterMode.nearest: "Nearest",FormFilterMode.linear: "Linear"];
-		import translation: translated;
 		return translated(texts[filter]);
 	}
 	// languages: the folders in data that have texts or voices (see findLanguages)
 	static string[] textFolderChoices(){ return "local"~availableLanguages.textFolders; }
 	static string[] voiceFolderChoices(){ return ["","local"]~availableLanguages.voiceFolders; }
 	static string languageText(string folder){
-		import translation: translated;
 		return folder==""?translated("Automatic"):folder=="local"?translated("Default"):folder;
 	}
 	static string nextLanguage(string[] choices,string folder){ // (the first one if folder is not installed)
@@ -2615,7 +2613,6 @@ final class SacScene: Scene{
 			auto value=optionSliderValue(*slider);
 			import std.format: sformat;
 			char[16] buffer;
-			import translation: translated;
 			if(slider.id=="~csz"&&value==0){ setElementText(*element,translated("Auto")); return; } // (cursor size: scaled with the HUD)
 			setElementText(*element,slider.divisor?sformat(buffer[],"%1.2f",float(value)/slider.divisor):sformat(buffer[],"%d",value));
 		});
@@ -3101,7 +3098,7 @@ final class SacScene: Scene{
 				return true;
 			case "ryek": // Reset To Default
 				rememberMenuFocus();
-				if("?rbk" !in formTexts) (cast(string[char[4]])formTexts)["?rbk"]="Reset all key bindings to the default?"; // (not in the WADs)
+				if("?rbk" !in formTexts) (cast(string[char[4]])formTexts)["?rbk"]=translated("Reset all key bindings to the default?"); // (not in the WADs)
 				forms~=sacFormInstance!DagonBackend("?rbk");
 				formsReplaced();
 				return true;
@@ -3398,7 +3395,7 @@ final class SacScene: Scene{
 	void internetReport(scope const(char)[] line){
 		if(internet&&internet.online) internet.say("/report "~line.idup);
 		else{ // (it is not shown to the other players)
-			internetPending~="This is only possible on a dedicated server.";
+			internetPending~=translated("This is only possible on a dedicated server.");
 			showInternetPending();
 		}
 	}
@@ -3414,7 +3411,7 @@ final class SacScene: Scene{
 			return;
 		}
 		internetChat=null;
-		setInternetProgress("Connecting...");
+		setInternetProgress(translated("Connecting..."));
 		openMainMenuDialog("ncSG");
 	}
 	void setInternetProgress(string text){
@@ -3458,7 +3455,7 @@ final class SacScene: Scene{
 			openInternetForm();
 			return;
 		}
-		auto error=internet&&internet.error.length?internet.error:"The connection to the server was lost.";
+		auto error=internet&&internet.error.length?internet.error:translated("The connection to the server was lost.");
 		closeInternet();
 		openMainMenuDialog("ylpm",true);
 		showInternetError(error);
@@ -3533,7 +3530,7 @@ final class SacScene: Scene{
 		}
 		if(internet.status==InternetSession.Status.closed){
 			if(!internetFormOpen&&!(forms.length&&forms[$-1].sacForm.tag=="ncSG")) return; // (a game is joined, see returnToInternet)
-			auto error=internet.error.length?internet.error:"The connection to the server was lost.";
+			auto error=internet.error.length?internet.error:translated("The connection to the server was lost.");
 			bool wasOpen=internetFormOpen;
 			closeInternet();
 			if(wasOpen) openMainMenu(mainMenuActions,true);
@@ -3592,10 +3589,10 @@ final class SacScene: Scene{
 			switch(element.id){
 				case "eman": setElementText(element,shortenedFormText(game.name,184.0f)); break;
 				case "_pam": setElementText(element,shortenedFormText(game.map,184.0f)); break;
-				case "pytg": setElementText(element,game.playing?"Running":"Lobby"); break;
-				case "DAPI": setElementText(element,"Host"); break; // (instead of the IP address)
+				case "pytg": setElementText(element,translated(game.playing?"Running":"Lobby")); break;
+				case "DAPI": setElementText(element,translated("Host")); break; // (instead of the IP address)
 				case "dapi": setElementText(element,game.host); break;
-				case "GNIP": setElementText(element,"Players"); break; // (instead of the ping)
+				case "GNIP": setElementText(element,translated("Players")); break; // (instead of the ping)
 				case "gnip": setElementText(element,text(game.players,"/",game.slots)); break;
 				case "ssap","SSAP": element.enabled=game.hasPassword; break;
 				default: break;
@@ -3723,7 +3720,7 @@ final class SacScene: Scene{
 			auto players=game.slots?text(game.players,"/",game.slots):game.players?text(game.players):"";
 			add(text(shortenedFormText(name,Renderer!DagonBackend.lanPlayersColumn-8.0f),"\t",players,game.playing?" *":""));
 		}
-		if(!list.numLines) add(lanGames.error.length?"Cannot search for games: "~lanGames.error:"Searching for games...");
+		if(!list.numLines) add(lanGames.error.length?translated("Cannot search for games: %s",lanGames.error):translated("Searching for games..."));
 		foreach(ref element;forms[1].elements.data) if(element.id=="nioj") element.enabled=chosenLanGame()!is null;
 	}
 	void lanListClicked(int line){
@@ -5048,10 +5045,10 @@ final class SacScene: Scene{
 								e.textEnd=to!int(s.length);
 								e.checked=chatOptions.checked[i];
 							}
-							set(0,form.elements[2],"Allies");
-							set(1,form.elements[3],"Enemies");
-							set(2,form.elements[4],"Observers");
-							set(3,form.elements[5],"Everyone");
+							set(0,form.elements[2],translated("Allies"));
+							set(1,form.elements[3],translated("Enemies"));
+							set(2,form.elements[4],translated("Observers"));
+							set(3,form.elements[5],translated("Everyone"));
 							forms~=.move(form);
 						}
 						enableMenu();
@@ -6310,8 +6307,8 @@ final class SacScene: Scene{
 		if(!network.players[network.me].settings.observerChat) return; // (the host would refuse it)
 		auto name=network.players[network.me].settings.name;
 		if(!name.length) name="Anonymous";
-		auto text=formTextFromTag("bolp");
-		if(!text.length) text="is now an observer.";
+		import nttData: referenceFormTexts;
+		auto text=referenceFormTexts.get("bolp","is now an observer."); // (sent to the others)
 		auto chatMessage=makeChatMessage!DagonBackend(controller.controlledSlot,-1,ChatMessageType.observer,name,text,state.current.frame);
 		controller.addCommand(Command!DagonBackend(-1,move(chatMessage)));
 	}

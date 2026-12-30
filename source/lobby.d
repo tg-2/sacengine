@@ -1,3 +1,4 @@
+import translation: translated;
 import options:GameMode,Options,Settings,randomGod;
 import sids, sacmap, state, controller, network, recording_;
 import ntts:God,NTTs,parseNTTs;
@@ -1746,8 +1747,8 @@ class Lobby(B){
 			if(fitting.length) matches=fitting;
 		}
 		if(matches.length==1) return matches[0];
-		if(!matches.length) error=text("There is no map named ",query,".");
-		else error=text("Several maps fit ",query,": ",matches.map!(map=>map.baseName.stripExtension).joiner(", "));
+		if(!matches.length) error=translated("There is no map named %s.",query);
+		else error=translated("Several maps fit %s: %s",query,matches.map!(map=>map.baseName.stripExtension).join(", "));
 		return null;
 	}
 	// chat commands of this player, those of the original lobby: ":", "/me", "/em" (emote), "/kick", "/boot", "/k", "/b" (the host boots a player,
@@ -1771,7 +1772,7 @@ class Lobby(B){
 		if(isCommand("/kick","/boot","/k","/b")){
 			auto slot=humanSlotNamed(rest,true);
 			if(slot==-1){
-				B.lobbyChat("There is no other player named ",rest,".");
+				B.lobbyChat(translated("There is no other player named %s.",rest));
 				return false;
 			}
 			if(isHost) action=LobbyAction(LobbyActionType.boot,slot);
@@ -1786,12 +1787,12 @@ class Lobby(B){
 			if(B.internetWhisper(rest)) return false; // (to any player on the server, not only in this lobby)
 			auto slot=humanSlotNamed(rest,false);
 			if(slot==-1){
-				B.lobbyChat("There is no other player whose name ",rest.length?"starts the message.":"is given.");
+				B.lobbyChat(translated(rest.length?"There is no other player whose name starts the message.":"There is no other player whose name is given."));
 				return false;
 			}
 			auto message=rest[data.slots[slot].name.length..$].strip;
 			if(!message.length) return false;
-			B.lobbyChat("*to ",data.slots[slot].name.data,"* ",message); // (formats of the original's internet chat)
+			B.lobbyChat(translated("*to %s* %s",data.slots[slot].name.data,message)); // (formats of the original's internet chat)
 			action=LobbyAction(LobbyActionType.whisper,slot,Array!char(message));
 			return true;
 		}
@@ -1800,20 +1801,20 @@ class Lobby(B){
 			return false;
 		}
 		if(isCommand("/help","/?")){
-			B.lobbyChat("Commands: /ready, /observe, /me text, /kick name, /whisper name text.");
-			B.lobbyChat("/report name reason (to the moderators of a dedicated server).");
-			B.lobbyChat("Settings (the other players propose them, the host uses /accept):");
-			B.lobbyChat("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (teams and number of slots),");
-			B.lobbyChat("/bots [n] [shiny|warlord], /swap name name (or numbers of slots),");
-			B.lobbyChat("/observe name, /open, /close (the open slots), /start,");
-			B.lobbyChat("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,");
-			B.lobbyChat("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,");
-			B.lobbyChat("/aidamage x, /friendlydamage x, /gibchance x,");
-			B.lobbyChat("switches (on, off, or nothing to switch): /randomaltar, /randomgods,");
-			B.lobbyChat("/friendlyfire, /alliedsouls, /alliedvision, /bluesouls, /alwaysgib,");
-			B.lobbyChat("/creatures, /mapsouls, /observers, /observerchat, /spellbooks,");
-			B.lobbyChat("/savereplay (on a dedicated server, unless a player uses /allowreplay off).");
-			B.lobbyChat("/preset save name (these settings), /preset name (host: loads them), /preset (list).");
+			B.lobbyChat(translated("Commands: /ready, /observe, /me text, /kick name, /whisper name text."));
+			B.lobbyChat(translated("/report name reason (to the moderators of a dedicated server)."));
+			B.lobbyChat(translated("Settings (the other players propose them, the host uses /accept):"));
+			B.lobbyChat(translated("/ffa, /1v1, /2v2, /2v3, /5ffa etc. (teams and number of slots),"));
+			B.lobbyChat(translated("/bots [n] [shiny|warlord], /swap name name (or numbers of slots),"));
+			B.lobbyChat(translated("/observe name, /open, /close (the open slots), /start,"));
+			B.lobbyChat(translated("/map name, /shuffle, /mode skirmish|slaughter n|domination n|harvest n,"));
+			B.lobbyChat(translated("/souls n, /level n, /minlevel n, /maxlevel n, /xp x,"));
+			B.lobbyChat(translated("/aidamage x, /friendlydamage x, /gibchance x,"));
+			B.lobbyChat(translated("switches (on, off, or nothing to switch): /randomaltar, /randomgods,"));
+			B.lobbyChat(translated("/friendlyfire, /alliedsouls, /alliedvision, /bluesouls, /alwaysgib,"));
+			B.lobbyChat(translated("/creatures, /mapsouls, /observers, /observerchat, /spellbooks,"));
+			B.lobbyChat(translated("/savereplay (on a dedicated server, unless a player uses /allowreplay off)."));
+			B.lobbyChat(translated("/preset save name (these settings), /preset name (host: loads them), /preset (list)."));
 			return false;
 		}
 		if(isCommand("/ready")){ // (as the button)
@@ -1822,11 +1823,11 @@ class Lobby(B){
 		}
 		if(isCommand("/preset","/presets")){
 			try presetCommand(rest,options);
-			catch(Exception e) B.lobbyChat("Error: ",e.msg);
+			catch(Exception e) B.lobbyChat(translated("Error: %s",e.msg));
 			return false;
 		}
 		if(isCommand("/allowreplay")){ // (of this player only, see Settings.serverReplays)
-			if(!rest.among("on","off")) B.lobbyChat("Usage: /allowreplay on|off");
+			if(!rest.among("on","off")) B.lobbyChat(translated("Usage: /allowreplay on|off"));
 			else{
 				options.serverReplays=rest=="on";
 				if(network) network.updateSetting!"serverReplays"(options.serverReplays);
@@ -1835,11 +1836,11 @@ class Lobby(B){
 		}
 		if(isCommand("/accept")){
 			if(!isHost){
-				B.lobbyChat("Only the host can accept a proposal.");
+				B.lobbyChat(translated("Only the host can accept a proposal."));
 				return false;
 			}
 			if(!proposal.length){
-				B.lobbyChat("There is no proposal.");
+				B.lobbyChat(translated("There is no proposal."));
 				return false;
 			}
 			action=LobbyAction(LobbyActionType.chat,-1,move(proposal));
@@ -1858,7 +1859,7 @@ class Lobby(B){
 			case -1: return false;
 		}
 		if(command[0].startsWith("/")){
-			B.lobbyChat("Unknown command ",command[0]," (/help: list of commands)");
+			B.lobbyChat(translated("Unknown command %s (/help: list of commands)",command[0]));
 			return false;
 		}
 		return true;
@@ -1887,7 +1888,7 @@ class Lobby(B){
 		}
 		if(isCommand("/map")){
 			if(!rest.length){
-				B.lobbyChat("Usage: /map name");
+				B.lobbyChat(translated("Usage: /map name"));
 				return -1;
 			}
 			if(!isHost) return propose();
@@ -1902,14 +1903,14 @@ class Lobby(B){
 		int[] teamSizes;
 		if(command[0].startsWith("/")&&parseTeamSizes(command[0][1..$],teamSizes)){
 			if(data.settings.gameMode==GameMode.scenario){
-				B.lobbyChat("The teams of a scenario cannot be changed.");
+				B.lobbyChat(translated("The teams of a scenario cannot be changed."));
 				return -1;
 			}
 			effective.assign(command[0]);
 			if(!isHost) return propose();
 			auto available=maxPlayersOnMap(options);
 			if(numTeamPlayers(teamSizes)>available){
-				B.lobbyChat("The map only has room for ",to!string(available)," players.");
+				B.lobbyChat(translated("The map only has room for %s players.",available));
 				return -1;
 			}
 			action=LobbyAction(LobbyActionType.setTeams);
@@ -1925,20 +1926,20 @@ class Lobby(B){
 				action=LobbyAction(LobbyActionType.swapSlots,a);
 				action.otherSlot=b;
 				if(data.allowed(me,true,action)) return 1;
-				B.lobbyChat("Computer players need a slot of the game with an altar.");
+				B.lobbyChat(translated("Computer players need a slot of the game with an altar."));
 				return -1;
 			}
-			B.lobbyChat("Usage: /swap name name (or the number of a slot instead of a name)");
+			B.lobbyChat(translated("Usage: /swap name name (or the number of a slot instead of a name)"));
 			return -1;
 		}
 		if(isCommand("/observe")){ // (every player for itself)
 			auto slot=rest.length?slotNamed(rest):data.slotOf(me);
 			if(slot==-1||data.slots[slot].type!=LobbySlotType.human){
-				B.lobbyChat("There is no player named ",rest,".");
+				B.lobbyChat(translated("There is no player named %s.",rest));
 				return -1;
 			}
 			if(!data.settings.observers&&!data.slots[slot].observer){
-				B.lobbyChat("Observers are not allowed (/observers on).");
+				B.lobbyChat(translated("Observers are not allowed (/observers on)."));
 				return -1;
 			}
 			if(!isHost&&data.slots[slot].player!=me) return propose();
@@ -1969,7 +1970,7 @@ class Lobby(B){
 				else if(icmp(word,"shiny")==0&&botType==-1) botType=SideType.shinyBot;
 				else if(icmp(word,"warlord")==0&&botType==-1) botType=SideType.warlordBot;
 				else{
-					B.lobbyChat("Usage: /bots [number] [shiny|warlord]");
+					B.lobbyChat(translated("Usage: /bots [number] [shiny|warlord]"));
 					return -1;
 				}
 			}
@@ -1987,7 +1988,7 @@ class Lobby(B){
 				case "on","yes","1": *flag=true; break;
 				case "off","no","0": *flag=false; break;
 				default:
-					B.lobbyChat("Usage: ",command[0]," [on|off]");
+					B.lobbyChat(translated("Usage: %s [on|off]",command[0]));
 					return -1;
 			}
 		}else if(isCommand("/mode")){
@@ -1999,18 +2000,18 @@ class Lobby(B){
 				case "domination": mode=GameMode.domination; break;
 				case "harvest","soulharvest": mode=GameMode.soulHarvest; break;
 				default:
-					B.lobbyChat("Usage: /mode skirmish|slaughter n|domination n|harvest n");
+					B.lobbyChat(translated("Usage: /mode skirmish|slaughter n|domination n|harvest n"));
 					return -1;
 			}
 			if(settings.gameMode==GameMode.scenario){
-				B.lobbyChat("The game type of a scenario cannot be changed.");
+				B.lobbyChat(translated("The game type of a scenario cannot be changed."));
 				return -1;
 			}
 			settings.gameMode=mode;
 			if(words[2].strip.length){
 				try settings.gameModeParam=to!int(words[2].strip);
 				catch(Exception e){
-					B.lobbyChat("Usage: /mode skirmish|slaughter n|domination n|harvest n");
+					B.lobbyChat(translated("Usage: /mode skirmish|slaughter n|domination n|harvest n"));
 					return -1;
 				}
 			}
@@ -2018,7 +2019,7 @@ class Lobby(B){
 			int value;
 			try value=to!int(rest);
 			catch(Exception e){
-				B.lobbyChat("Usage: ",command[0]," number");
+				B.lobbyChat(translated("Usage: %s number",command[0]));
 				return -1;
 			}
 			if(isCommand("/souls")) settings.souls=max(0,value);
@@ -2040,11 +2041,11 @@ class Lobby(B){
 			float value;
 			try value=to!float(rest);
 			catch(Exception e){
-				B.lobbyChat("Usage: ",command[0]," number");
+				B.lobbyChat(translated("Usage: %s number",command[0]));
 				return -1;
 			}
 			if(isNaN(value)||value<0.0f){
-				B.lobbyChat("Usage: ",command[0]," number");
+				B.lobbyChat(translated("Usage: %s number",command[0]));
 				return -1;
 			}
 			if(isCommand("/xp")) settings.xpRate=value;
@@ -2154,19 +2155,19 @@ class Lobby(B){
 		files.sort;
 		static string nameOf(string file){ return file.baseName.stripExtension; }
 		if(!arguments.length){
-			if(files.length) B.lobbyChat("Presets: ",files.map!nameOf.join(", "));
-			else B.lobbyChat("There are no presets. /preset save name: saves the settings of this lobby.");
+			if(files.length) B.lobbyChat(translated("Presets: %s",files.map!nameOf.join(", ")));
+			else B.lobbyChat(translated("There are no presets. /preset save name: saves the settings of this lobby."));
 			return;
 		}
 		auto words=arguments.findSplit(" ");
 		bool save=icmp(words[0],"save")==0;
 		auto name=(save?words[2]:arguments).strip.idup;
 		if(!name.length){
-			B.lobbyChat("Usage: /preset save name");
+			B.lobbyChat(translated("Usage: /preset save name"));
 			return;
 		}
 		if(name.length>maxPresetName||!name.all!(c=>isAlphaNum(c)||c==' '||c=='-'||c=='_')){ // (it is the name of a file)
-			B.lobbyChat("The name of a preset has at most ",text(maxPresetName)," letters, digits, spaces, - and _.");
+			B.lobbyChat(translated("The name of a preset has at most %s letters, digits, spaces, - and _.",maxPresetName));
 			return;
 		}
 		auto existing=files.find!(file=>icmp(nameOf(file),name)==0);
@@ -2174,15 +2175,15 @@ class Lobby(B){
 			auto file=existing.empty?buildPath(presetFolder,name~".txt"):existing.front;
 			mkdirRecurse(presetFolder);
 			write(file,settingCommands().map!(line=>line~"\n").join);
-			B.lobbyChat(existing.empty?"Saved the preset ":"Replaced the preset ",nameOf(file)," (the settings without the map).");
+			B.lobbyChat(translated(existing.empty?"Saved the preset %s (the settings without the map).":"Replaced the preset %s (the settings without the map).",nameOf(file)));
 			return;
 		}
 		if(existing.empty){
-			B.lobbyChat("There is no preset named ",name,". /preset: list of presets.");
+			B.lobbyChat(translated("There is no preset named %s. /preset: list of presets.",name));
 			return;
 		}
 		if(!isHost){
-			B.lobbyChat("Only the host can load a preset.");
+			B.lobbyChat(translated("Only the host can load a preset."));
 			return;
 		}
 		say(playerName(me,options)," loads the preset ",nameOf(existing.front),".");
@@ -2194,7 +2195,7 @@ class Lobby(B){
 			auto action=LobbyAction(LobbyActionType.chat,-1,Array!char(line.dup));
 			Array!char effective;
 			auto result=settingCommand(action,effective,options);
-			if(result==0) B.lobbyChat("Unknown command in the preset: ",line);
+			if(result==0) B.lobbyChat(translated("Unknown command in the preset: %s",line));
 			else if(result==1) perform(me,action,options);
 		}
 	}
@@ -2290,7 +2291,7 @@ class Lobby(B){
 				import std.path: baseName, stripExtension;
 				say(playerName(player,options)," changes the map to ",map.baseName.stripExtension,".");
 				auto numPlayers=numTeamPlayers(data.teamSizes.data), available=maxPlayersOnMap(options);
-				if(numPlayers>available) B.lobbyChat("The teams are for ",to!string(numPlayers)," players, but the map only has room for ",to!string(available),".");
+				if(numPlayers>available) B.lobbyChat(translated("The teams are for %s players, but the map only has room for %s.",numPlayers,available));
 				break;
 			case LobbyActionType.shuffle:
 				data.apply(player,host,action);
@@ -2493,12 +2494,12 @@ class Lobby(B){
 	}
 	// why the host cannot start the game yet (null: it can)
 	string startProblem(ref Options options){
-		if(!options.map.length) return "Choose a map first (/map name).";
+		if(!options.map.length) return translated("Choose a map first (/map name).");
 		string[] names;
 		foreach(ref slot;data.slots.data[0..data.gameSlots])
 			if(slot.type==LobbySlotType.human&&!slot.observer&&!slot.ready) names~=slot.name.data.idup;
-		if(names.length) return "Not ready yet: "~names.join(", ");
-		if(network&&!allPlayersWaiting()) return "Some players are still connecting or downloading the map.";
+		if(names.length) return translated("Not ready yet: %s",names.join(", "));
+		if(network&&!allPlayersWaiting()) return translated("Some players are still connecting or downloading the map.");
 		return null;
 	}
 	// the game only starts once the players in the slots of the game are ready (they can switch to "not ready")
