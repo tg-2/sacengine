@@ -5928,7 +5928,7 @@ struct Renderer(B){
 							float damageDealt=float.nan;
 							float amountHealed=float.nan;
 							if(auto wiz=objects.isWizard(i)?state.getWizard(objects.ids[i]):null){
-								if(wiz.name.length) name=wiz.name;
+								name=shownName(*wiz,objects.sacObject);
 								sideName=null;
 								if(objects.sides[i]==renderSide){
 									foesKilled=wiz.wizardStatistics.foesKilled;
@@ -5942,7 +5942,7 @@ struct Renderer(B){
 								}
 								level=wiz.level;
 							}else{
-								sideName=getSideName(objects.sides[i],state);
+								sideName=getShownSideName(objects.sides[i],state);
 								if(objects.sides[i]==renderSide){
 									foesKilled=objects.creatureStatisticss[i].foesKilled;
 									foesGibbed=objects.creatureStatisticss[i].foesGibbed;
@@ -5957,7 +5957,7 @@ struct Renderer(B){
 								auto name=sacObject.name;
 								if(!icon) icon=bldg.sacBuilding.icon;
 								if(!name.length) name=bldg.sacBuilding.name;
-								string sideName=getSideName(bldg.side,state);
+								string sideName=getShownSideName(bldg.side,state);
 								float relativeHealth=bldg.health/bldg.maxHealth(state);
 								if(isNaN(relativeHealth) && !name.length)
 									return NTTInfo.init;
@@ -7157,12 +7157,12 @@ struct Renderer(B){
 				if(speech.creature!="\0\0\0\0") if(auto obj=speech.creature in SacObject!B.objects) return obj.name; // (it has died)
 				return null;
 			case named:
-				if(speech.actor==1) return getSideName(info.renderSide,state);
+				if(speech.actor==1) return getShownSideName(info.renderSide,state);
 				return resolveTriggerText(speech.speakerName,state.map.mapFolder);
 			case god:
 				return godToString(cast(TrigGod)speech.actor);
 			case narrator:
-				if(speech.actor==TrigNarrator.playerWizard) return getSideName(speech.side,state);
+				if(speech.actor==TrigNarrator.playerWizard) return getShownSideName(speech.side,state);
 				return narratorToString(cast(TrigNarrator)speech.actor);
 		}
 	}

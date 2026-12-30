@@ -79,7 +79,8 @@ struct Options{
 	bool lobbyTunnel=false; // the moving tunnel of the original's menus behind the lobby (--lobby-tunnel; the original's lobby has a black background)
 	float soundVolume=1.0f;
 	CodePage codePage=CodePage.automatic; // of the texts and fonts of the game (--code-page=auto|1250|1251|1252; auto: detected from the texts)
-	string voiceFolder="local"; // folder in data/ with the localized voices, e.g. "Lokal" (Polish)
+	string textFolder="local"; // folder in data/ with the localized texts that are shown, e.g. "Deutsch" (--text-folder)
+	string voiceFolder=""; // folder in data/ with the localized voices, e.g. "Lokal" (Polish); empty: the ones of textFolder if it has any
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
@@ -289,6 +290,9 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
 // settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)
 enum campaignSettings=["customCampaignWarlords"];
 
+// language (Defaults in the Options does not change it; saved also without --persist-settings, as it is only used after a restart)
+enum languageSettings=["textFolder","voiceFolder"];
+
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
 	import std.conv: text;
@@ -304,7 +308,14 @@ string settingLine(string member)(ref const Options options){
 // the user settings that differ from those in previous
 string[] changedUserSettingLines(ref const Options options,ref const Options previous){
 	string[] result;
-	static foreach(member;userSettings~campaignSettings)
+	static foreach(member;userSettings~campaignSettings~languageSettings)
+		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
+			result~=settingLine!member(options);
+	return result;
+}
+string[] changedLanguageSettingLines(ref const Options options,ref const Options previous){
+	string[] result;
+	static foreach(member;languageSettings)
 		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
 			result~=settingLine!member(options);
 	return result;

@@ -64,6 +64,7 @@ enum CodePage{
 	windows1252=1252,
 }
 __gshared CodePage codePage=CodePage.windows1252;
+__gshared CodePage referenceCodePage=CodePage.windows1252; // (does not depend on --text-folder: for sizes in the game state)
 private auto withCodePage(alias dg,T...)(CodePage page,T args){
 	import std.encoding: Windows1250Char, Windows1251Char, Windows1252Char;
 	final switch(page){
@@ -73,7 +74,7 @@ private auto withCodePage(alias dg,T...)(CodePage page,T args){
 	}
 }
 enum placeholderLetter=cast(ubyte)0x81;
-ubyte convertDchar(dchar c){ // (the letter of a bitmap font)
+ubyte convertDchar(dchar c,CodePage page=codePage){ // (the letter of a bitmap font)
 	if(c<0x80) return cast(ubyte)c;
 	static ubyte convert(Char)(dchar c){
 		import std.encoding: canEncode, encode;
@@ -82,7 +83,7 @@ ubyte convertDchar(dchar c){ // (the letter of a bitmap font)
 		encode(c,result[]);
 		return cast(ubyte)result[0];
 	}
-	return withCodePage!convert(codePage,c);
+	return withCodePage!convert(page,c);
 }
 dchar decodeByte(ubyte b,CodePage page){ // (undefined bytes stay as they are)
 	if(b<0x80) return b;

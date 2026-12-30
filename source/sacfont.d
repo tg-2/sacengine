@@ -105,16 +105,17 @@ struct FormatSettings{
 	auto flowType=FlowType.left;
 	auto scale=1.0f;
 	auto maxWidth=float.infinity;
+	auto page=CodePage.automatic; // for getSize (automatic: the one of the texts that are shown)
 }
 
-int getCharWidth(B)(SacFont!B font,dchar c){
-	with(font) return letters[convertDchar(c)].width+1;
+int getCharWidth(B)(SacFont!B font,dchar c,CodePage page=CodePage.automatic){
+	with(font) return letters[page==CodePage.automatic?convertDchar(c):convertDchar(c,page)].width+1;
 }
-int getTextWidth(B)(SacFont!B font,scope const(char)[] text){
+int getTextWidth(B)(SacFont!B font,scope const(char)[] text,CodePage page=CodePage.automatic){
 	with(font){
 		int r=0;
 		foreach(i,dchar c;text)
-			r+=font.getCharWidth(c);
+			r+=font.getCharWidth(c,page);
 		return r;
 	}
 }
@@ -130,7 +131,7 @@ auto writeImpl(alias draw=void,B)(SacFont!B font,scope const(char)[] text,float 
 		static if(is(draw==void)) float width=0.0f;
 		void write(scope const(char)[] text){
 			static if(is(draw==void)){
-				cX+=scale*font.getTextWidth(text);
+				cX+=scale*font.getTextWidth(text,page);
 				width=max(width,cX);
 			}else cX+=font.rawWrite!draw(text,cX,cY,scale);
 		}
@@ -144,8 +145,8 @@ auto writeImpl(alias draw=void,B)(SacFont!B font,scope const(char)[] text,float 
 				auto cur=text.length-ptext.length;
 				bool hasSpace=writePos<cur&&text[writePos]==' ';
 				auto word=hasSpace?text[writePos+1..cur]:text[writePos..cur];
-				auto wordWidth=scale*font.getTextWidth(word);
-				auto spaceWidth=hasSpace?scale*font.getCharWidth(' '):0;
+				auto wordWidth=scale*font.getTextWidth(word,page);
+				auto spaceWidth=hasSpace?scale*font.getCharWidth(' ',page):0;
 				auto spaceWordWidth=spaceWidth+wordWidth;
 				if(writePos>0&&cX+spaceWordWidth>left+maxWidth) lineBreak();
 				if(wordWidth<=maxWidth){
@@ -157,7 +158,7 @@ auto writeImpl(alias draw=void,B)(SacFont!B font,scope const(char)[] text,float 
 					while(splitPos<cur&&ncX<=left+maxWidth){
 						size_t numCodeUnits=0;
 						auto c=decodeFront(word,numCodeUnits);
-						ncX+=scale*font.getCharWidth(c);
+						ncX+=scale*font.getCharWidth(c,page);
 						splitPos+=numCodeUnits;
 					}
 					write(text[writePos..splitPos]);

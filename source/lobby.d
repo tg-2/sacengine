@@ -1633,9 +1633,9 @@ class Lobby(B){
 				inLobby[player]=false;
 			}
 			if(inLobby[player]!=present){ // (messages of the original lobby)
-				import nttData: formTexts;
+				import nttData: referenceFormTexts;
 				inLobby[player]=present;
-				if(player!=me) say(playerName(player,options)," ",present?formTexts.get("njlp","has joined the game."):formTexts.get("vllp","has left the game."));
+				if(player!=me) say(playerName(player,options)," ",present?referenceFormTexts.get("njlp","has joined the game."):referenceFormTexts.get("vllp","has left the game."));
 			}
 			auto slot=data.slotOf(player);
 			if(!present){

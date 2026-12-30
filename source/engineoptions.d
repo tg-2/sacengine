@@ -61,6 +61,8 @@ static immutable EngineOption[] engineOptions=[
 	{"~syf",EngineOptionKind.slider,"Window scroll Y","Speed of vertical window scrolling (--window-scroll-y-factor)."},
 	{"~ffl",EngineOptionKind.cycle,"Menu filter","How menus and the HUD are scaled to the screen: Sharp, Nearest or Linear (--form-filter)."},
 	{"~smr",EngineOptionKind.cycle,"Shadow resolution","Resolution of the shadow maps (--shadow-map-resolution)."},
+	{"~lng",EngineOptionKind.cycle,"Language","Language of the texts, from the folders in data. Used after a restart (--text-folder)."},
+	{"~voi",EngineOptionKind.cycle,"Voices","Language of the voices; Automatic: as the texts if there are any. Used after a restart (--voice-folder)."},
 ];
 
 // id of the text element on the left of a cycle button
@@ -71,8 +73,8 @@ char[4] engineOptionLabelId(char[4] id){
 }
 
 // layout (as the original's Options: checkboxes as Other Options, sliders as SLID, cycle buttons as Texture Filtering Mode)
-enum engineCheckboxRows=9, engineCheckboxTop=6, engineCheckboxPitch=18, engineSliderTop=168, engineSliderPitch=22, engineCycleTop=366,
-	engineCyclePitch=22, engineOkTop=410;
+enum engineCheckboxRows=9, engineCheckboxTop=6, engineCheckboxPitch=18, engineSliderTop=168, engineSliderPitch=18, engineCycleTop=332,
+	engineCyclePitch=18, engineOkTop=411;
 
 private Element findElement(char[4] formTag,char[4] id){
 	auto form=formTag in forms;

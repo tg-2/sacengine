@@ -2582,7 +2582,7 @@ WizardInfo!B makeWizard(B)(int id,string name,int level,int souls,float experien
 		wizard.creatureStats.maxMana+=100*level;
 		// TODO: boons
 	},(){ assert(0); })(id,level,state);
-	if(!name.length) name=state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(id);
+	if(!name.length) name=state.movingObjectById!((ref obj)=>obj.sacObject.referenceName,()=>null)(id);
 	auto wizard=WizardInfo!B(id,name,level,souls,experience,minLevel,maxLevel,xpRate,move(spellbook));
 	wizard.side=state.movingObjectById!(.side,()=>-1)(id,state);
 	if(originalLevel<minLevel){
@@ -2704,19 +2704,29 @@ struct WizardInfos(B){
 		return &wizards[index];
 	}
 }
+// (as shown: wizards that are named after their type have the name of data/local in the game state)
+string shownName(B)(ref WizardInfo!B wiz,SacObject!B sacObject){
+	return wiz.name.length&&wiz.name!=sacObject.referenceName?wiz.name:sacObject.name;
+}
 string getCreatureName(B)(int id,ObjectState!B state){
-	if(auto wiz=state.getWizard(id))
-		if(wiz.name.length) return wiz.name;
+	if(auto wiz=state.getWizard(id)){
+		auto sacObject=state.movingObjectById!((ref obj)=>obj.sacObject,function SacObject!B(){ return null; })(id);
+		return sacObject?shownName(*wiz,sacObject):wiz.name;
+	}
 	return state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(id);
 }
 string getSideName(B)(int side,ObjectState!B state){
 	if(auto wiz=state.getWizardForSide(side)){
 		if(wiz.name.length) return wiz.name;
-		return state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(wiz.id);
+		return state.movingObjectById!((ref obj)=>obj.sacObject.referenceName,()=>null)(wiz.id); // (used in chat messages of the game state)
 	}
 	string name=null; // the wizard was removed from the world
 	state.eachWizard!((ref wiz,side,name){ if(wiz.side==side) *name=wiz.name; })(side,&name);
 	return name;
+}
+string getShownSideName(B)(int side,ObjectState!B state){ // (getSideName is for the game state)
+	if(auto wiz=state.getWizardForSide(side)) return getCreatureName(wiz.id,state);
+	return getSideName(side,state);
 }
 auto each(alias f,B,T...)(ref WizardInfos!B wizards,T args){
 	foreach(i;0..wizards.length)
@@ -8929,7 +8939,7 @@ ChatMessage!B makeChatMessage(B,R,S)(int senderSlot,int slotFilter,ChatMessageTy
 	import sacfont;
 	auto font=SacFont!B.get(FontType.fn10);
 	auto scale=1.0f;
-	auto settings=FormatSettings(FlowType.left,scale,ChatMessage!B.maxWidth);
+	auto settings=FormatSettings(FlowType.left,scale,ChatMessage!B.maxWidth,referenceCodePage); // (the size is part of the game state)
 	auto textSize=font.getSize(messageArray.data,settings);
 	int textWidth=to!int(textSize.x);
 	int textHeight=to!int(textSize.y);
@@ -8942,7 +8952,7 @@ void adjustChatMessage(B)(ref ChatMessage!B chatMessage, int startFrame){
 	import sacfont;
 	auto font=SacFont!B.get(FontType.fn10);
 	auto scale=1.0f;
-	auto settings=FormatSettings(FlowType.left,scale,ChatMessage!B.maxWidth);
+	auto settings=FormatSettings(FlowType.left,scale,ChatMessage!B.maxWidth,referenceCodePage); // (the size is part of the game state)
 	auto textSize=font.getSize(chatMessage.content.message.data,settings);
 	chatMessage.textWidth=to!int(textSize.x);
 	chatMessage.textHeight=to!int(textSize.y);
