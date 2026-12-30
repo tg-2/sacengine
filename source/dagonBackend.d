@@ -548,6 +548,7 @@ final class SacScene: Scene{
 			renderSlot=controller.controlledSlot;
 			renderSide=controller.controlledSide;
 		}
+		wasPlaying=controller.controlledSlot!=-1;
 		this.controller=controller;
 	}
 
@@ -906,7 +907,9 @@ final class SacScene: Scene{
 		}
 	}
 	void submitTriggerResponse(int side,int triggerId,int choice){
-		if(!controller||side==-1) return;
+		if(!controller) return;
+		if(side==-1) side=controller.controlledSide; // (the wizard of the player is gone)
+		if(side==-1) return;
 		controller.addCommand(Command!DagonBackend(side,triggerId,choice));
 	}
 	void openTriggerAskForm(TriggerAsk* ask){
@@ -5492,7 +5495,7 @@ final class SacScene: Scene{
 					}
 				}
 				foreach(_;0..keyDown[KEY_N]){
-					renderSide=controller?controller.controlledSide:-1;
+					renderSide=ownRenderSide;
 					camera.target=0;
 				}
 				void showMouse(){
@@ -5526,7 +5529,7 @@ final class SacScene: Scene{
 							if(wizard==0) toggleMouse();
 							wizard=0;
 						}
-						renderSide=wizard==0?(controller?controller.controlledSide:-1):state.slots[slot].controlledSide;
+						renderSide=state.current.isValidTarget(wizard,TargetType.creature)?state.slots[slot].controlledSide:ownRenderSide;
 						if(camera.target!=wizard) focusCamera(wizard);
 					}
 				}
@@ -5769,15 +5772,31 @@ final class SacScene: Scene{
 
 	final bool observing(){
 		if(options.observer||camera.target==0||controller&&controller.controlledSlot==-1||!state) return true;
-		if(!controller) return false;
+		return !playing;
+	}
+	// whether the wizard of the player is still in the game (false: the player can only observe)
+	final bool playing(){
+		if(!controller||!state) return true;
 		int slot=controller.controlledSlot;
+		if(slot==-1) return false;
 		int wizard=0<=slot&&slot<state.slots.length?state.slots[slot].wizard:0;
-		if(!wizard||!state.current.isValidTarget(wizard)) return true;
+		if(!wizard||!state.current.isValidTarget(wizard)) return false;
 		auto network=controller.network;
 		// hack to allow chat between surrender and disappearance of wizard
 		// TODO: track surrendering in controller?
-		if(network&&!network.players[network.me].allowedToControlState) return true;
-		return false;
+		if(network&&!network.players[network.me].allowedToControlState) return false;
+		return true;
+	}
+	// the side the scene is rendered for if no other wizard is watched
+	final int ownRenderSide(){ return controller&&playing?controller.controlledSide:-1; }
+	bool wasPlaying=true;
+	// a player who becomes an observer sees everything, as other observers
+	void updateRenderSide(){
+		if(!controller||!state||controller.controlledSlot==-1) return;
+		bool isPlaying=playing;
+		if(isPlaying==wasPlaying) return;
+		wasPlaying=isPlaying;
+		if(renderSide==(isPlaying?-1:controller.controlledSide)) renderSide=ownRenderSide;
 	}
 
 	override void onLogicsUpdate(Duration dt){
@@ -6503,6 +6522,7 @@ final class SacScene: Scene{
 				frameprof.markLogic("misc");
 				controller.run(); // (the simulation steps and the network)
 				frameprof.markLogic("run");
+				updateRenderSide();
 				updateCampaign();
 				checkFrameTime(dt);
 				if(!gameEnded){
