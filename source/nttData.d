@@ -344,7 +344,7 @@ string[char[4]] makeSampByTag(bool readFromWads,string voiceFolder="local"){
 		auto folder=localizedFolder(readFromWads,voiceFolder,"sfx_");
 		auto voices=folder?makeFileIndex(readFromWads,[folder],"SAMP",false):null;
 		if(voices.length){
-			foreach(tag,file;voices) r[tag]=file;
+			foreach(tag,file;voices) if(tag in r) r[tag]=file; // (all players have to have the same samples)
 			writeln("using voices from data/",voiceFolder," (",voices.length," samples)");
 		}else stderr.writeln("warning: no voices found in data/",voiceFolder,"/sfx_*.wad, using default voices");
 	}
@@ -496,7 +496,7 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 		localized=localizedFolders(readFromWads,textFolder);
 		if(auto lang=localizedFolder(readFromWads,textFolder,"lang_")){ // (e.g. "extracted/Deutsch/lang_german/LANG.WAD!": "german")
 			import translation: loadTranslations;
-			loadTranslations(lang.dirName.baseName["lang_".length..$]);
+			loadTranslations(textFolder,lang.dirName.baseName["lang_".length..$]);
 		}
 		if(localized.texts.length) writeln("using texts from data/",textFolder);
 		else stderr.writeln("warning: no texts found in data/",textFolder,"/lang_*.wad, using default texts");

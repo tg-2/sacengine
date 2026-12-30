@@ -19,10 +19,18 @@ class WadManager{
 	}
 	void indexWADs(string dataDir){
 		import std.file:dirEntries,SpanMode;
-		foreach(string wad;dirEntries(dataDir,"*.wad",SpanMode.depth)){
-			enforce(wad.startsWith(dataDir)&&wad.endsWith(".wad"));
+		import std.uni: icmp;
+		foreach(string wad;dirEntries(dataDir,SpanMode.depth)){
+			if(icmp(wad.extension,".wad")!=0) continue; // (*.WAD on some discs)
+			enforce(wad.startsWith(dataDir));
 			auto directory=buildPath("extracted",relativePath(absolutePath(wad[0..$-".wad".length]),absolutePath(dataDir)));
-			indexWAD(wad,directory);
+			auto folder=relativePath(absolutePath(wad),absolutePath(dataDir)).pathSplitter.front;
+			bool required=folder==wad.baseName||icmp(folder,"local")==0;
+			try indexWAD(wad,directory);
+			catch(Exception e){
+				if(required) throw e;
+				stderr.writeln("\nwarning: ",e.msg); // (another language, the game also works without it)
+			}
 			write(".");
 			stdout.flush();
 		}

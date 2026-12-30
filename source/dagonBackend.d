@@ -1352,6 +1352,11 @@ final class SacScene: Scene{
 			put(sformat(buffer[],"%d",number));
 		}
 		static string label(char[4] tag,string fallback){ return formTexts.get(tag,fallback); }
+		static string levelLabel(){ // (from "Level %d")
+			static import std.string;
+			import nttData: texts;
+			return std.string.strip(texts.get("#lvl","Level %d").findSplit("%d")[0]);
+		}
 		void line(string text){
 			if(configuration.length) *configuration~='\n';
 			put(text);
@@ -1380,7 +1385,7 @@ final class SacScene: Scene{
 					line(translated("Replay not saved, declined by %s",data.replayDeclined.data));
 				}
 			}
-			if(level!=-1&&level!=minLevel) setting(label("#lvl","Level"),level);
+			if(level!=-1&&level!=minLevel) setting(levelLabel(),level);
 			if(minLevel!=-1) setting(label("niml","Min. level"),minLevel);
 			if(maxLevel!=-1) setting(label("xaml","Max. level"),maxLevel);
 			if(souls!=-1) setting(label("rpsn","Starting souls"),souls);
@@ -2564,12 +2569,12 @@ final class SacScene: Scene{
 				case "~ffl": setElementText(*element,formFilterText(options.formFilter)); break;
 				case "~smr": setElementText(*element,shadowMapResolutionText(options.shadowMapResolution)); break;
 				case "~lng":
-					setElementText(*element,languageText(options.textFolder));
-					element.enabled=textFolderChoices().length>1;
+					setElementText(*element,languageText(options.textFolder.length?options.textFolder:"local"));
+					element.enabled=textFolderChoices().length>1||!options.textFolder.among("","local"); // (one that is not installed any more can be reset)
 					break;
 				case "~voi":
 					setElementText(*element,languageText(options.voiceFolder));
-					element.enabled=availableLanguages.voiceFolders.length!=0;
+					element.enabled=availableLanguages.voiceFolders.length!=0||!options.voiceFolder.among("","local");
 					break;
 				case "opit": element.checked=true; break; // (default)
 				case "vrpc": element.enabled=audioDevices().length!=0; break; // (OpenAL devices)
@@ -4588,7 +4593,7 @@ final class SacScene: Scene{
 		if(!observing){
 			if(!observing){
 				if(camera.target&&state.current.isValidTarget(camera.target))
-					name=getCreatureName(camera.target,state.current);
+					name=getReferenceCreatureName(camera.target,state.current); // (sent to the others)
 				if(!name.length) name=getSideName(renderSide,state.current);
 			}
 		}else name=options.name;

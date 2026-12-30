@@ -39,9 +39,9 @@ string translated(T...)(string text,scope T values)if(T.length!=0){
 	return result;
 }
 
-string[string] parseTranslations(string data){
+string[string] parseTranslations(string data,scope void delegate(string line,string problem) warn=null){
 	import std.string: lineSplitter, strip, startsWith, chompPrefix;
-	import std.algorithm: findSplit;
+	import std.algorithm: findSplit, count;
 	import std.array: replace;
 	string[string] result;
 	foreach(line;data.chompPrefix("\uFEFF").lineSplitter){
@@ -49,20 +49,25 @@ string[string] parseTranslations(string data){
 		if(!line.length||line.startsWith("#")) continue;
 		auto parts=line.findSplit(" = ");
 		auto original=parts[0].strip, translation=parts[2].strip;
+		if(warn&&!parts[1].length) warn(line,"no \" = \"");
+		if(warn&&translation.length&&original.count("%s")!=translation.count("%s")) warn(line,"different number of %s");
 		if(original.length&&translation.length) result[original.replace(`\n`,"\n")]=translation.replace(`\n`,"\n");
 	}
 	return result;
 }
 
-// language: the name in lang_<name>.wad
-void loadTranslations(string language){
+// names: of the folder in data/, or the name in lang_<name>.wad (the first one that has a file)
+void loadTranslations(string[] names...){
 	import std.stdio: stderr;
 	import std.file: readText;
 	import std.uni: toLower;
 	import util: findFileIgnoringCase;
 	translations=null;
-	auto filename=findFileIgnoringCase(["languages",language.toLower~".txt"]);
-	if(!filename) return;
-	try translations=parseTranslations(readText(filename));
-	catch(Exception e) stderr.writeln("warning: failed to read ",filename," (",e.msg,")");
+	foreach(name;names){
+		auto filename=findFileIgnoringCase(["languages",name.toLower~".txt"]);
+		if(!filename) continue;
+		try translations=parseTranslations(readText(filename),(string line,string problem){ stderr.writeln("warning: ",filename,": ",problem,": ",line); });
+		catch(Exception e) stderr.writeln("warning: failed to read ",filename," (",e.msg,")");
+		return;
+	}
 }

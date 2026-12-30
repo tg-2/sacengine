@@ -2716,10 +2716,13 @@ string getCreatureName(B)(int id,ObjectState!B state){
 	}
 	return state.movingObjectById!((ref obj)=>obj.sacObject.name,()=>null)(id);
 }
+string getReferenceCreatureName(B)(int id,ObjectState!B state){ // (does not depend on the language of this player)
+	if(auto wiz=state.getWizard(id)) if(wiz.name.length) return wiz.name;
+	return state.movingObjectById!((ref obj)=>obj.sacObject.referenceName,()=>null)(id);
+}
 string getSideName(B)(int side,ObjectState!B state){
 	if(auto wiz=state.getWizardForSide(side)){
-		if(wiz.name.length) return wiz.name;
-		return state.movingObjectById!((ref obj)=>obj.sacObject.referenceName,()=>null)(wiz.id); // (used in chat messages of the game state)
+		return getReferenceCreatureName(wiz.id,state); // (used in chat messages of the game state)
 	}
 	string name=null; // the wizard was removed from the world
 	state.eachWizard!((ref wiz,side,name){ if(wiz.side==side) *name=wiz.name; })(side,&name);
@@ -35775,7 +35778,7 @@ void triggerText(B)(scope void delegate(scope const(char)[]) sink,ref TriggerSta
 				else sink(" "), sink(translated("and")), sink(" ");
 			}
 			first=false;
-			auto name=getSideName(i,state);
+			auto name=getShownSideName(i,state);
 			if(name=="") name=translated("Anonymous");
 			putTranslated(sink,"%s's",name);
 		}

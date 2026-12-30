@@ -1297,7 +1297,7 @@ SacFormState!B sacFormInstance(B)(SacForm!B form){
 	int defaultIndex=-1;
 	int escapeIndex=-1;
 	int okIndex=-1;
-	void addForm(SacForm!B currentForm,int parent,int parentSacFormIndex){
+	void addForm(SacForm!B currentForm,int parent,int parentSacFormIndex,string mouseoverText=null){
 		int current=to!int(elements.length);
 		elements~=ElementState(ElementType.form,currentForm.tag,currentForm.mouseoverText,0,parent,parentSacFormIndex); // TODO: enabled, visible?
 		foreach(sacFormIndex,ref sacElement;currentForm.sacElements){
@@ -1317,13 +1317,14 @@ SacFormState!B sacFormInstance(B)(SacForm!B form){
 				auto flags=currentForm.form.elements[sacElement.formIndex].flags;
 				auto enabled=!(flags&ElementFlags.disabled);
 				auto visible=!(flags&ElementFlags.hidden);
-				elements~=ElementState(sacElement.type,sacElement.id,sacElement.mouseoverText,0,parent,to!int(sacFormIndex),enabled,visible);
+				auto isSlider=sacElement.type==ElementType.slider; // (the text of a slider is the one of its subform)
+				elements~=ElementState(sacElement.type,sacElement.id,isSlider&&!sacElement.mouseoverText.length?mouseoverText:sacElement.mouseoverText,0,parent,to!int(sacFormIndex),enabled,visible);
 				if(sacElement.type==ElementType.entrybox){
 					elements[$-1].textInputWidth=max(0,cast(int)(sacElement.size.x+0.5f)-40);
 				}
 			}else{
 				enforce(sacElement.subForms.length==1);
-				addForm(sacElement.subForms[0].form,current,to!int(sacFormIndex));
+				addForm(sacElement.subForms[0].form,current,to!int(sacFormIndex),sacElement.mouseoverText);
 			}
 		}
 		elements[current].numChildren=to!int(elements.length)-(current+1);
