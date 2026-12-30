@@ -305,6 +305,7 @@ struct AvailableLanguages{
 	string[] textFolders,voiceFolders;
 }
 AvailableLanguages availableLanguages;
+string shownTextFolder="local",shownVoiceFolder="local"; // the ones that are used (see initNTTData), also for maps (see maplanguage.d)
 AvailableLanguages findLanguages(bool readFromWads){
 	import std.algorithm: sort;
 	import std.path: dirSeparator;
@@ -488,6 +489,8 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	if(!textFolder.length) textFolder="local";
 	if(!voiceFolder.length) // (automatic: the voices of the language of the texts if it has any)
 		voiceFolder=textFolder!="local"&&localizedFolder(readFromWads,textFolder,"sfx_")?textFolder:"local";
+	shownTextFolder=textFolder;
+	shownVoiceFolder=voiceFolder;
 	LocalizedFolders localized;
 	if(textFolder!="local"){
 		localized=localizedFolders(readFromWads,textFolder);

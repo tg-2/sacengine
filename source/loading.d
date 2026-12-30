@@ -107,17 +107,18 @@ string loadingScreenSample(string mapFolder){
 	char[4] name=cast(char[4])data[4..8];
 	if(name=="\0\0\0\0") return null;
 	reverse(cast(ubyte[])name[]);
-	auto filename=buildPath(mapFolder,"SAMP.FLDR",normalizeFilename(name[].idup)~".SAMP");
+	import maplanguage: shownMapSample;
+	auto filename=shownMapSample(mapFolder,normalizeFilename(name[].idup));
 	return fileExists(filename)?filename:null;
 }
 // LIMG.DATA: 384x384 picture (one palette index per pixel, rows from the top), followed by the palette (RGB)
 // without it, the original shows data/defaultmap.tga
 enum loadingScreenPictureSize=384;
 ubyte[] loadingScreenPictureRGB(string mapFolder){
-	import std.path: buildPath;
+	import maplanguage: shownMapFile;
 	import util: fileExists, readFile;
 	enum n=loadingScreenPictureSize*loadingScreenPictureSize;
-	auto limg=buildPath(mapFolder,"LIMG.DATA");
+	auto limg=shownMapFile(mapFolder,"LIMG.DATA");
 	if(!fileExists(limg)) return null;
 	auto data=readFile(limg);
 	if(data.length!=n+3*256) return null;
@@ -199,9 +200,9 @@ ubyte[] mapPreviewRGB(string filename){
 }
 // DESC.TEXT: the map description is shown next to the picture
 string loadingScreenText(string mapFolder){
-	import std.path: buildPath;
+	import maplanguage: shownMapFile;
 	import util: fileExists;
 	import text_: loadText;
-	auto desc=buildPath(mapFolder,"ENGL.LANG","DESC.TEXT");
+	auto desc=shownMapFile(mapFolder,"ENGL.LANG","DESC.TEXT");
 	return fileExists(desc)?loadText(desc):null;
 }

@@ -15,6 +15,7 @@ import bots.shiny, bots.warlord;
 import trig_state;
 import ritualvisuals, animatedeadvisuals;
 import weather;
+import maplanguage: SpeechDurations;
 enum int updateFPS=60;
 static assert(updateFPS%animFPS==0);
 enum updateAnimFactor=updateFPS/animFPS;
@@ -35396,6 +35397,13 @@ final class Triggers(B){
 	string[] campaignVariables; // names of [CAMPAIGN] variables without the prefix (null: other variable), see campaign.d
 	MissionObjective[] objectives;
 	TriggerMarker[] markers;
+	int[char[4]] speechSampleDurations, speechTextDurations; // see GameInit.speechDurations
+	void setSpeechDurations(SpeechDurations durations){
+		speechSampleDurations=null;
+		speechTextDurations=null;
+		foreach(ref sample;durations.samples) speechSampleDurations[sample.tag]=sample.duration;
+		foreach(ref text;durations.texts) speechTextDurations[text.tag]=text.duration;
+	}
 	this(Trig trig,NTTs ntts){
 		this.trig=trig;
 		variableNames=trig.variableNames;
@@ -36707,6 +36715,7 @@ struct GameInit(B){
 		CampaignVariable[] variables;
 	}
 	Campaign campaign;
+	SpeechDurations speechDurations; // speeches that do not take as long as in the map: games for one player in another language, see maplanguage.d
 	GameMode gameMode;
 	int gameModeParam;
 	int replicateCreatures=1;
@@ -36770,6 +36779,7 @@ struct SlotInfo{
 }
 
 void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameInit){ // returns id of controlled wizard
+	state.triggers.setSpeechDurations(gameInit.speechDurations);
 	state.settings.gameMode=gameInit.gameMode;
 	state.settings.gameModeParam=gameInit.gameModeParam;
 	if(gameInit.alwaysOnMinimap) state.enableAlwaysOnMinimap();
