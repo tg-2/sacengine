@@ -1088,7 +1088,7 @@ struct CreatureAI{
 	int evasionTimer=0;
 	int targetId=0;
 	int lastAttackerId=0;
-	int meleePauseEnd=0; // frame when the pause after a melee attack without an attack order ends
+	int meleePauseEnd=0; // a creature without an attack order does not start a melee attack before this frame, see restartDecisions
 	uint behaviorFlags=0;
 	uint grudgeMask=0; // bitmask of sides personally treated as enemies if behaviorFlags bit 14 is set
 	int grudgeTimer=0; // frames until grudgeMask is cleared (refreshed to 2*updateFPS on damage)
@@ -14588,7 +14588,7 @@ bool order(B)(ref MovingObject!B object,Order order,ObjectState!B state,int side
 		previousOrder=object.creatureAI.order;
 	object.creatureAI.orderQueue.clear();
 	object.creatureAI.order=order;
-	object.creatureAI.meleePauseEnd=0;
+	object.restartDecisions(state);
 	object.creatureAI.blockedDestination=Vector3f.init;
 	if(previousOrder.command!=CommandType.none){
 		if(object.hasOrders(state)) object.creatureAI.orderQueue.pushFront(object.creatureAI.order);
@@ -14646,7 +14646,7 @@ bool prequeueOrder(B)(ref MovingObject!B object,Order order,ObjectState!B state,
 				object.creatureAI.orderQueue.pushFront(object.creatureAI.order);
 		}
 		object.creatureAI.order=order;
-		object.creatureAI.meleePauseEnd=0;
+		object.restartDecisions(state);
 		object.creatureAI.blockedDestination=Vector3f.init;
 	}
 	return true;
@@ -14674,6 +14674,7 @@ void clearOrder(B)(ref MovingObject!B object,ObjectState!B state){
 	if(object.creatureState.mode==CreatureMode.usingAbility) return; // TODO: handle shooting the same way?
 	object.clearPeasantAutonomousOrder();
 	object.stop(state);
+	if(object.hasOrders(state)) object.restartDecisions(state);
 	if(!object.creatureAI.orderQueue.empty){
 		object.creatureAI.order=object.creatureAI.orderQueue.front;
 		object.creatureAI.orderQueue.popFront();
@@ -15475,10 +15476,18 @@ bool meleeAttackIsDownward(B)(ref MovingObject!B object,Vector3f target,ObjectSt
 	return target.z+downwardThreshold<object.center.z;
 }
 
-// original (0x473130, 0x495320, 0x493b70): creatures choose what to do every 17 frames. An attack they chose themselves (also while
-// they advance, guard or patrol) is over with its animation, and the next one starts when they choose again (a multiple of 17 frames after
-// the start of the previous one). An attack order stays, and the next attack starts at once.
+// original (0x473130, 0x495320, 0x493b70): creatures choose what to do every 17 frames, but not during a melee attack. An attack they
+// chose themselves (also while they advance, guard or patrol) is over with its animation, and the next one starts when they choose again.
+// An attack order stays, and the next attack starts at once.
 enum decisionInterval=17;
+// original (0x46de40, 0x473060): with a new order and at the end of an order, a creature chooses at once and then every 17 frames from
+// there. If it is attacking, the next choice is therefore at the first multiple of 17 frames after the end of the animation.
+void restartDecisions(B)(ref MovingObject!B object,ObjectState!B state){
+	object.creatureAI.meleePauseEnd=0;
+	if(!object.isMeleeAttacking(state)) return;
+	auto remaining=(object.numAnimationFrames-object.frame)*object.slowdownFactor;
+	object.creatureAI.meleePauseEnd=state.frame+(remaining/decisionInterval+1)*decisionInterval;
+}
 bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool ordered=false){
 	if(!isValidAttackTarget(targetId,state)) return false;
 	enum meleeHitboxFactor=0.8f;
@@ -15540,10 +15549,8 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 	}
 	if(target){
 		bool downward=object.meleeAttackIsDownward(targetPosition,state);
-		if((ordered||object.creatureAI.meleePauseEnd<=state.frame)&&object.startMeleeAttacking(downward,state)){
-			auto duration=object.sacObject.numFrames(object.animationState)*updateAnimFactor;
-			object.creatureAI.meleePauseEnd=ordered?0:state.frame+(duration/decisionInterval+1)*decisionInterval;
-		}
+		if((ordered||object.creatureAI.meleePauseEnd<=state.frame)&&object.startMeleeAttacking(downward,state))
+			object.restartDecisions(state);
 		object.creatureState.targetFlyingHeight=float.nan;
 	}else if(!object.rangedAttack){ // TODO: revisit, probably this should be removed
 		if(object.creatureState.movement==CreatureMovement.flying){
