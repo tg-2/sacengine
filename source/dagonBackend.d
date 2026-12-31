@@ -704,7 +704,7 @@ final class SacScene: Scene{
 	}
 
 	void positionCamera(){
-		if(camera.target){
+		if(camera.target&&state.current.isValidTarget(camera.target,TargetType.creature)){ // (it can disappear during cinematics)
 			import std.typecons: Tuple, tuple;
 			static Tuple!(Vector3f,float) computePosition(B)(MovingObject!B obj,float turn,Camera camera,ObjectState!B state){
 				auto zoom=camera.zoom;
