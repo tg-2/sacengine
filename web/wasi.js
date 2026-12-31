@@ -29,6 +29,12 @@ function makeWASI({ memory, args, print, persist }) {
 		if (content instanceof Uint8Array) { file.data = content; file.size = content.length; } else { file.blob = content; file.size = content.size; }
 		d.entries.set(name.toLowerCase(), file);
 	}
+	function addDir(path) { // creates directories (and parents) without marking files dirty; used for persisted empty folders
+		const [d, name] = parent(root, path, true); if (!d || !name) return;
+		let dir = d.entries.get(name.toLowerCase());
+		if (!dir) { dir = directory(name); dir.parent = d; d.entries.set(name.toLowerCase(), dir); }
+		return dir;
+	}
 	const reader = typeof FileReaderSync !== "undefined" ? new FileReaderSync() : null, BLOCK = 1 << 18;
 	function read(file, position, target, offset, length) {
 		length = Math.min(length, file.size - position); if (length <= 0) return 0;
@@ -153,8 +159,8 @@ function makeWASI({ memory, args, print, persist }) {
 		},
 		path_filestat_get(fd, flags, path, length, p) { const a = at(fd, path, length); if (!a) return E.BADF; const n = lookup(a[0], a[1]); if (!n) return E.NOENT; filestat(p, n); return 0; },
 		path_filestat_set_times() { return 0; },
-		path_create_directory(fd, path, length) { const a = at(fd, path, length); if (lookup(a[0], a[1])) return E.EXIST; const [d, name] = parent(a[0], a[1]); if (!d) return E.NOENT; const n = directory(name); n.parent = d; d.entries.set(name.toLowerCase(), n); return 0; },
-		path_remove_directory(fd, path, length) { const a = at(fd, path, length), n = lookup(a[0], a[1]); if (!n) return E.NOENT; if (!n.entries) return E.NOTDIR; if (n.entries.size) return E.NOTEMPTY; n.parent.entries.delete(n.name.toLowerCase()); return 0; },
+		path_create_directory(fd, path, length) { const a = at(fd, path, length); if (lookup(a[0], a[1])) return E.EXIST; const [d, name] = parent(a[0], a[1]); if (!d) return E.NOENT; const n = directory(name); n.parent = d; d.entries.set(name.toLowerCase(), n); persist(pathOf(n) + "/", new Uint8Array(0)); return 0; },
+		path_remove_directory(fd, path, length) { const a = at(fd, path, length), n = lookup(a[0], a[1]); if (!n) return E.NOENT; if (!n.entries) return E.NOTDIR; if (n.entries.size) return E.NOTEMPTY; persist(pathOf(n) + "/", null); n.parent.entries.delete(n.name.toLowerCase()); return 0; },
 		path_unlink_file(fd, path, length) { const a = at(fd, path, length), n = lookup(a[0], a[1]); if (!n) return E.NOENT; if (n.entries) return E.ISDIR; if (n.own) persist(pathOf(n), null); n.parent.entries.delete(n.name.toLowerCase()); return 0; },
 		path_rename(fd, path, length, to, toPath, toLength) {
 			const a = at(fd, path, length), b = at(to, toPath, toLength), n = lookup(a[0], a[1]); if (!n) return E.NOENT; const [d, name] = parent(b[0], b[1]); if (!d) return E.NOENT;
@@ -164,5 +170,5 @@ function makeWASI({ memory, args, print, persist }) {
 		path_link() { return E.NOSYS; }, path_symlink() { return E.NOSYS; }, path_readlink() { return E.INVAL; },
 		sock_accept() { return E.NOSYS; }, sock_recv() { return E.NOSYS; }, sock_send() { return E.NOSYS; }, sock_shutdown() { return E.NOSYS; },
 	};
-	return { imports: W, addFile, root, exists: p => !!lookup(root, p) };
+	return { imports: W, addFile, addDir, root, exists: p => !!lookup(root, p) };
 }

@@ -69,7 +69,8 @@ onmessage = async ({ data: [type, data] }) => {
 	const al = makeAL(memory, (c, transfer) => { sound.push(c); if (transfer) soundTransfer.push(...transfer); if (sound.length > 500) flushSound(); });
 	const wasi = makeWASI({ memory, args: ["sacengine", ...data.args], print: (l, error) => post("print", [l, error]), persist: (path, content) => post("persist", [path, content]) });
 	for (const [path, file] of data.files) wasi.addFile(path, file);
-	for (const [path, content] of data.saved) wasi.addFile(path, content, true);
+	for (const [path] of data.saved) if (path.endsWith("/")) wasi.addDir(path.slice(0, -1));
+	for (const [path, content] of data.saved) if (!path.endsWith("/")) wasi.addFile(path, content, true);
 	try {
 		const url = "sacengine.wasm", response = await fetch(url); if (!response.ok) throw new Error("cannot load " + url);
 		const module = await WebAssembly.compileStreaming(response).catch(async () => WebAssembly.compile(await (await fetch(url)).arrayBuffer()));
