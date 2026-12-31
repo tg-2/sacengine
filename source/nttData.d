@@ -393,8 +393,11 @@ string[char[4]] makeSampByTag(bool readFromWads,string voiceFolder="local"){
 		if(auto number=add(voiceFolder)) writeln("using voices: ",voiceFolder," (",number," samples)");
 		else stderr.writeln("warning: no voices found for '",voiceFolder,"' (sfx_*.wad), using default voices");
 	}
-	// samp names flp1, flp2, flp3, flp4, flp5 appear in both pyro and comn. TODO: figure this out
-	r["5plf"]="extracted/sounds/SFX_.WAD!/comn.FLDR/flp5.SAMP";
+	// The names flp1 to flp5 are used twice: for wingflap1.wav to wingflap5.wav (comn) and for fireloop1.wav to fireloop5.wav (pyro).
+	// The original loads the samples in the order of the WAD and plays the first one with the tag (Sound.dll 0x12004b20): those in
+	// comn, also for fire (Xfir in spel.SSET: firewall, rings of fire, explosion). The ones in pyro cannot be reached by their tag.
+	static immutable char[4][5] flapTags=["1plf","2plf","3plf","4plf","5plf"];
+	foreach(tag;flapTags) r[tag]="extracted/sounds/SFX_.WAD!/comn.FLDR/flp"~tag[0]~".SAMP";
 	return r;
 }
 // for the game logic: does not depend on the installed languages (the file can be missing in the one of this player)
