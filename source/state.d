@@ -16299,6 +16299,24 @@ bool surrender(B)(int side,ObjectState!B state){
 	return true;
 }
 
+// a bot continues to play for a player during the game, or the player gets the side back
+bool setSideType(B)(int side,SideType type,ObjectState!B state){
+	if(!(0<=side&&side<state.sid.sides.length)||type!=SideType.human&&!type.isBot) return false;
+	auto data=&state.sid.sides[side];
+	if(data.sideType==type) return false;
+	data.setSideType(type,data.betaPatchBots);
+	if(auto wizard=state.getWizardForSide(side)){
+		// the wizard does not continue to walk where the previous one wanted. The player can already have started to walk again:
+		// this is not stopped, as a wizard who has no order from the bot does not walk because of it
+		state.movingObjectById!((ref obj,type,state){
+			if(type==SideType.human&&!obj.hasOrders(state)) return;
+			obj.clearOrderQueue(state);
+			obj.stop(state);
+		},(){})(wizard.id,type,state);
+	}
+	return true;
+}
+
 void screenShake(B)(Vector3f position,int lifetime,float strength,float range,ObjectState!B state){
 	state.addEffect(ScreenShake(position,lifetime,strength,range));
 }
@@ -34173,6 +34191,7 @@ final class ObjectState(B){ // (update logic)
 			case castSpell: success=startCasting(command.wizard,command.spell,OrderTarget(command.target),this); break;
 			case dropSoul: success=.dropSoul(command.wizard,this); break;
 			case surrender: success=.surrender(command.side,this); break;
+			case setSideType: success=.setSideType(command.side,command.sideType,this); break;
 			case chatMessage: success=sendChatMessage(command.chatMessage,this); break;
 			case triggerResponse: success=applyTriggerResponse(command,this); break;
 			case cinematicIdle: break;
@@ -35196,8 +35215,10 @@ struct SideData(B){
 	float damageFactor=1.0f; // incoming damage scalar
 	ShinyAI!B shinyAI; // null unless sideType==SideType.shinyBot
 	WarlordAI warlordAI; // only used if sideType==SideType.warlordBot
-	void setSideType(SideType type,bool betaPatchBots=false){
+	bool betaPatchBots=false; // (for shinyAI)
+	void setSideType(SideType type,bool betaPatchBots){
 		sideType=type;
+		this.betaPatchBots=betaPatchBots;
 		if(type==SideType.shinyBot){
 			if(shinyAI is null) shinyAI=new ShinyAI!B;
 			shinyAI.setBetaPatchBots(betaPatchBots);
@@ -36026,7 +36047,7 @@ Cursor cursor(B)(ref OrderTarget target,int renderSide,bool showIcon,ObjectState
 
 bool hasClickSound(CommandType type){
 	final switch(type) with(CommandType){
-		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations: return false;
+		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType: return false;
 		case select,selectAll,automaticSelectAll,toggleSelection,addAllToSelection,automaticAddAllToSelection,defineGroup,addToGroup,selectGroup,move,guard,guardArea,attack,advance,castSpell,useAbility: return true;
 	}
 }
@@ -36065,12 +36086,12 @@ SoundType soundType(B)(Command!B command){
 		case dropSoul: return SoundType.none;
 		case surrender: return SoundType.none;
 		case chatMessage: return SoundType.none;
-		case turnToFace,triggerResponse,cinematicIdle,setSpeechDurations: return SoundType.none;
+		case turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType: return SoundType.none;
 	}
 }
 SoundType responseSoundType(B)(Command!B command){
 	final switch(command.type) with(CommandType){
-			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations:
+			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType:
 			return SoundType.none;
 		case select,selectAll,toggleSelection,addAllToSelection,selectGroup:
 			return SoundType.selected;
@@ -36456,6 +36477,7 @@ enum CommandType{
 	cinematicIdle,
 
 	setSpeechDurations, // the language was changed in a game for one player, see Controller.updateSpeechDurations
+	setSideType, // (from the host of a network game: a bot plays for a player who has dropped, see Controller.updateBotsOnDrop)
 }
 
 enum CommandQueueing{
@@ -36506,7 +36528,7 @@ struct Command(B){
 			case turnToFace:
 				assert(target.type.among(TargetType.terrain,TargetType.creature,TargetType.building));
 				break;
-			case triggerResponse,setSpeechDurations:
+			case triggerResponse,setSpeechDurations,setSideType:
 				assert(0);
 		}
 	}do{
@@ -36585,6 +36607,12 @@ struct Command(B){
 		this.speechDurations=speechDurations;
 	}
 
+	this(int side,SideType sideType){
+		this.type=CommandType.setSideType;
+		this.side=side;
+		this.sideType=sideType;
+	}
+
 	CommandType type;
 	int side;
 	int wizard;
@@ -36596,6 +36624,7 @@ struct Command(B){
 	int group=-1;
 	int triggerId=0;
 	int triggerChoice=0;
+	SideType sideType=SideType.human;
 
 	bool isApplicable(B)(ObjectState!B state){
 		if(type==CommandType.triggerResponse) return triggerId!=0;
