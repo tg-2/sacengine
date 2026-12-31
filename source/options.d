@@ -85,6 +85,8 @@ struct Options{
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
 	bool customCampaignWarlords=false; // custom campaigns: the Warlord bot plays the enemy wizards (see campaignoptions.d and campaign.CampaignRules)
+	bool customCampaignLobby=false; // custom campaigns: a lobby opens before every mission
+	bool customCampaignMultiplayer=false; // custom campaigns: other players can join this lobby and play the other wizards of the map
 	// input options
 	string hotkeyFilename="";
 	Hotkeys hotkeys;
@@ -288,7 +290,7 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
 // settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)
-enum campaignSettings=["customCampaignWarlords"];
+enum campaignSettings=["customCampaignWarlords","customCampaignLobby","customCampaignMultiplayer"];
 
 // language (saved in the same way, Defaults in the Options does not change it)
 enum languageSettings=["textFolder","voiceFolder"];

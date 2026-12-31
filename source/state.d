@@ -36749,6 +36749,8 @@ struct GameInit(B){
 	struct Slot{
 		int wizardIndex=-1;
 		SideType sideType;
+		int mapSide=-1; // (campaign with a lobby) instead of an own wizard, the slot gets the wizard that the map places on this side
+		string mapName; // name of the player who plays this wizard (null: the wizard keeps its own)
 	}
 	Slot[] slots;
 	struct Wizard{
@@ -36957,6 +36959,16 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 		}
 		if(0<=wiz.side&&wiz.side<32) // TODO: support?
 			altarSides|=1<<wiz.side;
+	}
+	foreach(i,ref slot;gameInit.slots){
+		if(!(0<=slot.mapSide&&slot.mapSide<32)) continue;
+		slots[i].controlledSide=slot.mapSide;
+		if(auto wizard=state.getWizardForSide(slot.mapSide)){
+			slots[i].wizard=wizard.id;
+			if(slot.mapName.length) wizard.name=slot.mapName;
+		}
+		if(slot.sideType==SideType.human||gameInit.aiSides&&state.sid.sides[slot.mapSide].sideType!=SideType.neutral)
+			state.sid.sides[slot.mapSide].setSideType(slot.sideType,gameInit.betaPatchBots);
 	}
 	state.sides.setSlots(slots.data);
 	foreach(ref side;state.sid.sides.data){

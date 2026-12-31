@@ -243,6 +243,26 @@ bool mayAnswerFor(int side,int ownerSide,uint humanSides){
 	return !(0<=ownerSide&&ownerSide<32&&humanSides&(1u<<ownerSide));
 }
 
+// Campaign: the triggers of a mission are made for one player. If other players have the other wizards of the map (see campaign.d,
+// campaignSlots), only the player of the campaign answers questions and skips speeches, and for the triggers the sides of the others
+// are still sides of the computer.
+uint campaignPlayerMask(B)(ObjectState!B state){ // (0: defeated)
+	auto side=state.sides.scenarioSide(0);
+	return 0<=side&&side<32&&!state.isDefeated(side)?1u<<side:0;
+}
+bool isCampaignOpponent(B)(int side,ObjectState!B state){ // side of a human player other than the one of the campaign
+	return state.trig.campaign&&side!=state.sides.scenarioSide(0)&&state.sideType(side)==SideType.human;
+}
+// the mission is over for the player of the campaign: so it is for the others, allies share the result, for enemies it is the opposite
+void endCampaignMissionForOthers(B)(bool won,ObjectState!B state){
+	auto player=state.sides.scenarioSide(0);
+	foreach(side;0..to!int(min(32,state.sid.sides.length))){
+		if(!isCampaignOpponent(side,state)||state.isDefeated(side)||state.isVictorious(side)) continue;
+		if((state.getStance(side,player)==Stance.ally)==won) state.victory(side);
+		else state.defeat(side);
+	}
+}
+
 // Trigger responses use the ordinary command/recording/network path. Ids identify the exact wait;
 // stale, duplicated, misdirected, and otherwise invalid responses have no effect.
 bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref TriggerState!B triggerState,Triggers!B triggers,uint humanSides=0){
@@ -284,7 +304,8 @@ bool applyTriggerResponseImpl(B)(int side,int triggerId,int triggerChoice,ref Tr
 bool applyTriggerSkip(B)(int side,int triggerChoice,ObjectState!B state){
 	if(triggerChoice!=0||!(0<=side&&side<32)) return false;
 	uint requiredVotes=0;
-	foreach(voterSide;0..min(32,state.sid.sides.length)){
+	if(state.trig.campaign) requiredVotes=campaignPlayerMask(state);
+	else foreach(voterSide;0..min(32,state.sid.sides.length)){
 		if(state.sid.sides[voterSide].sideType!=SideType.human||state.isDefeated(voterSide)) continue;
 		requiredVotes|=1u<<voterSide;
 	}
@@ -309,7 +330,10 @@ bool applyTriggerResponse(B)(Command!B command,ObjectState!B state){
 	// int.min is reserved for collective speech-skip attempts, not an ordinary response ID.
 	if(command.triggerId==int.min) return applyTriggerSkip(command.side,command.triggerChoice,state);
 	uint humanSides=0; // (as for skipping)
-	foreach(side;0..min(32,state.sid.sides.length))
+	if(state.trig.campaign){
+		humanSides=campaignPlayerMask(state);
+		if(!(0<=command.side&&command.side<32&&humanSides&(1u<<command.side))) return false;
+	}else foreach(side;0..min(32,state.sid.sides.length))
 		if(state.sid.sides[side].sideType==SideType.human&&!state.isDefeated(side)) humanSides|=1u<<side;
 	return applyTriggerResponseImpl(command.side,command.triggerId,command.triggerChoice,state.trig,state.triggers,humanSides);
 }
@@ -423,6 +447,7 @@ void updateTriggers(B)(ref TriggerState!B triggerState,ObjectState!B state){
 		// end the cinematics or take the answer any more, but the player can go on playing, see SacForm.victory)
 		endCinematics(triggerState,state);
 		triggerState.asks.length=0;
+		if(triggerState.campaign) endCampaignMissionForOthers(state.isVictorious(playerSide),state);
 		return;
 	}
 	if(triggerState.gameTimer>0){
@@ -1070,7 +1095,7 @@ bool checkCondition(B)(TrigCondition condition,ref TriggerRun run,ref TriggerSta
 	if(auto selected=cast(TrigIfPlayerHasCreaturesSelectedCondition)condition){
 		int playerSide=-1;
 		foreach(s;0..cast(int)state.sid.sides.length){
-			if(state.sid.sides[s].sideType==SideType.human){ playerSide=s; break; }
+			if(state.sid.sides[s].sideType==SideType.human&&!isCampaignOpponent(s,state)){ playerSide=s; break; }
 		}
 		if(playerSide<0) return false;
 		foreach(creature;selected.creatures){
@@ -1093,11 +1118,11 @@ bool checkCondition(B)(TrigCondition condition,ref TriggerRun run,ref TriggerSta
 	}
 	if(cast(TrigIfCurrentSideIsAnAiSide)condition){
 		if(!(0<=run.side&&run.side<state.sid.sides.length)) return false;
-		return state.sid.sides[run.side].sideType.isBot;
+		return state.sid.sides[run.side].sideType.isBot||isCampaignOpponent(run.side,state);
 	}
 	if(cast(TrigIfCurrentSideIsAPlayerSide)condition){
 		if(!(0<=run.side&&run.side<state.sid.sides.length)) return false;
-		return state.sid.sides[run.side].sideType==SideType.human;
+		return state.sid.sides[run.side].sideType==SideType.human&&!isCampaignOpponent(run.side,state);
 	}
 	if(auto exists=cast(TrigIfNttExistsCondition)condition)
 		return resolveNtt(exists.ntt,run.side,state)!=0;
@@ -2195,6 +2220,7 @@ bool runAction(B)(TrigAction action,ref TriggerRun run,ref TriggerState!B trigge
 				warlord.aggression=0.01f*max(0,min(evalQuantity(aggression.quantity,run,triggerState,state),100));
 			return false;
 		}
+		if(isCampaignOpponent(run.side,state)) return false; // (a player instead of the ai: the other actions still follow)
 		auto ai=state.sid.sides[run.side].shinyAI;
 		if(!ai){
 			runError(run,"AI trigger on non-ai side");

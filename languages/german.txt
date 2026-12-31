@@ -81,6 +81,13 @@ Campaign Options = Kampagnenoptionen
 How the custom campaigns are played. = Wie die eigenen Kampagnen gespielt werden.
 Warlord bot for enemy wizards = Warlord-Bot für feindliche Zauberer
 A stronger opponent (--custom-campaign-warlords) = Ein stärkerer Gegner (--custom-campaign-warlords)
+Lobby before every mission = Lobby vor jeder Mission
+Shows who plays the other wizards of the map (--custom-campaign-lobby) = Zeigt, wer die anderen Zauberer der Karte spielt (--custom-campaign-lobby)
+Multiplayer lobby = Mehrspieler-Lobby
+Other players can join and play the other wizards (--custom-campaign-multiplayer) = Andere Spieler können beitreten und die anderen Zauberer spielen (--custom-campaign-multiplayer)
+This is given by the mission of the campaign. = Das ist durch die Mission der Kampagne vorgegeben.
+Campaign = Kampagne
+Waiting for the next mission... = Warten auf die nächste Mission...
 
 # Keyboard options: commands that the original has no name for (a number follows after #)
 Quick Save = Schnellspeichern
