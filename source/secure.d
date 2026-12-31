@@ -17,11 +17,17 @@ alias Key=ubyte[32];
 void randomBytes(scope ubyte[] data){ // (from the operating system)
 	version(Windows){
 		enforce(data.length<=uint.max&&SystemFunction036(data.ptr,cast(uint)data.length),"no random numbers available");
+	}else version(WebAssembly){
+		// WASI has no /dev/urandom; libc's arc4random uses the WASI random_get import (crypto.getRandomValues in web/wasi.js).
+		arc4random_buf(data.ptr,data.length);
 	}else{
 		auto file=File("/dev/urandom","rb");
 		file.setvbuf(null,_IONBF);
 		enforce(file.rawRead(data).length==data.length,"no random numbers available");
 	}
+}
+version(WebAssembly){
+	private extern(C) void arc4random_buf(void* buf,size_t nbytes) @nogc nothrow;
 }
 version(Windows){
 	pragma(lib,"advapi32");
@@ -68,7 +74,7 @@ struct KeyPair{
 		auto temporary=filename~".new";
 		{
 			auto file=File(temporary,"w");
-			version(Posix) setAttributes(temporary,384); // (0600: not readable by others)
+			version(Posix){version(WebAssembly){}else setAttributes(temporary,384);} // (0600: not readable by others; WASI has no chmod)
 			file.writeln(keyToText(keys.secretKey));
 		}
 		rename(temporary,filename);
