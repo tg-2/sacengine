@@ -1548,6 +1548,11 @@ Vector3f styxFlame(B)(ref MovingObject!B object){
 	return result;
 }
 
+Vector3f fuseFlame(B)(ref MovingObject!B object,float seconds){
+	auto result=object.sacObject.fuseFlame(object.scale,object.animationState,object.frame/updateAnimFactor,seconds);
+	return object.position+rotate(object.rotation,result);
+}
+
 Vector3f shotPosition(B)(ref MovingObject!B object,bool fix=false){
 	auto loc=object.sacObject.shotPosition(object.scale,object.animationState,object.frame/updateAnimFactor,fix);
 	return object.position+rotate(object.rotation,loc);
@@ -2986,6 +2991,7 @@ alias particleFunctions=AliasSeq!(
 	manahoarParticles,
 	explosionParticles,
 	firewalkFlameParticles,
+	fuseParticles,
 	fireformParticles,
 	corpseFadeParticles,
 	miniVolcanoParticles,
@@ -6798,7 +6804,12 @@ struct FirewalkEffect{
 // burning fuse of Warmonger and Styx (shot and Rend), until they fire
 struct FuseEffect{
 	int creature;
+	bool dark; // Styx: the flame darkens what is behind it
+	int timer=burnTime;
+	auto position=Vector3f(0.0f,0.0f,0.0f); // of the flame in the last frame
+	int particleEmitter=0; // particle emitter handle (fuseParticles)
 	int soundId=0; // looping sound (loopSoundAt)
+	enum burnTime=5*updateFPS/2;
 }
 struct Firewalk(B){
 	int creature;
@@ -14340,8 +14351,7 @@ bool boulderdashShoot(B)(int attacker,int side,int intendedTarget,float accuracy
 }
 
 void warmongerLoad(B)(int attacker,ObjectState!B state){
-	state.addEffect(FuseEffect(attacker));
-	// TODO: actually light fuse
+	state.addEffect(FuseEffect(attacker,false));
 }
 bool warmongerShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vector3f position,Vector3f target,SacSpell!B rangedAttack,ObjectState!B state){
 	auto direction=(target-position).normalized;
@@ -14379,8 +14389,7 @@ bool warmongerShootSingle(B)(int attacker,int side,int intendedTarget,float accu
 }
 
 void styxLoad(B)(int attacker,ObjectState!B state){
-	state.addEffect(FuseEffect(attacker));
-	// TODO: actually light fuse
+	state.addEffect(FuseEffect(attacker,true));
 }
 bool styxShoot(B)(int attacker,int side,int target,float accuracy,Vector3f position,Vector3f targetPosition,SacSpell!B rangedAttack,ObjectState!B state){
 	state.addEffect(StyxShoot!B(attacker,side,target,position,targetPosition,rangedAttack));
@@ -30172,11 +30181,25 @@ bool updateFirewalkEffect(B)(ref FirewalkEffect firewalkEffect,ObjectState!B sta
 }
 
 // original: GunheadFuseRun 0x416c90 (from the load tick to the shoot tick, or until the attack is interrupted)
+// The flame is particle preset 0x80 at rate 1 with the parameters size 0.3, height 1, duration 0.5 (0x416a50), the texture is
+// firy. "iadd" is 0 for Styx (shot and Rend), so the flame is dark there.
+enum fuseFlameDuration=0.5f;
+int fuseParticlesParticleGroup(B)(Vector3f previous,Vector3f position,bool dark){ return particleGroup(dark?ParticleType.darkFire:ParticleType.buildingFire); }
+@particleLifetime(cast(int)(fuseFlameDuration*updateFPS)) void fuseParticles(B)(Vector3f previous,Vector3f position,bool dark,ParticleContext!B state){
+	enum size=0.3f,height=1.0f;
+	static immutable Vector3f[2] box=[Vector3f(-0.9f*size,-0.9f*size,0.0f),Vector3f(0.9f*size,0.9f*size,0.0f)];
+	emitContinuously!addRisingParticle(1.0f,previous,position,state,dark?ParticleType.darkFire:ParticleType.buildingFire,box,size,height,fuseFlameDuration);
+}
 bool updateFuseEffect(B)(ref FuseEffect fuseEffect,ObjectState!B state){
 	return state.movingObjectById!((ref obj,state){
 		if(!obj.creatureState.mode.isShooting&&!obj.creatureState.mode.isUsingAbility||obj.hasShootTick(state))
 			return false;
 		loopSoundAt(fuseEffect.soundId,"esuf",obj.id,state);
+		bool first=fuseEffect.timer==FuseEffect.burnTime;
+		if(fuseEffect.timer>0) --fuseEffect.timer;
+		auto position=obj.fuseFlame(float(fuseEffect.timer)/updateFPS);
+		if(state.enableParticles) state.continueParticles!fuseParticles(fuseEffect.particleEmitter,first?position:fuseEffect.position,position,fuseEffect.dark);
+		fuseEffect.position=position;
 		return true;
 	},()=>false)(fuseEffect.creature,state);
 }
