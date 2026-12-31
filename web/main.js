@@ -92,7 +92,7 @@ async function start() {
 		else if (type === "relative") setRelative(data);
 		else if (type === "status") { window.engineStatus = data; if (query.has("debug")) { $("status").hidden = false; $("status").textContent = `${data.fps.toFixed(0)} fps, ${data.ms.toFixed(1)} ms, ${(data.memory / 1048576).toFixed(0)} MB${data.problems ? `, ${data.problems} GL problems` : ""}`; } }
 		else if (type === "quit" || type === "failed") {
-			running = false; if (document.pointerLockElement) document.exitPointerLock(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
+			running = false; if (document.pointerLockElement) document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
 			message(type === "quit" ? "The game has ended. Reload the page to play again." : "The engine stopped because of an error:\n" + data, type === "failed");
 		}
 	};
