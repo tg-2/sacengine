@@ -1088,7 +1088,8 @@ struct CreatureAI{
 	int evasionTimer=0;
 	int targetId=0;
 	int lastAttackerId=0;
-	int meleePauseEnd=0; // a creature without an attack order does not start a melee attack before this frame, see restartDecisions
+	int decisionStart=0; // the creature chooses what to do every 17 frames from here, see restartDecisions
+	int meleePauseEnd=0; // a creature without an attack order does not start a melee attack before this frame
 	uint behaviorFlags=0;
 	uint grudgeMask=0; // bitmask of sides personally treated as enemies if behaviorFlags bit 14 is set
 	int grudgeTimer=0; // frames until grudgeMask is cleared (refreshed to 2*updateFPS on damage)
@@ -15476,17 +15477,20 @@ bool meleeAttackIsDownward(B)(ref MovingObject!B object,Vector3f target,ObjectSt
 	return target.z+downwardThreshold<object.center.z;
 }
 
-// original (0x473130, 0x495320, 0x493b70): creatures choose what to do every 17 frames, but not during a melee attack. An attack they
+// original (0x473130, 0x495320, 0x493b70): creatures choose what to do every 17 frames, but start nothing new during a melee attack. An attack they
 // chose themselves (also while they advance, guard or patrol) is over with its animation, and the next one starts when they choose again.
 // An attack order stays, and the next attack starts at once.
 enum decisionInterval=17;
 // original (0x46de40, 0x473060): with a new order and at the end of an order, a creature chooses at once and then every 17 frames from
-// there. If it is attacking, the next choice is therefore at the first multiple of 17 frames after the end of the animation.
+// there. If it is attacking, the next choice is therefore at the first multiple of 17 frames after the end of the attack.
 void restartDecisions(B)(ref MovingObject!B object,ObjectState!B state){
+	object.creatureAI.decisionStart=state.frame;
 	object.creatureAI.meleePauseEnd=0;
-	if(!object.isMeleeAttacking(state)) return;
-	auto remaining=(object.numAnimationFrames-object.frame)*object.slowdownFactor;
-	object.creatureAI.meleePauseEnd=state.frame+(remaining/decisionInterval+1)*decisionInterval;
+}
+// called while the creature is attacking, so the pause is also right if the attack is interrupted or slowed down
+void updateMeleePause(B)(ref MovingObject!B object,ObjectState!B state){
+	auto passed=state.frame-object.creatureAI.decisionStart;
+	object.creatureAI.meleePauseEnd=object.creatureAI.decisionStart+(passed/decisionInterval+1)*decisionInterval;
 }
 bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool ordered=false){
 	if(!isValidAttackTarget(targetId,state)) return false;
@@ -17563,6 +17567,7 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 			}
 			break;
 		case CreatureMode.meleeMoving,CreatureMode.meleeAttacking:
+			object.updateMeleePause(state);
 			object.frame+=1;
 			if(object.frame>=sacObject.numFrames(object.animationState)*updateAnimFactor){
 				object.frame=0;
