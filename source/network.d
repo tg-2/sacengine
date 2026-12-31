@@ -1624,13 +1624,21 @@ struct Joiner{
 		try joinSocket.getOption(SocketOptionLevel.SOCKET,SocketOption.ERROR,error);
 		catch(Exception){ error=-1; }
 		if(error!=0||joinErrorSet.isSet(joinSocket)){ abortJoin(); return null; }
-		joinSocket.setKeepAlive(5,1);
+		joinSocket.enableKeepAlive();
 		auto connection=new TCPConnection(joinSocket);
 		joinSocket=null;
 		return connection;
 	}
 }
 
+// Phobos supports setKeepAlive only on Windows and Linux. Elsewhere (e.g. on macOS) it throws, and the connection failed.
+void enableKeepAlive(Socket socket){
+	try socket.setKeepAlive(5,1);
+	catch(Exception){
+		try socket.setOption(SocketOptionLevel.SOCKET,SocketOption.KEEPALIVE,true); // with the times of the system
+		catch(Exception){}
+	}
+}
 struct Listener{
 	RelayLink relay=null; // (the host of a game on a relay: the other players arrive through it, the network closes it)
 	void makeRelay(RelayLink relay){
@@ -1717,7 +1725,7 @@ struct Listener{
 		catch(Exception){}
 		if(!socket||!socket.isAlive) return null;
 		socket.blocking=false;
-		socket.setKeepAlive(5,1);
+		socket.enableKeepAlive();
 		version(WebAssembly) return new TCPConnection(socket);
 		else return webSocket?new WebSocketServerConnection(socket):new TCPConnection(socket);
 	}

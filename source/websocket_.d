@@ -13,7 +13,7 @@ enum AddressFamily{ INET }
 enum SocketType{ STREAM, DGRAM }
 enum SocketShutdown{ RECEIVE, SEND, BOTH }
 enum SocketOptionLevel{ SOCKET }
-enum SocketOption{ REUSEADDR, BROADCAST, ERROR }
+enum SocketOption{ REUSEADDR, BROADCAST, KEEPALIVE, ERROR }
 
 class SocketException: Exception{ this(string msg){ super(msg); } }
 
