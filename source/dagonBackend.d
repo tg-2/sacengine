@@ -708,27 +708,32 @@ final class SacScene: Scene{
 		fpview.camera.pitchOffset=camera.pitchOffset;
 	}
 
+	// position and pitch offset of the camera behind its target
+	auto ordinaryCameraPose(float turn)in{ assert(camera.target&&state.current.isValidTarget(camera.target,TargetType.creature)); }do{
+		import std.typecons: Tuple, tuple;
+		static Tuple!(Vector3f,float) computePosition(B)(MovingObject!B obj,float turn,Camera camera,ObjectState!B state){
+			auto zoom=camera.zoom;
+			// TODO: distanceFactor to depend on height as well: this is too far for Sorcha and too close for Marduk
+			auto distanceFactor=0.6+3.13f*zoom;
+			auto heightFactor=0.6+2.8f*zoom;
+			auto focusHeightFactor=zoom>=0.125?1.0f:(0.75+0.25f*zoom/0.125f);
+			camera.focusHeight*=focusHeightFactor;
+			auto distance=camera.distance*distanceFactor;
+			auto height=camera.floatingHeight*heightFactor;
+			auto focusHeight=camera.focusHeight;
+			auto position=obj.position+rotate(rotationQuaternion(Axis.z,-degtorad(turn)),Vector3f(0.0f,-1.0f,0.0f))*distance;
+			position.z=(obj.position.z-state.getHeight(obj.position)+state.getHeight(position))+height;
+			auto pitchOffset=atan2(position.z-(obj.position.z+focusHeight),(obj.position.xy-position.xy).length);
+			return tuple(position,pitchOffset);
+		}
+		return state.current.movingObjectById!(
+			computePosition,function Tuple!(Vector3f,float)(){ assert(0); }
+		)(camera.target,turn,camera,state.current);
+	}
+
 	void positionCamera(){
 		if(camera.target&&state.current.isValidTarget(camera.target,TargetType.creature)){ // (it can disappear during cinematics)
-			import std.typecons: Tuple, tuple;
-			static Tuple!(Vector3f,float) computePosition(B)(MovingObject!B obj,float turn,Camera camera,ObjectState!B state){
-				auto zoom=camera.zoom;
-				// TODO: distanceFactor to depend on height as well: this is too far for Sorcha and too close for Marduk
-				auto distanceFactor=0.6+3.13f*zoom;
-				auto heightFactor=0.6+2.8f*zoom;
-				auto focusHeightFactor=zoom>=0.125?1.0f:(0.75+0.25f*zoom/0.125f);
-				camera.focusHeight*=focusHeightFactor;
-				auto distance=camera.distance*distanceFactor;
-				auto height=camera.floatingHeight*heightFactor;
-				auto focusHeight=camera.focusHeight;
-				auto position=obj.position+rotate(rotationQuaternion(Axis.z,-degtorad(turn)),Vector3f(0.0f,-1.0f,0.0f))*distance;
-				position.z=(obj.position.z-state.getHeight(obj.position)+state.getHeight(position))+height;
-				auto pitchOffset=atan2(position.z-(obj.position.z+focusHeight),(obj.position.xy-position.xy).length);
-				return tuple(position,pitchOffset);
-			}
-			auto posPitch=state.current.movingObjectById!(
-				computePosition,function Tuple!(Vector3f,float)(){ assert(0); }
-			)(camera.target,camera.turn,camera,state.current);
+			auto posPitch=ordinaryCameraPose(camera.turn);
 			camera.position=posPitch[0];
 			camera.pitchOffset=radtodeg(posPitch[1]);
 		}
@@ -6082,6 +6087,9 @@ final class SacScene: Scene{
 			return fallback;
 		}
 		auto info=getTriggerCameraTargetInfo(target);
+		// original: views from a creature and the ordinary camera are computed in the same way (0x47fca0), so there is no jump between them
+		if(target==camera.target&&state.current.isValidTarget(target,TargetType.creature))
+			return ordinaryCameraPose(-radtodeg(triggerCameraOriginFacing(referenceFocus,info.position)))[0];
 		auto zoom=camera.zoom;
 		auto horizontalCurve=triggerCameraHorizontalCurve(zoom);
 		auto verticalCurve=triggerCameraVerticalCurve(zoom);
@@ -6165,9 +6173,13 @@ final class SacScene: Scene{
 	void startTriggerCameraReturn(){
 		triggerCameraReturning=false;
 		if(!triggerCameraPoseValid||!camera.target||!state.current.isValidTarget(camera.target,TargetType.creature)) return;
-		if(triggerCameraLocalRecord.originValid&&triggerCameraLocalRecord.originTarget==camera.target){
+		if(!triggerCameraLocalRecord.originValid||triggerCameraLocalRecord.originTarget==camera.target){
 			auto delta=triggerCameraCurrentFocus-triggerCameraCurrentOrigin;
 			camera.turn=radtodeg(atan2(delta.x,delta.y));
+			camera.pitch=-90.0f+radtodeg(atan2(-delta.z,delta.xy.length)-ordinaryCameraPose(camera.turn)[1]);
+			// (do not turn behind the wizard because the wizard has turned during the cinematics)
+			camera.centering=false;
+			camera.lastTargetFacing=state.current.movingObjectById!((ref obj)=>obj.creatureState.facing,function float(){ assert(0); })(camera.target);
 			return;
 		}
 		auto position=state.current.movingObjectById!((ref obj)=>obj.position,function Vector3f(){ assert(0); })(camera.target);
@@ -6255,7 +6267,10 @@ final class SacScene: Scene{
 			triggerCameraLocalRecord=record;
 			triggerCameraRevisionValid=true;
 		}
-		evaluateTriggerCamera(record,triggerCameraOriginStart,triggerCameraFocusStart,state.current.trig.tick,triggerCameraCurrentOrigin,triggerCameraCurrentFocus);
+		Vector3f origin,focus; // (the current focus is still needed to compute the new one)
+		evaluateTriggerCamera(record,triggerCameraOriginStart,triggerCameraFocusStart,state.current.trig.tick,origin,focus);
+		triggerCameraCurrentOrigin=origin;
+		triggerCameraCurrentFocus=focus;
 		triggerCameraPoseValid=true;
 		camera.position=triggerCameraCurrentOrigin;
 		auto delta=triggerCameraCurrentFocus-triggerCameraCurrentOrigin;
