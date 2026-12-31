@@ -1,6 +1,7 @@
 // The page: picks the files, forwards input to the engine (worker.js), plays its sounds and stores its files.
 "use strict";
-const $ = id => document.getElementById(id), canvas = $("canvas"), query = new URLSearchParams(location.search);
+const $ = id => document.getElementById(id), query = new URLSearchParams(location.search);
+let canvas = $("canvas"), canvasTransferred = false;
 let worker = null, audio = null, picked = [], running = false, relative = false;
 
 // ---- files written by the engine (settings, recordings): IndexedDB ----
@@ -58,6 +59,8 @@ function message(text, error) { $("message").textContent = text; $("message").cl
 
 const size = () => { const r = window.devicePixelRatio || 1; return [Math.max(1, Math.round(innerWidth * r)), Math.max(1, Math.round(innerHeight * r))]; };
 async function start() {
+	if (worker) { worker.terminate(); worker = null; } // a new game gets a clean WASM instance (the previous worker is stopped)
+	held.clear(); relative = false;
 	$("setup").hidden = true; message("Loading. This can take a minute.");
 	try { localStorage.setItem("options", $("options").value); } catch (e) { }
 	audio = makeAudio(); audio.context.resume();
@@ -92,10 +95,16 @@ async function start() {
 		else if (type === "relative") setRelative(data);
 		else if (type === "status") { window.engineStatus = data; if (query.has("debug")) { $("status").hidden = false; $("status").textContent = `${data.fps.toFixed(0)} fps, ${data.ms.toFixed(1)} ms, ${(data.memory / 1048576).toFixed(0)} MB${data.problems ? `, ${data.problems} GL problems` : ""}`; } }
 		else if (type === "quit" || type === "failed") {
-			running = false; if (document.pointerLockElement) document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
-			message(type === "quit" ? "The game has ended. Reload the page to play again." : "The engine stopped because of an error:\n" + data, type === "failed");
+			running = false; relative = false; if (document.pointerLockElement) document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
+			$("setup").hidden = false; $("start").disabled = !picked.length;
+			message(type === "quit" ? "The game has ended. Click Start to play again." : "The engine stopped because of an error:\n" + data, type === "failed");
 		}
 	};
+	if (canvasTransferred) { // an OffscreenCanvas can only be transferred once: give the new worker a fresh canvas
+		const next = canvas.cloneNode(false); next.style.cursor = ""; // clone keeps id, tabindex and size
+		canvas.replaceWith(next); canvas = next; attachCanvasEvents();
+	}
+	canvasTransferred = true;
 	const offscreen = canvas.transferControlToOffscreen();
 	worker.postMessage(["start", { canvas: offscreen, width, height, files, saved: await savedFiles(), args, debug: query.get("debug") === "gl", socketURL: query.get("socket") }], [offscreen]);
 }
@@ -128,15 +137,18 @@ addEventListener("keyup", e => { const code = scancodes[e.code]; if (running && 
 const position = e => { const r = canvas.getBoundingClientRect(), k = size()[0] / r.width; return [Math.floor((e.clientX - r.left) * k), Math.floor((e.clientY - r.top) * k)]; };
 let where = [0, 0];
 const buttons = { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5 };
-canvas.addEventListener("mousemove", e => {
-	const k = devicePixelRatio || 1; if (document.pointerLockElement !== canvas) where = position(e);
-	send("move", ...where, Math.round(e.movementX * k), Math.round(e.movementY * k));
-});
-canvas.addEventListener("mousedown", e => { e.preventDefault(); canvas.focus(); if (document.pointerLockElement !== canvas) where = position(e); send("button", 1, buttons[e.button], ...where); });
-addEventListener("mouseup", e => { if (!running) return; if (document.pointerLockElement !== canvas) where = position(e); send("button", 0, buttons[e.button], ...where); if (relative && document.pointerLockElement !== canvas) setRelative(true); });
 let wheel = 0;
-canvas.addEventListener("wheel", e => { e.preventDefault(); wheel -= e.deltaY * [1, 33, 800][e.deltaMode] / 100; const n = Math.trunc(wheel); if (n) { wheel -= n; send("wheel", 0, n); } }, { passive: false });
-canvas.addEventListener("contextmenu", e => e.preventDefault());
+function attachCanvasEvents() {
+	canvas.addEventListener("mousemove", e => {
+		const k = devicePixelRatio || 1; if (document.pointerLockElement !== canvas) where = position(e);
+		send("move", ...where, Math.round(e.movementX * k), Math.round(e.movementY * k));
+	});
+	canvas.addEventListener("mousedown", e => { e.preventDefault(); canvas.focus(); if (document.pointerLockElement !== canvas) where = position(e); send("button", 1, buttons[e.button], ...where); });
+	canvas.addEventListener("wheel", e => { e.preventDefault(); wheel -= e.deltaY * [1, 33, 800][e.deltaMode] / 100; const n = Math.trunc(wheel); if (n) { wheel -= n; send("wheel", 0, n); } }, { passive: false });
+	canvas.addEventListener("contextmenu", e => e.preventDefault());
+}
+attachCanvasEvents();
+addEventListener("mouseup", e => { if (!running) return; if (document.pointerLockElement !== canvas) where = position(e); send("button", 0, buttons[e.button], ...where); if (relative && document.pointerLockElement !== canvas) setRelative(true); });
 function setRelative(on) { // (the engine turns the camera with the mouse: the cursor stays where it is)
 	relative = on;
 	if (on && document.pointerLockElement !== canvas) { const p = canvas.requestPointerLock(); if (p) p.catch(() => { }); }
