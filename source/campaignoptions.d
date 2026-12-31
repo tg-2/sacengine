@@ -49,15 +49,19 @@ private void addMouseoverText(char[4] tag,string text){
 	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }
 
-// adds the form and its button to the forms of the WADs (after initNTTData has loaded them)
-void addCampaignOptionsForms(){
-	if("pmcc" !in forms||"tpoc" !in forms||"oggi" !in forms) return; // (no menus)
+// adds the texts in the current language (whenever the texts have been loaded, see nttData.loadLanguage)
+void addCampaignOptionsTexts(){
 	addText(campaignOptionsFormTag,"Campaign Options");
 	addMouseoverText(campaignOptionsFormTag,"How the custom campaigns are played.");
 	foreach(ref option;campaignOptions){
 		addText(option.id,option.label);
 		addMouseoverText(option.id,option.help);
 	}
+}
+
+// adds the form and its button to the forms of the WADs (after initNTTData has loaded them)
+void addCampaignOptionsForms(){
+	if("pmcc" !in forms||"tpoc" !in forms||"oggi" !in forms) return; // (no menus)
 	// the options, with OK as in Graphics Options (iggo)
 	Element[] elements;
 	foreach(i,ref option;campaignOptions){

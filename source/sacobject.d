@@ -598,10 +598,15 @@ final class SacObject(B){
 		int shinyPart=-1;
 	}
 
+	private void updateName(){ name=texts.get(nttTag,""); }
+	static void updateNames(){ // (the language was changed)
+		foreach(obj;objects) obj.updateName();
+		foreach(obj;overrides) obj.updateName();
+	}
 	private void initializeNTTData(char[4] tag,char[4] nttTag){
 		this.tag=tag;
 		this.nttTag=nttTag;
-		this.name=texts.get(nttTag,"");
+		updateName();
 		this.referenceName=referenceNameOf(nttTag);
 		cre8=nttTag in cre8s;
 		wizd=nttTag in wizds;
@@ -1017,6 +1022,17 @@ final class SacBuilding(B){
 
 	float xpOnDestruction(){ return 5000.0f; } // TODO: ok?
 
+	private void updateName(){
+		if(isAltar) name=texts.get("1tla","Altar"); // TODO: ultimate altars
+		else if(isManalith) name=null;
+		else if(isManafount) name=texts.get("tnof","Mana Fountain");
+		else switch(tag){ // TODO: get rid of this
+			case pyrodraulicDynamoTag: name=texts.get(tag,"Pyrodraulic Dynamo"); break;
+			case pyrosMagnifryerTag: name=texts.get(tag,"Pyro's Magnyfryer"); break;
+			default: name=texts.get(tag,null); break; // TODO: ok?
+		}
+	}
+	static void updateNames(){ foreach(building;buildings) building.updateName(); } // (the language was changed)
 	static SacBuilding!B[char[4]] buildings;
 	static SacBuilding!B get(char[4] tag){ // (uses GC)
 		if(auto r=tag in buildings) return *r;
@@ -1029,23 +1045,10 @@ final class SacBuilding(B){
 		enforce(!!bldg,text("bad tag: ",tag));
 		if(isAltar){
 			icon=B.makeInterfaceTexture(loadTXTR(icons["1tla"])); // SacEngine extension: original has altar icons only for persephone altar
-			name=texts.get("1tla","Altar"); // TODO: ultimate altars
 		}else if(isManalith){
 			icon=B.makeInterfaceTexture(loadTXTR(icons["anam"])); // SacEngine extension: original does not have manalith icons
-		}else if(isManafount){
-			name=texts.get("tnof","Mana Fountain");
-		}else switch(tag){ // TODO: get rid of this
-			case pyrodraulicDynamoTag:
-				name=texts.get(tag,"Pyrodraulic Dynamo");
-				break;
-			case pyrosMagnifryerTag:
-				name=texts.get(tag,"Pyro's Magnyfryer");
-				break;
-			default:
-				if(tag in texts) // TODO: ok?
-					name=texts[tag];
-				break;
 		}
+		updateName();
 		// regeneration
 		if(isManalith||isShrine){
 			regeneration=75;
@@ -2266,6 +2269,7 @@ class SacXmenu(B){
 		entries~=Entry(xmnu,name,icon);
 		return to!int(entries.length)-1;
 	}
+	void updateNames(){ foreach(ref entry;entries.data) entry.name=texts.get(entry.xmnu.name,null); } // (the language was changed)
 	ref Entry get(char[4] tag){ return entries[load(tag)]; }
 	static immutable centerTags=[imported!"std.traits".EnumMembers!XmnuCenterTag];
 	B.Texture sparkleTexture;

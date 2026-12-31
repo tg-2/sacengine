@@ -64,9 +64,9 @@ How menus and the HUD are scaled to the screen: Sharp, Nearest or Linear (--form
 Shadow resolution = Schattenauflösung
 Resolution of the shadow maps (--shadow-map-resolution). = Auflösung der Schattenkarten. Höhere Werte ergeben feinere Schatten (--shadow-map-resolution).
 Language = Sprache
-Language of the texts, from the installed language files. Used after a restart (--text-folder). = Textsprache. Die verfügbaren Sprachen richten sich nach den installierten Sprachdateien. Änderungen gelten nach einem Neustart (--text-folder).
+Language of the texts, from the installed language files (--text-folder). = Textsprache. Die verfügbaren Sprachen richten sich nach den installierten Sprachdateien (--text-folder).
 Voices = Sprachausgabe
-Language of the voices; Automatic: as the texts if there are any. Used after a restart (--voice-folder). = Sprache der Sprachausgabe. Bei "Automatisch" wird die Textsprache verwendet, sofern dafür Sprachaufnahmen vorliegen. Änderungen gelten nach einem Neustart (--voice-folder).
+Language of the voices; Automatic: as the texts if there are any (--voice-folder). = Sprache der Sprachausgabe. Bei "Automatisch" wird die Textsprache verwendet, sofern dafür Sprachaufnahmen vorliegen (--voice-folder).
 
 # values in the Engine Options
 Auto = Auto

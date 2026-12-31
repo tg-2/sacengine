@@ -201,6 +201,8 @@ final class SacScene: Scene{
 		this.shadowMapResolution=options.shadowMapResolution;
 		this.options=options;
 		savedOptions=options;
+		appliedTextFolder=options.textFolder;
+		appliedVoiceFolder=options.voiceFolder;
 		if(options.volume!=0.0f) initializeAudio();
 	}
 	FirstPersonView2 fpview;
@@ -1611,10 +1613,6 @@ final class SacScene: Scene{
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
 		gameSettings=lobbyView.data.settings;
 		selectCurrentGameSettingsMap();
-		if("lpeR" !in formTexts){ // (not in the WADs)
-			(cast(string[char[4]])formTexts)["lpeR"]=translated("Save replay");
-			(cast(string[char[4]])formTexts)["hpeR"]=translated("The server saves a replay, if all players agree");
-		}
 		forms~=internet?sacFormInstance(SacForm!DagonBackend.internetGameSettings()):sacFormInstance!DagonBackend("magc");
 		formsReplaced();
 		forEachGameSettingsElement((int i,int slider){
@@ -2640,6 +2638,7 @@ final class SacScene: Scene{
 	// a setting changed (slider moved, checkbox clicked), returns whether the element is one of them
 	bool optionsElementChanged(int formIndex,int elementIndex){
 		bool result=false;
+		char[4] languageOption=0;
 		forEachOptionsElement(formIndex,(int i,const(OptionSlider)* slider){
 			if(i!=elementIndex) return;
 			auto element=&forms[formIndex].elements[i];
@@ -2706,20 +2705,53 @@ final class SacScene: Scene{
 					setShadowMapResolution(options.shadowMapResolution);
 					setElementText(*element,shadowMapResolutionText(options.shadowMapResolution));
 					break;
-				case "~lng": // (the texts and voices are loaded when the program starts)
-					options.textFolder=nextLanguage(textFolderChoices(),options.textFolder);
-					setElementText(*element,languageText(options.textFolder));
-					break;
-				case "~voi":
-					options.voiceFolder=nextLanguage(voiceFolderChoices(),options.voiceFolder);
-					setElementText(*element,languageText(options.voiceFolder));
-					break;
+				case "~lng": case "~voi": languageOption=element.id; break; // (below, all elements change)
 				default: result=false; break;
 			}
 		});
+		if(languageOption=="~lng") chooseNextLanguage(options.textFolder,textFolderChoices());
+		else if(languageOption=="~voi") chooseNextLanguage(options.voiceFolder,voiceFolderChoices());
 		updateOptionsNumbers(formIndex);
 		return result;
 	}
+	// the texts and voices of --text-folder and --voice-folder, while an options form is open. Speeches keep the durations that they had
+	// when the game started, as these are part of the game (see maplanguage.d and AudioBackend.startTriggerSound)
+	bool applyLanguage(){
+		import nttData: loadLanguage, samps;
+		import maplanguage: updateMapLanguages;
+		import hotkeys_: initHotkeys;
+		auto previousSamps=samps;
+		try loadLanguage(options.enableReadFromWads,options.voiceFolder,options.codePage,options.textFolder);
+		catch(Exception e){ // (e.g. a damaged file: the previous language is still used)
+			import std.stdio: stderr;
+			stderr.writeln("error: could not load the language: ",e.msg);
+			options.textFolder=appliedTextFolder;
+			options.voiceFolder=appliedVoiceFolder;
+			return false;
+		}
+		appliedTextFolder=options.textFolder;
+		appliedVoiceFolder=options.voiceFolder;
+		AudioBackend!DagonBackend.voicesChanged(previousSamps);
+		updateMapLanguages();
+		initHotkeys(); // (names of the keys)
+		renderer.languageChanged();
+		// the texts in the states of the open forms
+		foreach(formIndex,ref form;forms.data){
+			auto current=sacFormInstance(form.sacForm);
+			foreach(i,ref element;form.elements.data) element.mouseoverText=current.elements[i].mouseoverText;
+			setOptionsElements(cast(int)formIndex);
+		}
+		if(optionsFormOpen) showOptionsSubform(optionsSubform);
+		return true;
+	}
+	void chooseNextLanguage(ref string folder,string[] choices){ // (folder: options.textFolder or options.voiceFolder)
+		string next=folder;
+		foreach(_;choices){
+			folder=next=nextLanguage(choices,next);
+			if(applyLanguage()) return; // (otherwise it cannot be used, and folder is the previous one again)
+		}
+	}
+	string appliedTextFolder,appliedVoiceFolder; // (the ones that are used)
 
 	void openGameOptions(){
 		rememberMenuFocus();
@@ -3118,7 +3150,6 @@ final class SacScene: Scene{
 				return true;
 			case "ryek": // Reset To Default
 				rememberMenuFocus();
-				if("?rbk" !in formTexts) (cast(string[char[4]])formTexts)["?rbk"]=translated("Reset all key bindings to the default?"); // (not in the WADs)
 				forms~=sacFormInstance!DagonBackend("?rbk");
 				formsReplaced();
 				return true;
@@ -3242,13 +3273,13 @@ final class SacScene: Scene{
 	}
 
 	void saveUserSettings(){
-		if(options.persistSettings) saveHotkeys();
-		auto lines=options.persistSettings?changedUserSettingLines(options,savedOptions):changedLanguageSettingLines(options,savedOptions);
+		if(!options.persistSettings) return;
+		saveHotkeys();
+		auto lines=changedUserSettingLines(options,savedOptions);
 		if(!lines.length) return;
 		try{
 			persistSettings(options.settingsFile,lines);
-			if(options.persistSettings) savedOptions=options;
-			else static foreach(member;languageSettings) __traits(getMember,savedOptions,member)=__traits(getMember,options,member);
+			savedOptions=options;
 		}catch(Exception e){
 			import std.stdio: stderr;
 			stderr.writeln("error: could not save the settings to '",options.settingsFile,"': ",e.msg);
