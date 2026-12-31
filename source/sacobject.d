@@ -422,6 +422,28 @@ final class SacObject(B){
 		auto hand=Hand(6,Vector3f(0.0f,1.1f,0.0f));
 		return scale*(hand.position*animations[animationState].frames[frame].matrices[hand.bone]);
 	}
+	// Flame of the burning fuse of Warmonger and Styx, seconds: remaining time (original: GunheadFuseRun 0x416c90). It moves
+	// along the line of the fuse behind the head: to bone 11 until 0.5 seconds are left, then to bone 10. It starts beyond the
+	// end of the fuse, as in the original (the models have no visible fuse).
+	Vector3f fuseFlame(float scale,AnimationState animationState,int frame,float seconds){
+		enum startBone=10,endBone=11;
+		auto matrices=animations[animationState].frames[frame].matrices;
+		if(matrices.length<=endBone) return Vector3f(0.0f,0.0f,0.0f);
+		auto zero=Vector3f(0.0f,0.0f,0.0f);
+		auto end=zero*matrices[endBone];
+		Vector3f from,to;
+		float factor;
+		if(seconds>0.5f){
+			from=Vector3f(0.0f,-0.5f,0.5f)*matrices[endBone];
+			to=end;
+			factor=2.0f*seconds-1.0f;
+		}else{
+			from=end;
+			to=zero*matrices[startBone];
+			factor=2.0f*max(0.0f,seconds);
+		}
+		return scale*(to+factor*(from-to));
+	}
 	Vector3f shotPosition(float scale,AnimationState animationState,int frame,bool fix=false){
 		auto hand=animations[fix?AnimationState.shoot0:animationState].hands[0];
 		if(hand.bone<0||hand.bone>=animations[animationState].frames[frame].matrices.length) return Vector3f(0.0f,0.0f,0.0f);
@@ -1381,6 +1403,7 @@ enum ParticleType{
 	corpseFire,
 	darkSmoke,
 	buildingFire,
+	darkFire,
 	dustCloud,
 	poisonCloud,
 	steamCloud,
@@ -1492,7 +1515,7 @@ final class SacParticle(B){
 				return false;
 			case blood:
 				return true;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire,darkFire:
 				return false; // has its own motion, see updateParticles
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return true;
@@ -1532,7 +1555,7 @@ final class SacParticle(B){
 				return ParticleKind.relative;
 			case hoverBlood,blood,locustBlood,locustDebris:
 				return ParticleKind.standard;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire,darkFire:
 				return ParticleKind.decaying;
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return ParticleKind.standard;
@@ -1916,6 +1939,13 @@ final class SacParticle(B){
 				auto flames=makeSpriteMeshes!B(4,4,width,height);
 				foreach(i;0..4) meshes~=flames; // (animates four times over the lifetime)
 				break;
+			case darkFire: // the same flames, but they darken what is behind them (material flags 0x1a010401, as castCharnel)
+				width=height=1.0f; // particle scale is the full width of the sprite
+				this.energy=-0.5f;
+				texture=B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/firy.TXTR"));
+				auto darkFlames=makeSpriteMeshes!B(4,4,width,height);
+				foreach(i;0..4) meshes~=darkFlames; // (animates four times over the lifetime)
+				break;
 			case darkSmoke:
 				// original: material flags 0x1a010401. The renderer DLL is missing, but the colors of these particles fade to
 				// black instead of fading out, so the glow darkens what is behind it (zero, one minus source color).
@@ -2097,7 +2127,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.5f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing:
 				return 1.0f;
-			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
+			case bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire,darkFire:
 				return 1.0f; // decaying particles fade with their lifetime, see renderer
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.5f*numFrames))^^2);
@@ -2159,7 +2189,7 @@ final class SacParticle(B){
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
 			case boonPersephone,boonPyro,boonJames,boonStratos,boonCharnel,boonTransform,boonHealing: // (each one shrinks linearly to 0.25 to 0.5 of its size)
 				return 0.375f+0.625f*min(1.0f,lifetime/(1.5f*updateFPS));
-			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire:
+			case hoverBlood,blood,locustBlood,locustDebris,bloodDrop,gibCloud,corpseFire,dustCloud,poisonCloud,steamCloud,darkSmoke,buildingFire,darkFire:
 				return 1.0f;
 			case heart,bouncingHeart:
 				return min(1.0f,(lifetime/(0.75f*numFrames)));
