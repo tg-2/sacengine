@@ -334,6 +334,14 @@ int applySettings(string[] args,ref Options options){
 				stderr.writefln!"error: unknown bot type in '%s'"(opt["--bot-types=".length..$]);
 				return 1;
 			}
+		}else if(opt.startsWith("--bot-on-drop=")){ // like --no-pause-on-drop, but this bot (shiny, warlord) plays for dropped players until they rejoin
+			try{
+				options.botOnDrop=parseBotType(opt["--bot-on-drop=".length..$]);
+			}catch(Exception e){
+				stderr.writefln!"error: unknown bot type '%s'"(opt["--bot-on-drop=".length..$]);
+				return 1;
+			}
+			options.pauseOnDrop=false;
 		}else if(opt.startsWith("--bot-names=")){
 			options.botNames=parseList(opt["--bot-names=".length..$]);
 		}else if(opt.startsWith("--damage-factor=")){
@@ -464,6 +472,7 @@ int applySettings(string[] args,ref Options options){
 			case "--ignore-settings": break;
 			case "--redirect-output": break;
 			case "--no-join": options.joinIP=""; break;
+			case "--no-bot-on-drop": options.botOnDrop=SideType.human; break;
 			default:
 				if(parseTeamSizes(opt[2..$],options.teamSizes)) break; // --2v2, --1v3, --ffa, --5ffa etc.
 				stderr.writeln("unknown option: ",opt);

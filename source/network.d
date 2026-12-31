@@ -10,6 +10,7 @@ import std.traits: Unqual;
 import util;
 import options,sacspell,state,controller;
 import ntts: God;
+import bots.shiny: SideType;
 
 struct NetworkCommand{
 	CommandType type;
@@ -23,6 +24,7 @@ struct NetworkCommand{
 	int group;
 	int triggerId;
 	int triggerChoice;
+	SideType sideType;
 	int id;
 	CommandQueueing queueing;
 }
@@ -43,7 +45,7 @@ bool isCommandWithRaw(CommandType type)nothrow{
 		case retreat,capture,move,guard,guardArea,attack,advance,turnToFace,triggerResponse,cinematicIdle: return false;
 		case castSpell,useAbility: return false;
 		case dropSoul: return false;
-		case surrender: return false;
+		case surrender,setSideType: return false;
 		case chatMessage: return true;
 		case setSpeechDurations: return false; // (never sent, see isNetworkCommand)
 	}
@@ -251,6 +253,7 @@ struct Packet{
 								else static if(is(T==bool))  return text(`Packet.updateSetting!"`,setting,`"(`,player,",",boolValue,")");
 								else static if(is(T==float))  return text(`Packet.updateSetting!"`,setting,`"(`,player,",",floatValue,")");
 								else static if(is(T==God)) return text(`Packet.updateSetting!"`,setting,`"(`,player,",",godValue,")");
+								else static if(is(T==SideType)) return text(`Packet.updateSetting!"`,setting,`"(`,player,",",sideTypeValue,")");
 								else static if(is(T==char[4]))  return text(`Packet.updateSetting!"`,setting,`"(`,player,`,"`,char4Value,`")`);
 								else static assert(0);
 						}
@@ -333,6 +336,7 @@ struct Packet{
 						int boolValue;
 						float floatValue;
 						God godValue;
+						SideType sideTypeValue;
 						char[4] char4Value;
 						char charValue;
 						SpellSpec spellSpecValue;
@@ -514,6 +518,7 @@ struct Packet{
 		else static if(is(T==char[4])) alias valueMember=char4Value;
 		else static if(is(Unqual!T==SpellSpec)) alias valueMember=spellSpecValue;
 		else static if(is(Unqual!T==God)) alias valueMember=godValue;
+		else static if(is(Unqual!T==SideType)) alias valueMember=sideTypeValue;
 		else static assert(0,T.stringof);
 	}
 	void setValue(T)(T value){ valueMember!T=value; }
@@ -3093,7 +3098,8 @@ final class Network(B){
 							// see Controller.updateNetwork (a surrender is not repeated, therefore it is kept)
 							if(isHost&&desynched&&command.id!=0&&command.type!=CommandType.surrender) return false;
 							if(controller.state&&controller.state.committedFrame<=p.frame&&command.id!=0){
-								if(!isHost||(players[sender].allowedToControlSide(command.side,controller)&&players[sender].isControllingState)){
+								if(!isHost||(players[sender].allowedToControlSide(command.side,controller)&&players[sender].isControllingState&&
+								             command.type!=CommandType.setSideType)){ // (only the host decides this, see Controller.updateBotsOnDrop)
 									controller.addExternalCommand(p.frame,move(command));
 									return true;
 								}
@@ -3728,6 +3734,7 @@ final class Network(B){
 					auto hostMapHash=hostSettings.mapHash;
 					auto hostName=hostSettings.name;
 					auto hostPauseOnDrop=hostSettings.pauseOnDrop;
+					auto hostBotOnDrop=hostSettings.botOnDrop;
 					auto hostRefuseGreenSouls=hostSettings.refuseGreenSouls;
 					swap(hostSettings,p.settings);
 					hostSettings.commit=hostCommit;
@@ -3735,6 +3742,7 @@ final class Network(B){
 					hostSettings.mapHash=hostMapHash;
 					hostSettings.name=hostName;
 					hostSettings.pauseOnDrop=hostPauseOnDrop;
+					hostSettings.botOnDrop=hostBotOnDrop;
 					hostSettings.refuseGreenSouls=hostRefuseGreenSouls;
 					swap(players[host].slot,p.slot);
 					swap(p,players[$-1]);

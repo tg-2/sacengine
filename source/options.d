@@ -258,6 +258,7 @@ struct Settings{
 	float xpRate=1.0f;
 
 	bool pauseOnDrop=true;
+	SideType botOnDrop=SideType.human; // without pauseOnDrop: this bot plays for a player who has dropped until it is back (human: nobody does)
 	bool refuseGreenSouls=false;
 	bool randomGod=false; // god chosen at random when the game starts (network games)
 	// (remember to update Network!B.initSlots)

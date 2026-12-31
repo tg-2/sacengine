@@ -8,6 +8,7 @@ import core.time;
 import util: Array;
 import state, network, recording_, playerview;
 import maplanguage: SpeechDurations, localizedSpeechDurations;
+import bots.shiny: SideType,isBot;
 import frameprof;
 
 struct GameTimer{
@@ -437,6 +438,40 @@ final class Controller(B){
 		foreach(ref p;network.players.data) if(p.slot!=-1&&state.slots[p.slot].controlledSide==side) p.lost=true;
 	}
 
+	// --bot-on-drop: a bot plays for players who have dropped, until they have rejoined and received the state of the game.
+	// It is a part of the game state, therefore the host tells everybody with a command in which frame it starts and ends
+	private void updateBotsOnDrop()in{
+		assert(network&&network.isHost&&network.playing);
+	}do{
+		auto bot=network.hostSettings.botOnDrop;
+		if(!bot.isBot||network.pauseOnDrop) return;
+		foreach(ref player;network.players.data){
+			if(!player.allowedToControlState||player.slot>=state.slots.length) continue;
+			auto side=state.slots[player.slot].controlledSide;
+			if(!(0<=side&&side<state.committed.sid.sides.length)) continue;
+			bool dropped=!isConnectedStatus(player.status);
+			if(!dropped&&!player.status.among(PlayerStatus.playing,PlayerStatus.playingBadSynch)) continue; // (rejoining)
+			if(dropped&&player.won) continue;
+			auto type=dropped?bot:SideType.human;
+			if(nextSideType(side).isBot==type.isBot) continue;
+			auto command=Command!B(side,type);
+			command.id=int.max; // (after the commands of the player in this frame)
+			auto frame=max(state.committedFrame,currentFrame,network.players[network.me].committedFrame);
+			state.addCommand(frame,command);
+			network.addCommand(frame,command);
+			if(recording) recording.addCommand(frame,command);
+			if(dropped) network.sidechannelChatMessage(ChatMessageType.network,player.settings.name,"is replaced by a bot until they rejoin.",this);
+		}
+	}
+	// who controls this side once all commands known so far are applied
+	private SideType nextSideType(int side){
+		auto type=state.committed.sid.sides[side].sideType;
+		foreach(frame;state.committedFrame..to!int(state.commands.length))
+			foreach(ref command;state.commands[frame].data)
+				if(command.type==CommandType.setSideType&&command.side==side) type=command.sideType;
+		return type;
+	}
+
 	bool updateNetwork(){
 		if(network){
 			network.update(this);
@@ -452,6 +487,7 @@ final class Controller(B){
 								sidechannelChatMessage(ChatMessageType.network,players[i].settings.name,message,this);
 							}
 							network.updateSetting!"pauseOnDrop"(cast(int)i,network.pauseOnDrop);
+							network.updateSetting!"botOnDrop"(cast(int)i,network.hostSettings.botOnDrop);
 							network.initGame(cast(int)i,network.gameInitData.data);
 							network.updateStatus(cast(int)i,PlayerStatus.lateJoining);
 						}
@@ -636,7 +672,10 @@ final class Controller(B){
 				return true; // ignore passed time in next frame
 			}
 			network.acceptingNewConnections=true;
-			if(network.isHost) network.checkHandOver();
+			if(network.isHost){
+				updateBotsOnDrop();
+				network.checkHandOver();
+			}
 			updateCommitted(0);
 		}else assert(state.committedFrame==state.current.frame);
 		return false;

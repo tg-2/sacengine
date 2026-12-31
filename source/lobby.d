@@ -1163,6 +1163,7 @@ class Lobby(B){
 		if(options.synchronizeXpRate) network.synchronizeSetting!"xpRate"();
 
 		network.synchronizeSetting!"pauseOnDrop"();
+		network.synchronizeSetting!"botOnDrop"();
 	}
 
 	bool synchronizeSettings(ref Options options)in{
