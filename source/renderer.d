@@ -252,8 +252,9 @@ struct RenderInfo(B){
 	string speechHistorySpeaker, speechHistoryText; // (game menu, form hist: text elements spkr and spch)
 	string optionsAudioDevice; // (Options, sound: textbox prov)
 	bool optionsAudioDeviceShown;
-	KeyboardList[7] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; Internet: glst, plst; LAN: egam; see Renderer.keyboardListIds)
+	KeyboardList[8] keyboardLists; // (Options, Keyboard: keym, keyo; Add New Binding: clst, slst; Internet: glst, plst; LAN: egam; Options, Graphics: resn; see Renderer.keyboardListIds)
 	bool keyboardListsShown; // (Options in the main menu: the keyboard subform is shown)
+	bool resolutionListShown; // (Options in the main menu: the graphics subform is shown)
 	int lobbyNumSlots=0;
 	ulong lobbyLockedSlots=0; // (bit mask) slots of the game without an altar: a lock instead of the number
 	float loadingProgress=0.0f;
@@ -6865,7 +6866,7 @@ struct Renderer(B){
 	// Options, Keyboard (kopt in the main menu, ikop in the game) and Add New Binding (nbnd): the lists of the textboxes keym (Control
 	// Keys), keyo (Command Bindings), clst (categories) and slst (commands), a line per row, names and keys in two columns
 	// (Sacrifice.exe 0x40ded0, 0x40dfc0, 0x40e0b0, 0x40e110)
-	static immutable char[4][7] keyboardListIds=["myek","oyek","tslc","tsls","tslg","tslp","mage"];
+	static immutable char[4][8] keyboardListIds=["myek","oyek","tslc","tsls","tslg","tslp","mage","nser"];
 	enum keyboardKeysColumn=152.0f; // (x of the keys in the text area, as the original's tab stops)
 	enum lanPlayersColumn=196.0f; // (LAN)
 	static int keyboardListIndex(char[4] id){
@@ -6883,6 +6884,7 @@ struct Renderer(B){
 	static int keyboardListRows(Vector2f size){ return max(1,cast(int)(size.y/formSacFont!B(FormFont.standard).lineHeight)); }
 	static bool keyboardListsForm(SacForm!B sacForm,ref RenderInfo!B info,out int first,out int last){
 		if(sacForm.tag=="stpo"&&info.keyboardListsShown||sacForm.tag=="poki"){ first=0; last=2; return true; }
+		if(sacForm.tag=="stpo"&&info.resolutionListShown){ first=7; last=8; return true; } // (Graphics: screen resolutions)
 		if(sacForm.tag=="dnbn"){ first=2; last=4; return true; }
 		if(sacForm.tag=="YPSG"){ first=4; last=6; return true; } // (Internet: games, players)
 		if(sacForm.tag=="magj"){ first=6; last=7; return true; } // (LAN: games)

@@ -141,14 +141,12 @@ int applySettings(string[] args,ref Options options){
 		if(opt.startsWith("--spoof-commit-hash=")){ // for testing
 			options.commit=opt["--spoof-commit-hash=".length..$];
 		}else if(opt.startsWith("--resolution=")){
-			static Tuple!(int,"width",int,"height") parseResolution(string s){
-				auto t=s.split('x');
-				if(t.length==2) return tuple!("width","height")(to!int(t[0]),to!int(t[1]));
-				return tuple!("width","height")(16*to!int(s)/9,to!int(s));
-			}
 			auto resolution=parseResolution(opt["--resolution=".length..$]);
-			options.width=resolution.width;
-			options.height=resolution.height;
+			options.width=resolution[0];
+			options.height=resolution[1];
+		}else if(opt.startsWith("--resolution-options=")){
+			try options.resolutionOptions=parseResolutions(opt["--resolution-options=".length..$]);
+			catch(Exception e) stderr.writeln("not a resolution (e.g. --resolution-options=[1280x720,1920x1080]): ",e.msg);
 		}else if(opt.startsWith("--scale=")){
 			options.scale=to!float(opt["--scale=".length..$]);
 		}else if(opt.startsWith("--aspect-distortion=")){

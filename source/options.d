@@ -35,6 +35,7 @@ struct Options{
 	// graphics options
 	int width=1280, height=720;
 	bool detectResolution=false;
+	immutable(int[2])[] resolutionOptions=[[640,480],[1280,720],[1920,1080]]; // the choices in Graphics Options, also the current resolution (--resolution-options=[640x480,1280x720,1920x1080])
 	bool resizableWindow=false;
 	bool enableFullscreen=false;
 	bool captureMouse=false;
@@ -295,6 +296,63 @@ enum campaignSettings=["customCampaignWarlords","customCampaignLobby","customCam
 // language (saved in the same way, Defaults in the Options does not change it)
 enum languageSettings=["textFolder","voiceFolder"];
 
+// the resolution (Graphics Options: --resolution=WIDTHxHEIGHT, and --no-detect-resolution, as --detect-resolution would override it) and
+// the ones to choose from are saved in the same way, Defaults in the Options does not change them
+string[] changedResolutionLines(ref const Options options,ref const Options previous){
+	import std.conv: text;
+	string[] result;
+	if(options.width!=previous.width||options.height!=previous.height||options.detectResolution!=previous.detectResolution)
+		result~=text("--resolution=",options.width,"x",options.height);
+	if(options.detectResolution!=previous.detectResolution) result~=settingLine!"detectResolution"(options);
+	if(options.resolutionOptions!=previous.resolutionOptions) result~=text("--resolution-options=[",resolutionsText(options.resolutionOptions),"]");
+	return result;
+}
+// --resolution=: "1280x720" or only the height, "720" (16:9)
+int[2] parseResolution(const(char)[] s){
+	import std.conv: to;
+	import std.algorithm: findSplit;
+	import std.string: strip;
+	auto t=s.findSplit("x");
+	if(t[1].length) return [to!int(t[0].strip),to!int(t[2].strip)];
+	return [16*to!int(s.strip)/9,to!int(s.strip)];
+}
+bool canBeResolutionOption(int[2] resolution){ // (menus have to stay usable; largest texture)
+	enum minWidth=320, minHeight=240, maxSize=16384;
+	return minWidth<=resolution[0]&&resolution[0]<=maxSize&&minHeight<=resolution[1]&&resolution[1]<=maxSize;
+}
+// --resolution-options=: a list of resolutions, throws an exception with the text that is not a resolution
+immutable(int[2])[] parseResolutions(const(char)[] s){
+	import std.algorithm: splitter, canFind;
+	import std.string: strip;
+	s=s.strip;
+	if(s.length>=2&&s[0]=='['&&s[$-1]==']') s=s[1..$-1];
+	immutable(int[2])[] result;
+	foreach(part;s.splitter(',')){
+		part=part.strip;
+		if(!part.length) continue;
+		int[2] resolution;
+		try resolution=parseResolution(part);
+		catch(Exception) throw new Exception(part.idup);
+		if(!canBeResolutionOption(resolution)) throw new Exception(part.idup);
+		if(!result.canFind(resolution)) result~=resolution;
+	}
+	return result;
+}
+// with resolution, if it is not there yet: before the first larger one
+immutable(int[2])[] withResolution(immutable(int[2])[] resolutions,immutable(int[2]) resolution){
+	import std.algorithm: canFind;
+	if(resolutions.canFind(resolution)) return resolutions;
+	foreach(i,ref other;resolutions)
+		if(other[0]>resolution[0]||other[0]==resolution[0]&&other[1]>resolution[1]) return resolutions[0..i]~resolution~resolutions[i..$];
+	return resolutions~resolution;
+}
+string resolutionsText(const(int[2])[] resolutions){
+	import std.format: format;
+	string result;
+	foreach(i,ref r;resolutions) result~=format("%s%dx%d",i?",":"",r[0],r[1]);
+	return result;
+}
+
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
 string settingLine(string member)(ref const Options options){
 	import std.conv: text;
@@ -313,7 +371,7 @@ string[] changedUserSettingLines(ref const Options options,ref const Options pre
 	static foreach(member;userSettings~campaignSettings~languageSettings)
 		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
 			result~=settingLine!member(options);
-	return result;
+	return result~changedResolutionLines(options,previous);
 }
 void copyUserSettings(ref Options target,ref const Options source){
 	static foreach(member;userSettings) __traits(getMember,target,member)=__traits(getMember,source,member);

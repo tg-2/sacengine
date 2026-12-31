@@ -147,6 +147,56 @@ private void addMouseoverText(char[4] tag,string text){
 	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }
 
+// Graphics Options: the resolutions of the list (--resolution-options) can be edited in a form that a button below the list opens
+enum char[4] resolutionFormTag="~res"; // (also the id of the button)
+enum char[4] resolutionEntryId="~ren", resolutionHelpId="~reh", resolutionOkId="~rok";
+private void addResolutionForm(){
+	if("ipct" !in forms) return;
+	enum buttonHeight=24, width=448, left=16;
+	auto graphics=forms["tpog"];
+	Element[] elements;
+	foreach(ref original;graphics.elements){
+		Element e=original;
+		if(e.id=="nser"){
+			e.height-=buttonHeight;
+			elements~=e;
+			auto button=findElement("tpog","lift"); // (Texture Filtering Mode)
+			button.id=button.text=button.mouseover=resolutionFormTag;
+			button.left=e.left;
+			button.top=e.top+e.height+4;
+			button.width=e.width;
+			elements~=button;
+		}else elements~=e;
+	}
+	addForm("tpog",*graphics.header,elements);
+	auto entry=findElement("ipct","__pi"); // (TCP/IP: the address)
+	entry.id=entry.mouseover=resolutionEntryId;
+	entry.left=left;
+	entry.top=8;
+	entry.width=width-2*left-24; // (as the original's entry boxes: their ends are drawn outside)
+	auto help=findElement("ipct","__PI");
+	help.id=help.text=resolutionHelpId;
+	help.left=left;
+	help.top=36;
+	help.width=width-2*left;
+	auto ok=findElement("ipct","nioj");
+	ok.id=resolutionOkId;
+	ok.text=findElement("oggi","koog").text;
+	ok.mouseover="\0\0\0\0";
+	ok.left=(width-to!int(ok.width))/2-8;
+	ok.top=64;
+	auto cancel=findElement("ipct","lcnc");
+	cancel.left=ok.left;
+	cancel.top=ok.top+buttonHeight;
+	FormHeader header=*forms["ipct"].header;
+	header.title=resolutionFormTag;
+	header.width=width;
+	header.height=cancel.top+72;
+	header.default_=resolutionOkId;
+	header.escape="lcnc";
+	addForm(resolutionFormTag,header,[entry,help,ok,cancel]);
+}
+
 // adds their texts in the current language (whenever the texts have been loaded, see nttData.loadLanguage)
 void addEngineOptionsTexts(){
 	addText(engineOptionsTitleTag,"Engine Options");
@@ -154,6 +204,10 @@ void addEngineOptionsTexts(){
 		addText(option.id,option.label);
 		addMouseoverText(option.id,option.help);
 	}
+	addText(resolutionFormTag,"Edit Resolutions");
+	addMouseoverText(resolutionFormTag,"Changes the list of resolutions (--resolution-options).");
+	addText(resolutionHelpId,"Separated by commas, e.g. 1280x720,1920x1080");
+	addMouseoverText(resolutionEntryId,"The resolutions to choose from (--resolution-options).");
 }
 
 // adds the forms of the Engine Options to the forms of the WADs (after initNTTData has loaded them)
@@ -199,4 +253,5 @@ void addEngineOptionsForms(){
 	foreach(i,ref e;gameOptionsElements) if(e.type==ElementType.button){ firstButton=i; break; }
 	gameOptionsElements=gameOptionsElements[0..firstButton]~gameButton~gameOptionsElements[firstButton..$];
 	addForm("pogi",*gameOptions.header,gameOptionsElements);
+	addResolutionForm();
 }
