@@ -479,6 +479,8 @@ final class SacScene: Scene{
 		//assert(this.state is null);
 	}do{
 		this.state=state;
+		renderer.selectionFrame=-1;
+		renderer.renderedSelection=CreatureGroup.init;
 		numSlowFrames=-1;
 		renderer.loadGodFilms(state?state.current.triggers:null);
 		deferredEnvPass.landFloorTexture=0;
@@ -5111,8 +5113,7 @@ final class SacScene: Scene{
 				case MouseLocation.minimap: loc=TargetLocation.minimap; break;
 				case MouseLocation.selectionRoster,MouseLocation.spellbook: assert(0);
 			}
-			controller.setSelection(renderSide,camera.target,renderer.renderedSelection,loc);
-			renderer.selectionUpdated=true;
+			renderer.selectionFrame=controller.setSelection(renderSide,camera.target,renderer.renderedSelection,loc);
 		}
 		if(mouse.status.among(MouseStatus.standard,MouseStatus.rectangleSelect)){
 			// a quick drag can be over before a frame in which the button is still pressed (e.g. at a low frame rate): the rectangle
@@ -5326,7 +5327,6 @@ final class SacScene: Scene{
 				triggerBindable(hotkey.action,hotkey.parameter);
 		}
 		if(mouse.status!=MouseStatus.rectangleSelect) mouse.additiveSelect=shift;
-		renderer.selectionUpdated=false;
 		if(mouse.status.among(oldMouseStatus,MouseStatus.icon)){
 			foreach(_;0..mouseButtonUp[MB_LEFT]){
 				bool done=true;

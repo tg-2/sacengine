@@ -4044,7 +4044,7 @@ struct Renderer(B){
 			state.eachByType!(render,movingFirst|particlesBeforeEffects|opaqueEffectsBeforeParticles)(&this,options.enableWidgets,state,&info,rc,creatureOverrides);
 	}
 
-	bool selectionUpdated=false;
+	int selectionFrame=-1; // renderedSelection is kept until the step from this frame has applied it (see Controller.setSelection)
 	CreatureGroup renderedSelection;
 	CreatureGroup rectangleSelection;
 	int statMeshIndex=0;
@@ -4060,14 +4060,22 @@ struct Renderer(B){
 		statMeshIndex=meshIndex;
 	}
 	void renderCreatureStats(ObjectState!B state,ref RenderInfo!B info,B.RenderContext rc){
+		// the timer can be ahead of the state while the simulation waits. More than a second ahead: give up (e.g. the command was dropped)
+		bool selectionDone=state.frame>selectionFrame||selectionFrame-state.frame>updateFPS;
+		if(selectionDone||info.mouse.status==Mouse!B.Status.rectangleSelect) selectionFrame=-1; // (or a new rectangle was started)
+		bool selectionPending=selectionFrame!=-1;
+		if(selectionPending){ // the state can have been rolled back to before a creature was created
+			auto selection=renderedSelection;
+			foreach(id;selection.creatureIds) if(id&&!state.isValidTarget(id,TargetType.creature)) renderedSelection.remove(id);
+		}
 		bool updateRectangleSelect=false;
 		if(info.renderSide!=-1){
-			updateRectangleSelect=!selectionUpdated&&info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging;
+			updateRectangleSelect=!selectionPending&&info.mouse.status==Mouse!B.Status.rectangleSelect&&!info.mouse.dragging;
 			if(updateRectangleSelect){
 				rectangleSelection=CreatureGroup.init;
 				if(info.mouse.additiveSelect) renderedSelection=state.getSelection(info.renderSide);
 				else renderedSelection=CreatureGroup.init;
-			}else if(!selectionUpdated) renderedSelection=state.getSelection(info.renderSide);
+			}else if(!selectionPending) renderedSelection=state.getSelection(info.renderSide);
 		}else renderedSelection=CreatureGroup.init;
 		rc.information=Vector4f(0.0f,0.0f,0.0f,0.0f);
 		// status arrows, speech bubbles, health and mana bars are instanced. Flush when the sarr frame changes:

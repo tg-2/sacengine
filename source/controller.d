@@ -74,6 +74,7 @@ final class Controller(B){
 	int controlledSlot;
 	int controlledSide;
 	int commandId=0;
+	int lastCommandFrame=-1; // the frame whose step applies the last command that was added (used by setSelection)
 	int lastCheckSynch=-1;
 	GameTimer timer;
 	int currentFrame(){ return timer.frame; }
@@ -300,6 +301,7 @@ final class Controller(B){
 		command.id=++commandId;
 		auto frame=max(state.committedFrame,currentFrame); // TODO: why max needed?
 		if(network) frame=max(frame,network.players[network.me].committedFrame);
+		lastCommandFrame=frame;
 		state.addCommand(frame,command);
 		if(network) network.addCommand(frame,command);
 		if(recording) recording.addCommand(frame,command);
@@ -332,13 +334,16 @@ final class Controller(B){
 		if(network && command.type==CommandType.surrender)
 			updateNetworkOnSurrender(command.side);
 	}
-	void setSelection(int side,int wizard,CreatureGroup selection,TargetLocation loc){
-		if(!isControllingSide(side)) return;
+	// returns the frame whose step applies the selection, or -1 if there was no command
+	int setSelection(int side,int wizard,CreatureGroup selection,TargetLocation loc){
+		lastCommandFrame=-1;
+		if(!isControllingSide(side)) return -1;
 		addCommand(Command!B(CommandType.clearSelection,side,wizard,0,Target.init,float.init));
 		foreach_reverse(id;selection.creatureIds){
 			if(id==0) continue;
 			addCommand(Command!B(CommandType.automaticToggleSelection,side,wizard,id,Target.init,float.init));
 		}
+		return lastCommandFrame;
 	}
 	void replaceState(scope ubyte[] serialized)in{
 		assert(network&&!network.isHost);
