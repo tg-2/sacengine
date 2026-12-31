@@ -4,7 +4,7 @@ Chat rooms, a list of games and a relay for each game, for Internet in the multi
 
 Build (creates `sacserver` in the main folder): `dub build --root=server`
 
-Run: `./sacserver --name="My server"` (port 9117, TCP; `--help` shows the options). Accounts, rooms, bans and the key of the server are saved in the folder `server-data` (one folder per player in `players`): keep a copy, and keep `server-key` secret. Only change the files while the server is not running.
+Run: `./sacserver --name="My server"` (port 9117, TCP or WebSocket; `--help` shows the options). Accounts, rooms, bans and the key of the server are saved in the folder `server-data` (one folder per player in `players`): keep a copy, and keep `server-key` secret. Only change the files while the server is not running.
 
 Players: `--server=address` (or `address:port`) in their settings enables Internet in the multiplayer menu.
 
