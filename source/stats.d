@@ -66,6 +66,7 @@ struct Effects{
 	int buzzTime=-2;
 	int antiGravityTime=-2;
 	bool frozen=false;
+	bool immobilizedOnGround=false; // frozen or petrified while standing on the ground, see immobilize
 	bool ringsOfFire=false;
 	int numSlimes=0;
 	int numVines=0;

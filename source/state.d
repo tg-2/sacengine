@@ -13202,6 +13202,12 @@ bool castFreeze(B)(int target,ManaDrain!B manaDrain,SacSpell!B spell,ObjectState
 float immobilizationDurationFactor(B)(ref MovingObject!B obj){
 	return obj.isWizard?0.25f:min(1.0f,1000.0f/obj.creatureStats.maxHealth);
 }
+// original: a creature that is paralyzed on the ground does not take fall damage when it is thrown, so the ice holds. One that is
+// paralyzed in the air is falling (FSM states stan and fall of the group PARA; 0x45a8b0 deals fall damage only in falling states).
+void immobilize(B)(ref MovingObject!B obj){ // before it is marked as frozen or petrified
+	if(!obj.creatureStats.effects.immobilized)
+		obj.creatureStats.effects.immobilizedOnGround=obj.creatureState.movement==CreatureMovement.onGround;
+}
 bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B state){
 	// original: sac doctors in a ritual reject paralysis (FSM event 24), so the ice shatters at once
 	// (FreezeSpellRun 0x4217c0 with 0x421630). updateFreeze shatters it on the next frame.
@@ -13218,6 +13224,7 @@ bool freeze(B)(int wizard,int side,int target,SacSpell!B spell,ObjectState!B sta
 		if(obj.creatureStats.effects.frozen) return -1;
 		if(!obj.creatureState.mode.canBeFrozen) return -1;
 		assert(!obj.creatureStats.effects.frozen);
+		obj.immobilize();
 		obj.creatureStats.effects.frozen=true;
 		obj.creatureState.mode=CreatureMode.stunned;
 		obj.startTumbling(side,state);
@@ -14181,6 +14188,7 @@ bool petrify(B)(ref MovingObject!B obj,int lifetime,int attackingSide,Vector3f a
 	// with FSM events 25 and 7 (canBeImmobilized). Here they are simply not petrified.
 	// deviation: in the original, event 7 (heavy hit) makes a creature playing dead get up and ends Rock Form.
 	if(!obj.creatureState.mode.canBePetrified) return false;
+	obj.immobilize();
 	obj.creatureStats.effects.petrified=true;
 	obj.creatureState.mode=CreatureMode.stunned;
 	obj.startTumbling(attackingSide,state);
@@ -17631,6 +17639,10 @@ void updateCreatureState(B)(ref MovingObject!B object, ObjectState!B state){
 					break;
 				}else if(state.isOnGround(object.position)&&object.position.z+object.creatureState.fallingVelocity.z/updateFPS<=state.getGroundHeight(object.position)){
 					object.creatureState.movement=CreatureMovement.onGround;
+					if(immobilized){
+						if(object.creatureStats.effects.immobilizedOnGround) break;
+						object.creatureStats.effects.immobilizedOnGround=true;
+					}
 					if(object.animationState.among(AnimationState.falling,AnimationState.tumble)||immobilized){
 						if(sacObject.hasHitFloor(fasterStandupTimes)&&!immobilized&&
 						   (!object.isSacDoctor||object.animationState==cast(AnimationState)SacDoctorAnimationState.expelled)
