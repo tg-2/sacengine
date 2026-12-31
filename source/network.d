@@ -956,6 +956,321 @@ class TCPConnection: ConnectionImpl{
 	}
 }
 
+version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // accepted TCP socket that may start with a WebSocket handshake (sniffs "GET ")
+	private enum maxHttpHeader=16384;
+	private enum maxWsMessage=64*1024*1024;
+	private static immutable ubyte[4] getPrefix=['G','E','T',' '];
+
+	private Array!ubyte httpBuf; // bytes read before decision, or HTTP request head + pipelined tail
+	private size_t httpPos=0;
+	private Array!ubyte leftover; // raw TCP bytes already read during sniffing
+	private size_t leftoverPos=0;
+	private Array!ubyte wsRaw; // raw WebSocket frame bytes from socket
+	private size_t wsRawPos=0;
+	private Array!ubyte fragments;
+	private bool inFragment=false;
+	private Array!ubyte streamIn; // decoded stream bytes ready for tryReceive
+	private size_t streamPos=0;
+	private Array!ubyte outBuf; // HTTP 101 response, then unmasked WebSocket frames to send
+	private size_t outPos=0;
+	private bool decided=false, wsMode=false, wsReady=false, peerEof=false, closed=false;
+	private MonoTime deadline;
+
+	this(Socket socket){ // socket is non-blocking (same contract as TCPConnection)
+		super(socket);
+		deadline=MonoTime.currTime+5.seconds; // sniff + HTTP Upgrade deadline
+	}
+
+	private void closeSocketNow(){
+		if(closed) return;
+		closed=true;
+		alive_=false;
+		try tcpSocket.close();
+		catch(Exception){}
+	}
+
+	override void closeImpl(){
+		if(closed) return;
+		if(wsMode&&wsReady){ // best-effort close frame before closing TCP
+			ubyte[2] p=[cast(ubyte)3,cast(ubyte)232];
+			frameOut(8,p[]);
+			flushOut();
+		}
+		closeSocketNow();
+	}
+
+	private bool flushOut(){
+		wsCompact(outBuf,outPos);
+		while(outPos<outBuf.length){
+			auto rem=outBuf.data[outPos..$];
+			auto sent=tcpSocket.send(rem);
+			if(sent==Socket.ERROR){
+				if(wouldHaveBlocked()) return true;
+				return false;
+			}
+			if(sent<=0) return false;
+			outPos+=cast(size_t)sent;
+			wsCompact(outBuf,outPos);
+		}
+		return true;
+	}
+
+	private bool readSocketTo(ref Array!ubyte buf,ref size_t pos,size_t maxBytes){ // non-blocking read; false on TCP close/error
+		wsCompact(buf,pos);
+		ubyte[16384] tmp; // stack buffer, no GC
+		size_t total=0;
+		while(total<maxBytes){
+			auto n=tcpSocket.receive(tmp[]);
+			if(n==Socket.ERROR){
+				if(wouldHaveBlocked()) return true;
+				return false;
+			}
+			if(n<=0) return false;
+			buf~=tmp[0..cast(size_t)n];
+			total+=cast(size_t)n;
+		}
+		return true;
+	}
+
+	private void frameOut(ubyte opcode,const(ubyte)[] payload){ // server frames are unmasked
+		outBuf~=cast(ubyte)(0x80|opcode);
+		if(payload.length<126) outBuf~=cast(ubyte)payload.length;
+		else if(payload.length<=0xffff){ outBuf~=cast(ubyte)126; outBuf~=cast(ubyte)(payload.length>>8); outBuf~=cast(ubyte)payload.length; }
+		else{ outBuf~=cast(ubyte)127; foreach_reverse(i;0..8) outBuf~=cast(ubyte)(ulong(payload.length)>>8*i); }
+		wsAppend(outBuf,payload);
+	}
+
+	private static bool hasToken(const(char)[] header,const(char)[] token){
+		import std.string: split, strip;
+		import std.uni: icmp;
+		foreach(t;header.split(",")) if(icmp(t.strip,token)==0) return true;
+		return false;
+	}
+
+	private void failWs(ushort code=1002){
+		ubyte[2] p=[cast(ubyte)(code>>8),cast(ubyte)code];
+		frameOut(8,p[]);
+		flushOut();
+		closeSocketNow();
+	}
+
+	private void parseWsFrames(){
+		while(!closed&&!peerEof&&wsRaw.length-wsRawPos>=2){
+			ubyte b0=wsRaw[wsRawPos], b1=wsRaw[wsRawPos+1];
+			bool fin=!!(b0&0x80);
+			ubyte op=b0&15;
+			if(b0&0x70||(b1&0x80)==0){ failWs(); return; } // no extensions; client frames must be masked
+			size_t len=b1&0x7f, hdr=2;
+			if(len==126){
+				if(wsRaw.length-wsRawPos<4) break;
+				len=(cast(size_t)wsRaw[wsRawPos+2]<<8)|wsRaw[wsRawPos+3]; hdr=4;
+			}else if(len==127){
+				if(wsRaw.length-wsRawPos<10) break;
+				ulong l=0;
+				foreach(i;wsRawPos+2..wsRawPos+10) l=l<<8|wsRaw[i];
+				if(l>maxWsMessage){ failWs(1009); return; }
+				len=cast(size_t)l; hdr=10;
+			}
+			if(len>maxWsMessage||(op&8)&&(!fin||len>125)){ failWs(1009); return; }
+			if(op!=0&&op!=1&&op!=2&&op!=8&&op!=9&&op!=10){ failWs(); return; }
+			size_t total=hdr+4+len;
+			if(wsRaw.length-wsRawPos<total) break; // incomplete frame: read more next poll
+			size_t pstart=wsRawPos+hdr;
+			ubyte[4] mask;
+			foreach(i;0..4) mask[i]=wsRaw[pstart+i];
+			auto payload=wsRaw.data[pstart+4..pstart+4+len];
+			wsRawPos+=total;
+
+			switch(op){
+				case 9: // ping -> pong
+					ubyte[125] pb;
+					foreach(i;0..len) pb[i]=payload[i]^mask[i&3];
+					frameOut(10,pb[0..len]);
+					continue;
+				case 10: continue; // pong
+				case 8: // close: reply close and stop decoding, deliver already buffered stream first
+					if(len>=2){ ubyte[2] cp=[cast(ubyte)(payload[0]^mask[0]),cast(ubyte)(payload[1]^mask[1])]; frameOut(8,cp[]); }
+					else frameOut(8,null);
+					flushOut();
+					peerEof=true;
+					continue;
+				default: break;
+			}
+			if(op==0){
+				if(!inFragment||fragments.length+len>maxWsMessage){ failWs(); return; }
+			}else{
+				if(inFragment){ failWs(); return; }
+				if(fin){
+					auto dst=streamIn.length;
+					wsAppend(streamIn,payload);
+					foreach(i;0..payload.length) streamIn[dst+i]^=mask[i&3];
+					continue;
+				}
+				inFragment=true;
+				fragments.clear(); // keeps capacity
+			}
+			auto fstart=fragments.length;
+			wsAppend(fragments,payload);
+			foreach(i;0..payload.length) fragments[fstart+i]^=mask[i&3];
+			if(fin){
+				wsAppend(streamIn,fragments.data);
+				fragments.clear();
+				inFragment=false;
+			}
+		}
+		wsCompact(wsRaw,wsRawPos);
+	}
+
+	private void service(){
+		if(closed) return;
+		if(peerEof){
+			flushOut();
+			return;
+		}
+		if(!wsReady&&MonoTime.currTime>=deadline){ closeSocketNow(); return; }
+		if(!flushOut()){ closeSocketNow(); return; }
+
+		if(!decided){
+			if(!readSocketTo(httpBuf,httpPos,65536)){ closeSocketNow(); return; }
+			size_t k=httpBuf.length<4?httpBuf.length:4, matched=0;
+			while(matched<k&&httpBuf[matched]==getPrefix[matched]) matched++;
+			if(matched<k){ // diverged from "GET ": raw TCP stream (deliver bytes already read in leftover)
+				import std.algorithm: move;
+				decided=true; wsMode=false; wsReady=true;
+				move(httpBuf,leftover); leftoverPos=0; httpPos=0; // moves buffer ownership without realloc
+				return;
+			}
+			if(httpBuf.length<4) return; // partial prefix match: wait for more bytes, non-blocking
+			decided=true; wsMode=true;
+		}
+		if(wsMode&&!wsReady){
+			if(!readSocketTo(httpBuf,httpPos,65536)){ closeSocketNow(); return; }
+			auto bytes=httpBuf.data;
+			size_t end=0;
+			for(size_t i=0;i+4<=bytes.length;i++){
+				if(bytes[i]=='\r'&&bytes[i+1]=='\n'&&bytes[i+2]=='\r'&&bytes[i+3]=='\n'){ end=i+4; break; }
+			}
+			if(!end){
+				if(httpBuf.length>maxHttpHeader){ closeSocketNow(); return; }
+				return;
+			}
+			import std.string: split;
+			auto lines=(cast(const(char)[])bytes[0..end]).split("\r\n"); // one-time per connection handshake
+			bool ok=false;
+			string wsKey, versionHdr, chosenSub;
+			if(lines.length&&lines[0].length){
+				auto rl=lines[0].split(" ");
+				if(rl.length==3&&rl[1].length&&rl[0]=="GET"&&rl[2]=="HTTP/1.1"){
+					string upgrade, connection;
+					import std.string: strip, indexOf;
+					foreach(line;lines[1..$]){
+						auto colon=line.indexOf(":");
+						if(colon<=0) continue;
+						auto name=line[0..colon].strip, value=line[colon+1..$].strip;
+						if(!name.length) continue;
+						import std.uni: icmp;
+						if(icmp(name,"Upgrade")==0) upgrade~=value.idup;
+						else if(icmp(name,"Connection")==0) connection~=value.idup~",";
+						else if(icmp(name,"Sec-WebSocket-Key")==0) wsKey=value.idup;
+						else if(icmp(name,"Sec-WebSocket-Version")==0) versionHdr=value.idup;
+						else if(icmp(name,"Sec-WebSocket-Protocol")==0){
+							if(hasToken(value,"binary")) chosenSub="binary";
+						}
+					}
+					if(hasToken(upgrade,"websocket")&&hasToken(connection,"upgrade")&&versionHdr=="13"){
+						try{
+							import std.base64: Base64;
+							if(Base64.decode(wsKey).length==16){
+								import std.digest.sha: sha1Of;
+								string accept=Base64.encode(sha1Of(wsKey~"258EAFA5-E914-47DA-95CA-C5AB0DC85B11")[]).idup;
+								string sub=chosenSub.length?"Sec-WebSocket-Protocol: "~chosenSub~"\r\n":"";
+								string response="HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "~accept~"\r\n"~sub~"\r\n";
+								wsAppend(outBuf,cast(const(ubyte)[])response);
+								ok=true;
+							}
+						}catch(Exception){}
+					}
+				}
+			}
+			if(!ok){
+				string err="HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+				wsAppend(outBuf,cast(const(ubyte)[])err);
+				flushOut();
+				closeSocketNow();
+				return;
+			}
+			if(end<bytes.length) wsAppend(wsRaw,bytes[end..$]); // pipelined WS bytes appended before httpBuf is cleared
+			httpBuf.length=0; httpPos=0;
+			wsReady=true;
+			if(!flushOut()){ closeSocketNow(); return; }
+			parseWsFrames();
+			flushOut();
+			return;
+		}
+		if(!wsMode) return; // raw TCP pass-through uses TCPConnection methods directly
+
+		// established WebSocket stream
+		if(streamIn.length-streamPos<16*1024*1024){ // pause socket reads when decoded stream backlog is large
+			if(!readSocketTo(wsRaw,wsRawPos,512*1024)){ // socket EOF/error: decode what is complete, deliver remaining stream first
+				parseWsFrames();
+				peerEof=true;
+				flushOut();
+				return;
+			}
+		}
+		parseWsFrames();
+		flushOut();
+	}
+
+	override bool checkAlive(){
+		service();
+		if(peerEof&&streamPos>=streamIn.length){ closeSocketNow(); }
+		return alive_&&!closed;
+	}
+
+	override protected long tryReceive(scope ubyte[] data){
+		if(!data.length) return 0;
+		if(!decided) service();
+		if(!wsMode){ // raw TCP
+			if(!decided) return 0;
+			if(leftoverPos<leftover.length){
+				auto n=min(data.length,leftover.length-leftoverPos);
+				data[0..n]=leftover.data[leftoverPos..leftoverPos+n];
+				leftoverPos+=n;
+				wsCompact(leftover,leftoverPos);
+				return cast(long)n;
+			}
+			return super.tryReceive(data);
+		}
+		if(streamPos>=streamIn.length) service();
+		if(streamPos<streamIn.length){
+			auto n=min(data.length,streamIn.length-streamPos);
+			data[0..n]=streamIn.data[streamPos..streamPos+n];
+			streamPos+=n;
+			wsCompact(streamIn,streamPos);
+			if(peerEof&&streamPos>=streamIn.length) closeSocketNow();
+			return cast(long)n;
+		}
+		return 0;
+	}
+
+	override protected long trySend(scope ubyte[] data){
+		if(!data.length) return 0;
+		if(!decided) service();
+		if(!wsMode){ // raw TCP
+			if(!decided||closed) return 0;
+			return super.trySend(data);
+		}
+		if(!wsReady) service();
+		if(closed||!alive_||!wsReady) return 0;
+		if(outBuf.length-outPos>4*1024*1024) return 0; // backpressure
+		auto amount=min(data.length,cast(size_t)65536);
+		frameOut(2,data[0..amount]);
+		if(!flushOut()){ closeSocketNow(); return 0; }
+		return cast(long)amount;
+	}
+}
+
 version(WebAssembly){}else{
 import core.stdc.string: memcpy;
 private void wsAppend(ref Array!ubyte dst,const(ubyte)[] src){
@@ -1292,6 +1607,7 @@ struct Listener{
 		fd=nfd;
 	}
 	Socket listener;
+	bool webSocket=true; // native TCP listeners also accept WebSocket connections (sniff "GET "; set false for raw TCP only)
 	void make(bool useZerotier,ushort port=listeningPort){
 		if(useZerotier) makeZerotier(port);
 		enforce(!listener, "listener already exists");
@@ -1348,7 +1664,8 @@ struct Listener{
 		if(!socket||!socket.isAlive) return null;
 		socket.blocking=false;
 		socket.setKeepAlive(5,1);
-		return new TCPConnection(socket);
+		version(WebAssembly) return new TCPConnection(socket);
+		else return webSocket?new WebSocketServerConnection(socket):new TCPConnection(socket);
 	}
 	void close(){
 		relay=null;
