@@ -1796,15 +1796,23 @@ final class SacScene: Scene{
 		info.lobbyNumSlots=min(numSlots,data.gameSlots); // (numbered slots)
 		info.lobbyLockedSlots=0;
 		foreach(i;0..min(info.lobbyNumSlots,64)) if(data.locked(i)) info.lobbyLockedSlots|=1UL<<i;
-		auto formSlots=SacForm!DagonBackend.lobby(numSlots).height; // (the form only changes for more than five slots)
-		if(!lobbyFormOpen||lobbyFormSlots!=formSlots){
+		auto newLobbyForm=SacForm!DagonBackend.lobby(numSlots);
+		auto formSlots=newLobbyForm.height; // (the form only changes for more than five slots)
+		if(!lobbyFormOpen){
 			closeLobbyForm();
 			forms.length=0;
 			formsReplaced();
-			forms~=sacFormInstance!DagonBackend(SacForm!DagonBackend.lobby(numSlots));
+			forms~=sacFormInstance!DagonBackend(newLobbyForm);
 			lobbyFormOpen=true;
 			lobbyFormSlots=formSlots;
 			enableMenu();
+		}else if(lobbyFormSlots!=formSlots){
+			// Only replace the lobby form itself, keeping chat entry text/cursor/focus, scroll positions and overlay forms.
+			auto rebuilt=sacFormInstance!DagonBackend(newLobbyForm);
+			preserveLobbyFormState(rebuilt,forms[0]);
+			forms[0]=.move(rebuilt);
+			lobbyFormSlots=formSlots;
+			formsReplaced();
 		}
 		auto elements=forms[0].elements.data;
 		void setText(ref ElementState element,const(char)[] text){
@@ -8548,5 +8556,72 @@ class SacrificeBoneMesh: BoneMesh{
 				GL_UNSIGNED_INT, cast(void*)0);
 		}
 		glBindVertexArray(0);
+	}
+}
+
+// Copies the state of matching elements (chat text input, cursor and view range) and the keyboard focus from an old
+// lobby form into a freshly built one for another number of slots. Slot subtrees ("tols") are matched by their slot
+// ordinal, non-slot elements by their id and occurrence outside slot subtrees.
+void preserveLobbyFormState(ref SacFormState!DagonBackend target,ref const(SacFormState!DagonBackend) source){
+	static int[] slotOrdinals(const(ElementState)[] elements){
+		auto result=new int[](elements.length);
+		size_t[] ends;
+		int[] slots;
+		int numSlotForms=0;
+		foreach(i,ref e;elements){
+			while(ends.length&&i>=ends[$-1]){
+				ends.length=ends.length-1;
+				slots.length=slots.length-1;
+			}
+			int slot=slots.length?slots[$-1]:-1;
+			if(e.type==.form.ElementType.form){
+				if(e.id=="tols") slot=numSlotForms++;
+				result[i]=slot;
+				if(e.numChildren>0){
+					ends~=i+1+e.numChildren;
+					slots~=slot;
+				}
+			}else result[i]=slot;
+		}
+		return result;
+	}
+	auto targetElements=target.elements.data;
+	auto sourceElements=source.elements.data;
+	if(!sourceElements.length||!targetElements.length) return;
+	auto targetSlots=slotOrdinals(targetElements);
+	auto sourceSlots=slotOrdinals(sourceElements);
+	struct Key{
+		int slot;
+		char[4] id;
+	}
+	size_t[][Key] targetByKey;
+	foreach(j,ref e;targetElements) targetByKey[Key(targetSlots[j],e.id)]~=j;
+	size_t[Key] used;
+	size_t[] sourceToTarget;
+	sourceToTarget.length=sourceElements.length;
+	foreach(i,ref e;sourceElements){
+		auto key=Key(sourceSlots[i],e.id);
+		size_t k=used.get(key,0);
+		size_t j=size_t.max;
+		if(auto list=key in targetByKey){
+			if(k<(*list).length){
+				j=(*list)[k];
+				used[key]=k+1;
+			}
+		}
+		sourceToTarget[i]=j;
+		if(j>=targetElements.length) continue;
+		if(e.type==.form.ElementType.entrybox&&targetElements[j].type==.form.ElementType.entrybox){
+			target.elements[j].textInput.length=0;
+			target.elements[j].textInput.reserve(e.textInput.length);
+			foreach(char c;e.textInput.data) target.elements[j].textInput~=c;
+			target.elements[j].textCursor=e.textCursor;
+			target.elements[j].textStart=e.textStart;
+			target.elements[j].textEnd=e.textEnd;
+		}
+	}
+	if(source.activeIndex>=0&&cast(size_t)source.activeIndex<sourceToTarget.length){
+		size_t j=sourceToTarget[source.activeIndex];
+		if(j<targetElements.length) target.activeIndex=cast(int)j;
 	}
 }
