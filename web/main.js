@@ -75,7 +75,7 @@ async function start() {
 			const r = await fetch(dest).catch(() => null);
 			if (r && r.ok) { files.push([dest, await r.blob()]); source = dest + " on server"; }
 		}
-		print("font " + dest + ": " + (source || "not found, using bitmap font"), !source);
+		// print("font " + dest + ": " + (source || "not found, using bitmap font"), !source);
 	}
 	const list = await fetch("languages/list").then(r => r.ok ? r.text() : "").catch(() => "");
 	for (const f of list.split("\n").map(s => s.trim()).filter(s => /^[^\/\\]+\.txt$/.test(s))) if (!picked.some(([p]) => p.toLowerCase() === "languages/" + f.toLowerCase())) { // (translations of the engine's own texts)
