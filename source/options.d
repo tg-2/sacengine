@@ -290,7 +290,7 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
 // settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)
 enum campaignSettings=["customCampaignWarlords"];
 
-// language (Defaults in the Options does not change it; saved also without --persist-settings, as it is only used after a restart)
+// language (saved in the same way, Defaults in the Options does not change it)
 enum languageSettings=["textFolder","voiceFolder"];
 
 // the setting as in the settings file (e.g. "--music-volume=0.5", "--no-music")
@@ -309,13 +309,6 @@ string settingLine(string member)(ref const Options options){
 string[] changedUserSettingLines(ref const Options options,ref const Options previous){
 	string[] result;
 	static foreach(member;userSettings~campaignSettings~languageSettings)
-		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
-			result~=settingLine!member(options);
-	return result;
-}
-string[] changedLanguageSettingLines(ref const Options options,ref const Options previous){
-	string[] result;
-	static foreach(member;languageSettings)
 		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
 			result~=settingLine!member(options);
 	return result;

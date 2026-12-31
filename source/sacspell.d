@@ -189,12 +189,12 @@ class SacSpell(B){
 		if(cre8) type=SpellType.creature;
 		else if(structureSpells.canFind(tag)) type=SpellType.structure;
 		else type=SpellType.spell;
+		updateName();
 		auto iconTag=cre8?cre8.icon:spel?spel.icon:strc.icon;
 		if(iconTag!="\0\0\0\0" && iconTag in icons){
 			icon=B.makeInterfaceTexture(loadTXTR(icons[iconTag]));
 		}
 		void setStats(T)(T arg){
-			name=texts.get(arg.name,"");
 			spellOrder=arg.spellOrder;
 			manaCost=max(1.0f,arg.manaCost);
 			range=arg.range;
@@ -240,6 +240,8 @@ class SacSpell(B){
 			}
 		}
 	}
+	private void updateName(){ name=texts.get(cre8?cre8.name:spel?spel.name:strc.name,""); }
+	static void updateNames(){ foreach(spell;spells) spell.updateName(); } // (the language was changed)
 	static SacSpell!B[char[4]] spells;
 	static SacSpell!B get(char[4] tag){
 		if(auto r=tag in spells) return *r;

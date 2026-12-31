@@ -8,7 +8,7 @@ import std.math: isNaN;
 import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
-import trig_state: shownSpeechSample;
+import trig_state: shownSpeechSample, speechSampleDuration;
 import util;
 
 enum Theme{
@@ -292,6 +292,10 @@ final class AudioBackend(B){
 	static BufferWithDuration[char[4]] buffers;
 	static BufferWithDuration[string] fileBuffers;
 
+	// the voices were changed: these samples are loaded again when they are played next (the buffers can still be playing)
+	static void voicesChanged(string[char[4]] previous){
+		foreach(sound;buffers.keys) if(previous.get(sound,null)!=samps.get(sound,null)) buffers.remove(sound);
+	}
 	static BufferWithDuration getBufferWithDuration(char[4] sound){
 		if(sound in buffers) return buffers[sound];
 		import frameprof: timeLoad, LoadKind;
@@ -332,12 +336,13 @@ final class AudioBackend(B){
 		int duration=-1; // trigger ticks (-1: until the speech is removed)
 		bool ended=false; // removed from the trigger state after its duration: plays out (a longer localized voice is not cut)
 		bool attached=false; // speech of a creature
+		bool longer=false; // speech: takes longer than the voice that the game waits for (see GameInit.speechDurations)
 	}
 	Array!TriggerSound triggerSounds;
 	static bool triggerSoundMatches(ref TriggerSound sound,int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
 		return sound.kind==kind&&sound.id==id&&sound.side==side&&sound.sample==sample&&sound.startTick==startTick&&sound.mapFolder==mapFolder;
 	}
-	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,bool attached=false){
+	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,bool attached=false,int expectedDuration=int.max){
 		string filename=null;
 		if(kind<2){
 			filename=shownSpeechSample(sample,mapFolder);
@@ -347,8 +352,18 @@ final class AudioBackend(B){
 		if(!source.valid) return;
 		source.gain=kind==0?speechGain:soundGain;
 		source.buffer=kind<2?getBuffer(filename):getBuffer(sample);
+		auto longer=kind==0&&getBufferWithDuration(filename).duration>expectedDuration;
+		// (a voice in another language than when the game started, or than the one of the map in a network game: it plays out, but only
+		// until the next speech, so that they are not heard at the same time)
+		if(kind==0) for(size_t i=0;i<triggerSounds.length;){
+			if(triggerSounds[i].ended&&triggerSounds[i].longer&&triggerSounds[i].side==side){
+				triggerSounds[i].source.release();
+				swap(triggerSounds[i],triggerSounds[$-1]);
+				triggerSounds.length=triggerSounds.length-1;
+			}else i++;
+		}
 		if(!triggerSoundPaused(kind)) source.play(); // (otherwise once the game continues)
-		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder,duration,false,attached);
+		triggerSounds~=TriggerSound(source,kind,id,side,sample,startTick,mapFolder,duration,false,attached,longer);
 	}
 	enum char[4] godAppearsSound="adog",godDisappearsSound="ddog"; // (original: 0x473400)
 	void reconcileTriggerSounds(ObjectState!B state,int renderSide){
@@ -406,7 +421,8 @@ final class AudioBackend(B){
 			}
 			// (gods: the sample starts once their picture has appeared, and is not started any more while it disappears)
 			if(!found&&speech.closeTick<0&&state.trig.tick>=speech.startTick+speech.intro)
-				startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.cutSample||speech.duration<0?-1:speech.intro+speech.duration,speech.kind.among(TriggerSpeechKind.creature,TriggerSpeechKind.sampleOnly)!=0);
+				startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.cutSample||speech.duration<0?-1:speech.intro+speech.duration,speech.kind.among(TriggerSpeechKind.creature,TriggerSpeechKind.sampleOnly)!=0,
+				                  speechSampleDuration(speech.sample,state));
 			void godSound(int kind,char[4] sample,int startTick){
 				foreach(ref sound;triggerSounds.data)
 					if(triggerSoundMatches(sound,kind,speech.id,speech.side,sample,startTick,state.map.mapFolder)) return;

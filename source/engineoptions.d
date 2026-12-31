@@ -61,8 +61,8 @@ static immutable EngineOption[] engineOptions=[
 	{"~syf",EngineOptionKind.slider,"Window scroll Y","Speed of vertical window scrolling (--window-scroll-y-factor)."},
 	{"~ffl",EngineOptionKind.cycle,"Menu filter","How menus and the HUD are scaled to the screen: Sharp, Nearest or Linear (--form-filter)."},
 	{"~smr",EngineOptionKind.cycle,"Shadow resolution","Resolution of the shadow maps (--shadow-map-resolution)."},
-	{"~lng",EngineOptionKind.cycle,"Language","Language of the texts, from the installed language files. Used after a restart (--text-folder)."},
-	{"~voi",EngineOptionKind.cycle,"Voices","Language of the voices; Automatic: as the texts if there are any. Used after a restart (--voice-folder)."},
+	{"~lng",EngineOptionKind.cycle,"Language","Language of the texts, from the installed language files (--text-folder)."},
+	{"~voi",EngineOptionKind.cycle,"Voices","Language of the voices; Automatic: as the texts if there are any (--voice-folder)."},
 ];
 
 // id of the text element on the left of a cycle button
@@ -147,14 +147,18 @@ private void addMouseoverText(char[4] tag,string text){
 	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }
 
-// adds the forms of the Engine Options to the forms of the WADs (after initNTTData has loaded them)
-void addEngineOptionsForms(){
-	if("stpo" !in forms||"tpoc" !in forms||"tpog" !in forms||"pogi" !in forms||"oggi" !in forms) return; // (no menus)
+// adds their texts in the current language (whenever the texts have been loaded, see nttData.loadLanguage)
+void addEngineOptionsTexts(){
 	addText(engineOptionsTitleTag,"Engine Options");
 	foreach(ref option;engineOptions){
 		addText(option.id,option.label);
 		addMouseoverText(option.id,option.help);
 	}
+}
+
+// adds the forms of the Engine Options to the forms of the WADs (after initNTTData has loaded them)
+void addEngineOptionsForms(){
+	if("stpo" !in forms||"tpoc" !in forms||"tpog" !in forms||"pogi" !in forms||"oggi" !in forms) return; // (no menus)
 	// subform of the main menu's Options (as Other Options)
 	FormHeader header=*forms["tpoc"].header;
 	header.title=engineOptionsTitleTag;

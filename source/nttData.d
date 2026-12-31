@@ -506,31 +506,8 @@ CodePage detectCodePage(bool readFromWads,const string[] textFolders){
 	return detector.codePage;
 }
 
-// textFolder, voiceFolder: names of languages (see languageWads), "local": the default one, voiceFolder empty: the one of the texts if it has voices
 void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=CodePage.automatic,string textFolder="local"){
-	import text_: loadText;
-	import translation: loadTranslations;
-	availableLanguages=findLanguages(readFromWads);
-	if(!textFolder.length) textFolder="local";
-	if(!voiceFolder.length) voiceFolder=textFolder!="local"&&localizedFolder(readFromWads,textFolder,"sfx_")?textFolder:"local";
-	auto wads=languageWads(readFromWads);
-	auto defaultName=defaultLanguage(wads);
-	shownTextFolder=textFolder=="local"?defaultName:textFolder;
-	shownVoiceFolder=voiceFolder=="local"?defaultLanguageOf(wads,"sfx_"):voiceFolder; // (can be another one than defaultName)
-	// the texts of the default language, and the ones of the chosen language, which replace them where they exist
-	auto defaults=localizedFolders(readFromWads,"local");
-	LocalizedFolders localized;
-	if(textFolder!="local"){
-		localized=localizedFolders(readFromWads,textFolder);
-		if(localized.texts.length) writeln("using texts: ",textFolder);
-		else stderr.writeln("warning: no texts found for '",textFolder,"' (lang_*.wad), using default texts");
-	}
-	if(!defaults.texts.length) stderr.writeln("warning: no texts found in data/local (lang_*.wad)");
-	auto textLanguage=localized.texts.length?textFolder:"local";
-	if(auto lang=localizedFolder(readFromWads,textLanguage,"lang_")) // (e.g. "extracted/local/Deutsch/lang_german/LANG.WAD!": "Deutsch", "german")
-		loadTranslations(textLanguage=="local"?defaultName:textFolder,lang.dirName.baseName["lang_".length..$]);
-	codePage=page!=CodePage.automatic&&!localized.texts.length?page:detectCodePage(readFromWads,defaults.texts);
-	auto shownCodePage=page!=CodePage.automatic?page:localized.texts.length?detectCodePage(readFromWads,localized.texts):codePage;
+	loadLanguage(readFromWads,voiceFolder,page,textFolder);
 	bldgs=makeBldgByTag(readFromWads);
 	bldgTags=makeBldgTags();
 	bldgModls=makeBldgModlByTag(readFromWads);
@@ -550,26 +527,79 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	icons=makeIconByTag(readFromWads);
 
 	ssets=makeSsetByTag(readFromWads);
-	samps=makeSampByTag(readFromWads,voiceFolder);
 
 	scarImages=makeByTag!loadScar(readFromWads,["extracted"],"SCAR",false);
-	makeTipIndex(readFromWads,defaults.texts);
-	// TODO: split into multiple tables to avoid duplicate tags
-	texts=makeByTag!loadText(readFromWads,defaults.texts,"TEXT",false);
-	formTexts=makeByTag!loadText(readFromWads,formTextFolders~defaults.formTexts,"TEXT",false);
-	mouseoverTexts=makeByTag!loadText(readFromWads,defaults.mouseoverTexts,"TEXT",false);
-	formIcons=makeByTag!(x=>x)(readFromWads,defaults.formIcons~formIconFolders,"ICON",false);
-	codePage=shownCodePage;
-	texts=replaceByTag!loadText(readFromWads,texts,localized.texts,"TEXT");
-	formTexts=replaceByTag!loadText(readFromWads,formTexts,localized.formTexts,"TEXT");
-	mouseoverTexts=replaceByTag!loadText(readFromWads,mouseoverTexts,localized.mouseoverTexts,"TEXT");
-	formIcons=replaceByTag!(x=>x)(readFromWads,formIcons,localized.formIcons,"ICON");
+	makeTipIndex(readFromWads,localizedFolders(readFromWads,"local").texts);
 	formTxtrs=makeFormTxtrByTag(readFromWads);
 	forms=makeFormByTag(readFromWads);
 	import engineoptions: addEngineOptionsForms;
 	addEngineOptionsForms(); // (sacengine's own settings)
 	import campaignoptions: addCampaignOptionsForms;
 	addCampaignOptionsForms(); // (how custom campaigns are played)
+}
+
+// Loads what depends on the language: texts, voices and pictures of forms. Can be called again to change the language while the program
+// is running, what has been made from the previous texts then has to be updated (see SacScene.applyLanguage). If it throws, the
+// previous language is kept.
+// textFolder, voiceFolder: names of languages (see languageWads), "local": the default one, voiceFolder empty: the one of the texts if it has voices
+void loadLanguage(bool readFromWads,string voiceFolder,CodePage page,string textFolder){
+	import text_: loadText;
+	import translation: loadTranslations;
+	auto previousCodePage=codePage;
+	scope(failure) codePage=previousCodePage;
+	auto available=findLanguages(readFromWads);
+	if(!textFolder.length) textFolder="local";
+	if(!voiceFolder.length) voiceFolder=textFolder!="local"&&localizedFolder(readFromWads,textFolder,"sfx_")?textFolder:"local";
+	auto wads=languageWads(readFromWads);
+	auto defaultName=defaultLanguage(wads);
+	// the texts of the default language, and the ones of the chosen language, which replace them where they exist
+	auto defaults=localizedFolders(readFromWads,"local");
+	LocalizedFolders localized;
+	if(textFolder!="local"){
+		localized=localizedFolders(readFromWads,textFolder);
+		if(localized.texts.length) writeln("using texts: ",textFolder);
+		else stderr.writeln("warning: no texts found for '",textFolder,"' (lang_*.wad), using default texts");
+	}
+	if(!defaults.texts.length) stderr.writeln("warning: no texts found in data/local (lang_*.wad)");
+	auto textLanguage=localized.texts.length?textFolder:"local";
+	auto lang=localizedFolder(readFromWads,textLanguage,"lang_"); // (e.g. "extracted/local/Deutsch/lang_german/LANG.WAD!": "Deutsch", "german")
+	codePage=page!=CodePage.automatic&&!localized.texts.length?page:detectCodePage(readFromWads,defaults.texts);
+	auto shownCodePage=page!=CodePage.automatic?page:localized.texts.length?detectCodePage(readFromWads,localized.texts):codePage;
+	auto newSamps=makeSampByTag(readFromWads,voiceFolder);
+	// TODO: split into multiple tables to avoid duplicate tags
+	auto newTexts=makeByTag!loadText(readFromWads,defaults.texts,"TEXT",false);
+	auto newFormTexts=makeByTag!loadText(readFromWads,formTextFolders~defaults.formTexts,"TEXT",false);
+	auto newMouseoverTexts=makeByTag!loadText(readFromWads,defaults.mouseoverTexts,"TEXT",false);
+	auto newFormIcons=makeByTag!(x=>x)(readFromWads,defaults.formIcons~formIconFolders,"ICON",false);
+	codePage=shownCodePage;
+	newTexts=replaceByTag!loadText(readFromWads,newTexts,localized.texts,"TEXT");
+	newFormTexts=replaceByTag!loadText(readFromWads,newFormTexts,localized.formTexts,"TEXT");
+	newMouseoverTexts=replaceByTag!loadText(readFromWads,newMouseoverTexts,localized.mouseoverTexts,"TEXT");
+	newFormIcons=replaceByTag!(x=>x)(readFromWads,newFormIcons,localized.formIcons,"ICON");
+	// (nothing below can fail)
+	availableLanguages=available;
+	shownTextFolder=textFolder=="local"?defaultName:textFolder;
+	shownVoiceFolder=voiceFolder=="local"?defaultLanguageOf(wads,"sfx_"):voiceFolder; // (can be another one than defaultName)
+	samps=newSamps;
+	texts=newTexts;
+	formTexts=newFormTexts;
+	mouseoverTexts=newMouseoverTexts;
+	formIcons=newFormIcons;
+	if(lang) loadTranslations(textLanguage=="local"?defaultName:textFolder,lang.dirName.baseName["lang_".length..$]);
+	else loadTranslations();
+	addOwnFormTexts();
+}
+// texts of forms that are not in the WADs
+private void addOwnFormTexts(){
+	import translation: translated;
+	import engineoptions: addEngineOptionsTexts;
+	import campaignoptions: addCampaignOptionsTexts;
+	addEngineOptionsTexts();
+	addCampaignOptionsTexts();
+	void add(char[4] tag,string text){ if(tag !in formTexts) (cast(string[char[4]])formTexts)[tag]=translated(text); }
+	add("lpeR","Save replay"); // (SacForm.internetGameSettings)
+	add("hpeR","The server saves a replay, if all players agree");
+	add("?rbk","Reset all key bindings to the default?");
 }
 
 

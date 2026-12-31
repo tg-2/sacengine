@@ -49,7 +49,12 @@ private struct LocalizedMap{
 	string folder; // (name of the folder with the files of the map in wadManager)
 	const(ubyte)[] triggers;
 	string[] samples;
+	ubyte[][] variableNameData;
 	string[] variableNames;
+	void parseVariableNames(){ // (with the code page of the texts that are shown)
+		variableNames=null;
+		foreach(data;variableNameData) variableNames~=parseText(data.dup);
+	}
 }
 private LocalizedMap*[string] localizedMaps; // by filename (null: not usable)
 private LocalizedMap* loadLocalizedMap(string filename){
@@ -58,7 +63,7 @@ private LocalizedMap* loadLocalizedMap(string filename){
 		if(name.endsWith(".LEVL")&&!map.folder) map.folder=name.dirName;
 		else if(name.endsWith(".TRIG")&&!map.triggers) map.triggers=data;
 		else if(name.endsWith(".SAMP")) map.samples~=name;
-		else if(name.endsWith(".TEXT")&&name.dirName.baseName=="TVAR.FLDR") map.variableNames~=parseText(data);
+		else if(name.endsWith(".TEXT")&&name.dirName.baseName=="TVAR.FLDR") map.variableNameData~=data;
 	}
 	auto map=new LocalizedMap;
 	try{
@@ -72,7 +77,10 @@ private LocalizedMap* loadLocalizedMap(string filename){
 	return localizedMaps[filename]=map;
 }
 
-private struct MapLanguage{ LocalizedMap* texts,voices; }
+private struct MapLanguage{
+	LocalizedMap* texts,voices;
+	string path,trigName; // (of the map, see updateMapLanguages)
+}
 private MapLanguage[string] mapLanguages; // by SacMap.mapFolder
 
 // called when the map in path is loaded, before its texts are used
@@ -87,10 +95,15 @@ void findMapLanguage(string path,string mapFolder,string trigName){
 		}
 		return map;
 	}
-	auto language=MapLanguage(find(shownTextFolder),find(shownVoiceFolder));
+	auto language=MapLanguage(find(shownTextFolder),find(shownVoiceFolder),path,trigName);
+	if(language.texts) language.texts.parseVariableNames();
 	mapLanguages[mapFolder]=language;
 	if(language.texts) writeln("using texts of the map: ",shownTextFolder);
 	if(language.voices) writeln("using voices of the map: ",shownVoiceFolder);
+}
+// the language was changed (see nttData.loadLanguage)
+void updateMapLanguages(){
+	foreach(mapFolder;mapLanguages.keys) findMapLanguage(mapLanguages[mapFolder].path,mapFolder,mapLanguages[mapFolder].trigName);
 }
 private string shownFile(string mapFolder,LocalizedMap* map,string[] file...){
 	if(map){

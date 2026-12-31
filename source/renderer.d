@@ -1452,6 +1452,16 @@ struct Renderer(B){
 		SacForm!B.rebuildAll();
 		createHudQuads();
 	}
+	// the language was changed: the texts of the forms (in place) and the names are made again
+	void languageChanged(){
+		SacObject!B.updateNames();
+		SacBuilding!B.updateNames();
+		SacSpell!B.updateNames();
+		if(sacXmenu) sacXmenu.updateNames();
+		triggerTextCache=null;
+		SacFormPicture!B.pictures=null; // (some have texts)
+		SacForm!B.rebuildAll();
+	}
 	void setFreetypeFonts(bool enable){
 		if(enable&&!freetypeFontsLoaded){
 			freetypeFonts[FontType.fn08]=B.loadFont(8*fontScaleFactor,"fonts/verdana.ttf"); // (as fnwt, with the color gradient of fn08, see drawText)
