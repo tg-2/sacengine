@@ -103,7 +103,7 @@ final class WebSocket{
 		api.easy_setopt(curl,Curl.url,((encrypted?"https://":"http://")~host~"/").toStringz);
 		api.easy_setopt(curl,Curl.connectOnly,c_long(1));
 		api.easy_setopt(curl,Curl.httpVersion,c_long(2)); // (HTTP/1.1)
-		api.easy_setopt(curl,Curl.connectTimeoutMs,c_long(connectTimeout.total!"msecs"));
+		api.easy_setopt(curl,Curl.connectTimeoutMs,to!c_long(connectTimeout.total!"msecs"));
 		api.easy_setopt(curl,Curl.noSignal,c_long(1));
 		if(caFile.length) api.easy_setopt(curl,Curl.caInfo,caFile.toStringz);
 		auto result=api.easy_perform(curl);
