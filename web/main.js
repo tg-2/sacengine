@@ -99,11 +99,15 @@ async function start() {
 	const offscreen = canvas.transferControlToOffscreen();
 	worker.postMessage(["start", { canvas: offscreen, width, height, files, saved: await savedFiles(), args, debug: query.get("debug") === "gl", socketURL: query.get("socket") }], [offscreen]);
 }
-$("start").onclick = () => start().catch(e => message(String(e), true));
+$("start").onclick = () => {
+	if ($("options").value.split("\n").some(s => s.trim() === "--fullscreen")) enterFullscreen(); // (synchronous click: allowed by browser user activation)
+	start().catch(e => message(String(e), true));
+};
 
 // ---- input ----
 const send = (name, ...a) => { if (running) worker.postMessage(["input", [name, a]]); };
 addEventListener("resize", () => send("resize", ...size()));
+document.addEventListener("fullscreenchange", () => send("resize", ...size()));
 addEventListener("focus", () => send("focus", true)); addEventListener("blur", () => { send("focus", false); for (const k of held) send("key", 0, k, 0); held.clear(); });
 const scancodes = { Enter: 40, Escape: 41, Backspace: 42, Tab: 43, Space: 44, Minus: 45, Equal: 46, BracketLeft: 47, BracketRight: 48, Backslash: 49, Semicolon: 51, Quote: 52, Backquote: 53, Comma: 54, Period: 55, Slash: 56, CapsLock: 57,
 	PrintScreen: 70, ScrollLock: 71, Pause: 72, Insert: 73, Home: 74, PageUp: 75, Delete: 76, End: 77, PageDown: 78, ArrowRight: 79, ArrowLeft: 80, ArrowDown: 81, ArrowUp: 82, NumLock: 83, NumpadDivide: 84, NumpadMultiply: 85, NumpadSubtract: 86, NumpadAdd: 87, NumpadEnter: 88, NumpadDecimal: 99, IntlBackslash: 100, ContextMenu: 101,
@@ -115,7 +119,7 @@ const held = new Set();
 addEventListener("keydown", e => {
 	if (!running) return;
 	const code = scancodes[e.code];
-	if (e.altKey && e.code === "Enter") { e.preventDefault(); fullscreen(); return; }
+	if ((e.ctrlKey || e.altKey) && e.code === "Enter") { e.preventDefault(); fullscreen(); return; }
 	if (!["F5", "F11", "F12"].includes(e.code)) e.preventDefault();
 	const press = () => { if (code) { held.add(code); send("key", 1, code, e.repeat ? 1 : 0); } if ([...e.key].length === 1 && !(e.ctrlKey && !e.altKey) && !e.metaKey) send("text", e.key.codePointAt(0)); };
 	if (e.ctrlKey && e.code === "KeyV" && navigator.clipboard) navigator.clipboard.readText().then(t => send("clipboard", t), () => { }).then(press); else press();
@@ -140,7 +144,15 @@ function setRelative(on) { // (the engine turns the camera with the mouse: the c
 }
 function fullscreen() {
 	if (document.fullscreenElement) document.exitFullscreen();
-	else document.documentElement.requestFullscreen().then(() => navigator.keyboard && navigator.keyboard.lock && navigator.keyboard.lock()).catch(() => { }); // (Esc and Ctrl+W reach the game)
+	else enterFullscreen();
+}
+function enterFullscreen() {
+	if (document.fullscreenElement) return Promise.resolve();
+	return document.documentElement.requestFullscreen().then(() => {
+		if (navigator.keyboard && navigator.keyboard.lock) navigator.keyboard.lock().catch(() => { }); // (Esc and Ctrl+W reach the game)
+	}).catch(() => {
+		print("Fullscreen request was not allowed by the browser; press Ctrl+Return to enter fullscreen.", true);
+	});
 }
 addEventListener("beforeunload", e => { if (running && !query.has("debug")) e.preventDefault(); });
 try { $("options").value = localStorage.getItem("options") || ""; } catch (e) { }
