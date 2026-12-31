@@ -2622,6 +2622,7 @@ final class SacScene: Scene{
 				case "~glw": element.checked=options.enableGlow; break;
 				case "~sao": element.checked=options.enableSSAO; break;
 				case "~mpb": element.checked=options.enableMapBottom; break;
+				case "~fdw": element.checked=options.fadeWidgets; break;
 				case "~rfl": element.checked=options.reduceFlashing; break;
 				case "~lbm": element.checked=options.lobbyMusic; break;
 				case "~lbt": element.checked=options.lobbyTunnel; break;
@@ -2740,6 +2741,7 @@ final class SacScene: Scene{
 				case "~glw": options.enableGlow=element.checked; glow.enabled=options.enableGlow; break;
 				case "~sao": options.enableSSAO=element.checked; ssao.enabled=options.enableSSAO; break;
 				case "~mpb": options.enableMapBottom=element.checked; if(state) state.current.map.setMapBottom(options.enableMapBottom); break;
+				case "~fdw": options.fadeWidgets=element.checked; break; // (applied by placeWidgets)
 				case "~rfl": options.reduceFlashing=element.checked; updateFlashLimiter(); break;
 				case "~lbm": options.lobbyMusic=element.checked; break;
 				case "~lbt": options.lobbyTunnel=element.checked; break;
@@ -7735,9 +7737,11 @@ static:
 	// instanced widgets (renderer.d, WidgetRenderer)
 	ulong renderFrame=0; // counts rendered frames (SacScene.onRender)
 	WidgetInstanceBuffer makeWidgetInstanceBuffer(float[] instances){ return New!WidgetInstanceBuffer(scene.assetManager,instances); }
-	// positions of the widgets on the current terrain (after the terrain displacement of the frame is rendered)
-	void placeWidgets(WidgetInstanceBuffer buffer,ParticleTable map,int mapColumns,int mapRows,int mapN,int mapM,ParticleTable chunks,int numChunks){
-		scene.widgetPlacementProgram.run(buffer,map,mapColumns,mapRows,mapN,mapM,scene.terrainMaterialBackend.displacementTexture,chunks,numChunks);
+	// positions of the widgets on the current terrain (after the terrain displacement of the frame is rendered); with the option
+	// fadeWidgets, they fade out towards the distance range from the camera
+	void placeWidgets(WidgetInstanceBuffer buffer,ParticleTable map,int mapColumns,int mapRows,int mapN,int mapM,ParticleTable chunks,int numChunks,float range){
+		scene.widgetPlacementProgram.run(buffer,map,mapColumns,mapRows,mapN,mapM,scene.terrainMaterialBackend.displacementTexture,chunks,numChunks,
+		                                 scene.rc3d.cameraPosition.xy,scene.options.fadeWidgets?range:0.0f);
 	}
 	// static objects (buildings) drawn with instancing, placed on the terrain like widgets (widgetrenderer.d)
 	StaticInstanceBuffer makeStaticInstanceBuffer(){ return New!StaticInstanceBuffer(scene.assetManager); }

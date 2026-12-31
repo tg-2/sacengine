@@ -47,6 +47,7 @@ static immutable EngineOption[] engineOptions=[
 	{"~glw",EngineOptionKind.checkbox,"Glow","Glow around bright effects (--glow)."},
 	{"~sao",EngineOptionKind.checkbox,"Ambient occlusion","Screen-space ambient occlusion (--ssao)."},
 	{"~mpb",EngineOptionKind.checkbox,"Map bottom","The underside of the map at its edges (--map-bottom)."},
+	{"~fdw",EngineOptionKind.checkbox,"Fade widgets","Plants and other small decorations on the ground fade out with the distance (--fade-widgets)."},
 	{"~rfl",EngineOptionKind.checkbox,"Reduce flashing","The image only gets brighter slowly, for photosensitive players (--reduce-flashing)."},
 	{"~lbm",EngineOptionKind.checkbox,"Lobby music","Music of the menus in the lobby (--lobby-music)."},
 	{"~lbt",EngineOptionKind.checkbox,"Lobby tunnel","The moving tunnel of the menus behind the lobby (--lobby-tunnel)."},
@@ -73,7 +74,7 @@ char[4] engineOptionLabelId(char[4] id){
 }
 
 // layout (as the original's Options: checkboxes as Other Options, sliders as SLID, cycle buttons as Texture Filtering Mode)
-enum engineCheckboxRows=9, engineCheckboxTop=6, engineCheckboxPitch=18, engineSliderTop=168, engineSliderPitch=18, engineCycleTop=332,
+enum engineLeftCheckboxes=9, engineCheckboxTop=6, engineCheckboxPitch=16, engineSliderTop=168, engineSliderPitch=18, engineCycleTop=332,
 	engineCyclePitch=18, engineOkTop=411;
 
 private Element findElement(char[4] formTag,char[4] id){
@@ -97,8 +98,8 @@ private Element[] engineOptionElements(int left){
 			case EngineOptionKind.checkbox:
 				auto e=checkboxTemplate;
 				e.id=e.text=e.mouseover=option.id;
-				e.left=left+(checkbox<engineCheckboxRows?24:232);
-				e.top=engineCheckboxTop+engineCheckboxPitch*(checkbox%engineCheckboxRows);
+				e.left=left+(checkbox<engineLeftCheckboxes?24:232);
+				e.top=engineCheckboxTop+engineCheckboxPitch*(checkbox<engineLeftCheckboxes?checkbox:checkbox-engineLeftCheckboxes);
 				e.width=184;
 				result~=e;
 				checkbox++;

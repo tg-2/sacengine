@@ -49,6 +49,7 @@ struct Options{
 	float ambientFactor=1.0f;
 	int shadowMapResolution=1024;
 	bool enableWidgets=true;
+	bool fadeWidgets=false; // widgets fade out with the distance as in the original (--fade-widgets)
 	bool enableMapBottom=true;
 	bool enableBloodStains=true; // blood on the ground (--no-blood-stains)
 	bool enableScars=true; // scorch marks, cracks, ... of spells on the ground (--no-scars)
@@ -288,7 +289,7 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
                     "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter",
                     // (Engine Options)
                     "captureMouse","focusOnStart","muteWhenInactive","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
-                    "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","lobbyMusic","lobbyTunnel",
+                    "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","fadeWidgets","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
 // settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)

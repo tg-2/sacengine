@@ -5,6 +5,7 @@ module widgetrenderer;
 
 import dlib.math;
 import std.algorithm: min, max;
+import std.math: sqrt;
 import util;
 import state, sacobject, sacmap, meshbatch;
 import particlecache: TerrainMapTable;
@@ -13,6 +14,17 @@ struct WidgetRenderer(B){
 	static struct Group{
 		SacObject!B sacObject;
 		B.WidgetInstanceBuffer buffer;
+		float range; // distance at which they have faded out (with the option fadeWidgets)
+	}
+	// WIDGETMODEL::Load (game3d.dll 0x1602b5e0): depends on the size of the model
+	private static float fadeRange(SacObject!B sacObject){
+		auto low=Vector3f(float.infinity,float.infinity,float.infinity),high=-low;
+		foreach(mesh;sacObject.meshes[0]) if(mesh) foreach(ref v;mesh.vertices) foreach(k;0..3){
+			low[k]=min(low[k],v[k]);
+			high[k]=max(high[k],v[k]);
+		}
+		if(!(low.x<=high.x)) return 30.0f; // (no vertices)
+		return max(30.0f,min(50.0f*sqrt((high-low).lengthsqr/3.0f),200.0f));
 	}
 	SacMap!B map; // of the groups
 	Array!Group groups;
@@ -29,7 +41,7 @@ struct WidgetRenderer(B){
 		if(state.map !is map){
 			map=state.map;
 			groups.length=0; // the buffers of an earlier map are freed with the asset manager
-			foreach(ref w;map.widgets) groups~=Group(w.sacObject,B.makeWidgetInstanceBuffer(w.instances));
+			foreach(ref w;map.widgets) groups~=Group(w.sacObject,B.makeWidgetInstanceBuffer(w.instances),fadeRange(w.sacObject));
 		}
 		mapTable.update(map);
 		// falling land chunks: vertex, presentMask; position; baked heights 0..3, 4..7, 8
@@ -46,7 +58,7 @@ struct WidgetRenderer(B){
 		if(!chunkValues.length) foreach(k;0..4) chunkValues~=0.0f;
 		chunksTable.set(chunkValues.data);
 		foreach(ref group;groups.data)
-			B.placeWidgets(group.buffer,mapTable.table,mapTable.columns,mapTable.rows,map.n,map.m,chunksTable,numChunks);
+			B.placeWidgets(group.buffer,mapTable.table,mapTable.columns,mapTable.rows,map.n,map.m,chunksTable,numChunks,group.range);
 	}
 	// the ground under static objects (StaticRenderer), with the terrain of the current frame
 	void placeStatics(B.StaticInstanceBuffer buffer,ObjectState!B state){
