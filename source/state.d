@@ -4863,6 +4863,9 @@ struct ExplosionEffect{
 	enum maxRadius=1.0f;
 	enum rotationSpeed=0.5f*2*pi!float;
 	enum shrinkSpeed=2.0f;
+	// launch at explosion (original: exclusion field 0x44d9a0 called from PyroExplosionRun 0x426910)
+	enum launchHeight=1.5f, launchDepth=2.5f; // the explosion is at least launchHeight above the ground
+	enum launchInnerRange=10.0f, launchOuterRange=20.0f, launchSpeed=20.0f;
 }
 struct ExplosionCasting(B){
 	int side;
@@ -13503,28 +13506,46 @@ bool explosion(B,size_t n)(int attacker,int side,ref ExplosionEffect[n] effects,
 		}
 		dealSplashSpellDamageAt!callback(0,spell,spell.damageRange,attacker,side,effect.position,DamageMod.ignite,state,attacker,side,state);
 	}
-	static bool catapultCallback(int id,ExplosionEffect[n]* effects,int side,SacSpell!B spell,ObjectState!B state){
-		state.movingObjectById!((ref obj,effects,state){
-			float best=float.infinity;
-			Vector3f position;
-			foreach(i,ref effect;(*effects)[]){
-				auto cand=(effect.position-obj.position).lengthsqr;
-				if(cand>spell.damageRange^^2) continue;
-				if(cand<best){
-					best=cand;
-					position=effect.position;
-					if(i==0) break;
-				}
+	// original: every explosion applies the exclusion field 0x44d9a0 (called from PyroExplosionRun 0x426910), all in the same tick,
+	// velocity+=(target-velocity)*weight^4. The central one is last in the object list, so it determines the direction close to it
+	static Vector3f getLaunchCenter(ref ExplosionEffect effect,ObjectState!B state){
+		auto position=effect.position;
+		position.z=max(position.z,state.getHeight(position)+effect.launchHeight)-effect.launchDepth;
+		return position;
+	}
+	static bool catapultCallback(int id,Vector3f[n]* launchCenters,int side,ObjectState!B state){
+		state.movingObjectById!((ref obj,launchCenters,side,state){
+			alias E=ExplosionEffect;
+			auto tumbling=obj.creatureState.movement==CreatureMovement.tumbling;
+			auto currentVelocity=tumbling?obj.creatureState.fallingVelocity:Vector3f(0.0f,0.0f,0.0f);
+			auto velocity=currentVelocity;
+			auto center=obj.center;
+			bool hit=false;
+			foreach_reverse(ref launchCenter;(*launchCenters)[]){
+				auto offset=center-launchCenter;
+				auto distanceSqr=offset.lengthsqr;
+				if(distanceSqr>=E.launchOuterRange^^2) continue;
+				hit=true;
+				auto weight=distanceSqr<=E.launchInnerRange^^2?1.0f:
+					(E.launchOuterRange^^2-distanceSqr)/(E.launchOuterRange^^2-E.launchInnerRange^^2);
+				auto factor=(weight*weight)*(weight*weight);
+				auto targetVelocity=distanceSqr>0.0f?(E.launchSpeed/sqrt(distanceSqr))*offset:Vector3f(0.0f,0.0f,0.0f);
+				velocity+=factor*(targetVelocity-velocity);
 			}
-			if(best>spell.damageRange^^2) return;
-			best=sqrt(best);
-			auto direction=(obj.position-(position+Vector3f(0.0f,0.0f,-5.0f))).normalized;
-			auto strength=min(20.0f,5.0f+17.5f*(1.0f-best/spell.damageRange));
-			obj.catapult(side,direction*strength,state);
-		},(){})(id,effects,state);
+			// creatures on the ground: only if airborne for more than 15 ticks, see eruptExplosion
+			enum minLaunchSpeed=0.5f*9.81f*15.0f/60.0f;
+			if(hit&&(tumbling||velocity.z>minLaunchSpeed))
+				obj.catapult(side,velocity-currentVelocity,state);
+		},(){})(id,launchCenters,side,state);
 		return false;
 	}
-	dealDamageAt!catapultCallback(0,0.0f,spell.effectRange+spell.damageRange,attacker,side,effects[0].position,DamageMod.none,state,&effects,side,spell,state);
+	Vector3f[n] launchCenters;
+	float launchRange=0.0f; // around the central explosion, covers all fields
+	foreach(i,ref effect;effects){
+		launchCenters[i]=getLaunchCenter(effect,state);
+		launchRange=max(launchRange,(launchCenters[i]-effects[0].position).length+effect.launchOuterRange);
+	}
+	dealDamageAt!catapultCallback(0,0.0f,launchRange,attacker,side,effects[0].position,DamageMod.none,state,&launchCenters,side,state);
 	return true;
 }
 
