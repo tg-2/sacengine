@@ -12026,8 +12026,10 @@ int getCastingNumFrames(B)(ref MovingObject!B object,SacSpell!B spell,WizardInfo
 	}
 	return result;
 }
-int getCastingTime(B)(ref MovingObject!B object,int numFrames,bool stationary,ObjectState!B state){
-	// TODO: "stationary" parameter is probably unnecessary
+int getCastingTime(B)(ref MovingObject!B object,int numFrames,ObjectState!B state){ // after startCasting
+	// the wizard can also stand still for other spells (same condition as for the animations in updateCreatureState)
+	bool stationary=object.creatureState.mode==CreatureMode.stationaryCasting||
+		object.creatureState.movementDirection==MovementDirection.none||object.creatureStats.effects.fixed;
 	auto sacObject=object.sacObject;
 	auto start=sacObject.numFrames(stationary?AnimationState.spellcastStart:AnimationState.runSpellcastStart)*updateAnimFactor;
 	auto mid=sacObject.numFrames(stationary?AnimationState.spellcast:AnimationState.runSpellcast)*updateAnimFactor;
@@ -12035,10 +12037,10 @@ int getCastingTime(B)(ref MovingObject!B object,int numFrames,bool stationary,Ob
 	auto castingTime=sacObject.castingTime(stationary?AnimationState.spellcastEnd:AnimationState.runSpellcastEnd)*updateAnimFactor;
 	return start+max(0,numFrames-start+mid-1)/mid*mid+castingTime;
 }
-int getCastingTime(B)(ref MovingObject!B object,SacSpell!B spell,bool stationary,ObjectState!B state){
+int getCastingTime(B)(ref MovingObject!B object,SacSpell!B spell,ObjectState!B state){
 	auto wizard=state.getWizard(object.id);
 	int numFrames=getCastingNumFrames(object,spell,wizard,state);
-	return getCastingTime(object,numFrames,stationary,state);
+	return getCastingTime(object,numFrames,state);
 }
 
 enum manaEpsilon=1e-2f;
@@ -12100,29 +12102,29 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 				case SpellTag.fireball:
 					return stunOnFailedCast(object,state,castFireball(target.id,manaDrain,spell,state));
 				case SpellTag.rock:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castRock(caster,target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.insectSwarm:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castSwarm(target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.skinOfStone:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castSkinOfStone(manaDrain,spell,castingTime,state));
 				case SpellTag.etherealForm:
 					return stunOnFailedCast(object,state,castEtherealForm(manaDrain,spell,state));
 				case SpellTag.fireform:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castFireform(manaDrain,spell,castingTime,state));
 				case SpellTag.protectiveSwarm:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castProtectiveSwarm(manaDrain,spell,castingTime,state));
 				case SpellTag.airShield:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castAirShield(manaDrain,spell,castingTime,state));
 				case SpellTag.freeze:
@@ -12149,20 +12151,20 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 					auto side=object.side;
 					return stunOnFailedCast(object,state,castErupt(side,target.position,manaDrain,spell,state));
 				case SpellTag.dragonfire:
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					return stunOnFailedCast(object,state,castDragonfire(target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.soulWind:
 					return stunOnFailedCast(object,state,castSoulWind(target.id,manaDrain,spell,state));
 				case SpellTag.explosion:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(side==-1||castingTime==-1) return false;
 
 					auto position=target.type==TargetType.building?target.center(state):target.position;
 					return stunOnFailedCast(object,state,castExplosion(side,position,manaDrain,spell,castingTime,state));
 				case SpellTag.haloOfEarth:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(side==-1||castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castHaloOfEarth(caster,side,manaDrain,spell,castingTime,state));
 				case SpellTag.rainOfFrogs:
@@ -12178,7 +12180,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 					return stunOnFailedCast(object,state,castHealingAura(side,target.id,manaDrain,spell,state));
 				case SpellTag.frozenGround:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(side==-1||castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castFrozenGround(target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.firewall:
@@ -12220,16 +12222,16 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 					return stunOnFailedCast(object,state,castDeath(target,manaDrain,spell,state));
 				case SpellTag.volcano:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					return stunOnFailedCast(object,state,castVolcano(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.meanstalks:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castMeanstalks(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.tornado:
 					auto side=object.side;
-					auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+					auto castingTime=object.getCastingTime(numFrames,state);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(object,state,castTornado(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.bore:
@@ -12248,7 +12250,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 				auto building=makeBuilding(caster,spell.buildingTag(god),AdditionalBuildingFlags.inactive|Flags.cannotDamage,base,state);
 				state.setupStructureCasting(building);
 				float buildingHeight=state.buildingById!((ref bldg,state)=>height(bldg,state),()=>0.0f)(building,state);
-				auto castingTime=object.getCastingTime(numFrames,spell.stationary,state);
+				auto castingTime=object.getCastingTime(numFrames,state);
 				if(castingTime==-1) return false;
 				state.addEffect(StructureCasting!B(god,manaDrain,spell,building,buildingHeight,castingTime,0));
 				state.botConstructionProgress(building,0.0f);
@@ -12316,29 +12318,29 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 				case SpellTag.fireball:
 					return stunOnFailedCast(caster,state,castFireball(target.id,manaDrain,spell,state));
 				case SpellTag.rock:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castRock(caster,target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.insectSwarm:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castSwarm(target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.skinOfStone:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castSkinOfStone(manaDrain,spell,castingTime,state));
 				case SpellTag.etherealForm:
 					return stunOnFailedCast(caster,state,castEtherealForm(manaDrain,spell,state));
 				case SpellTag.fireform:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castFireform(manaDrain,spell,castingTime,state));
 				case SpellTag.protectiveSwarm:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castProtectiveSwarm(manaDrain,spell,castingTime,state));
 				case SpellTag.airShield:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castAirShield(manaDrain,spell,castingTime,state));
 				case SpellTag.freeze:
@@ -12365,20 +12367,20 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
 					return stunOnFailedCast(caster,state,castErupt(side,target.position,manaDrain,spell,state));
 				case SpellTag.dragonfire:
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					return stunOnFailedCast(caster,state,castDragonfire(target.id,manaDrain,spell,castingTime,state));
 				case SpellTag.soulWind:
 					return stunOnFailedCast(caster,state,castSoulWind(target.id,manaDrain,spell,state));
 				case SpellTag.explosion:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(side==-1||castingTime==-1) return false;
 
 					auto position=target.type==TargetType.building?target.center(state):target.position;
 					return stunOnFailedCast(caster,state,castExplosion(side,position,manaDrain,spell,castingTime,state));
 				case SpellTag.haloOfEarth:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(side==-1||castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castHaloOfEarth(caster,side,manaDrain,spell,castingTime,state));
 				case SpellTag.rainOfFrogs:
@@ -12394,7 +12396,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 					return stunOnFailedCast(caster,state,castHealingAura(side,target.id,manaDrain,spell,state));
 				case SpellTag.frozenGround:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(side==-1||castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castFrozenGround(target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.firewall:
@@ -12436,16 +12438,16 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 					return stunOnFailedCast(caster,state,castDeath(target,manaDrain,spell,state));
 				case SpellTag.volcano:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					return stunOnFailedCast(caster,state,castVolcano(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.meanstalks:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castMeanstalks(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.tornado:
 					auto side=state.movingObjectById!((ref object)=>object.side,()=>-1)(caster);
-					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+					auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 					if(castingTime==-1) return false;
 					return stunOnFailedCast(caster,state,castTornado(side,target.position,manaDrain,spell,castingTime,state));
 				case SpellTag.bore:
@@ -12464,7 +12466,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 				auto building=makeBuilding(caster,spell.buildingTag(god),AdditionalBuildingFlags.inactive|Flags.cannotDamage,base,state);
 				state.setupStructureCasting(building);
 				float buildingHeight=state.buildingById!((ref bldg,state)=>height(bldg,state),()=>0.0f)(building,state);
-				auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,spell.stationary,state),()=>-1)(caster);
+				auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 				if(castingTime==-1) return false;
 				state.addEffect(StructureCasting!B(god,manaDrain,spell,building,buildingHeight,castingTime,0));
 				state.botConstructionProgress(building,0.0f);
