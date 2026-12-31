@@ -21,3 +21,4 @@ Players: `--server=address` (or `address:port`) in their settings enables Intern
 - The log is saved in `server-data/log`, one file for each day, for 30 days (`--log-days`).
 - For a public server: `server/PRIVACY.md` is a draft of a privacy note and rules. `--privacy=ADDRESS` and `--contact=TEXT` are shown to the players: once when they connect for the first time, and with `/privacy`.
 - The addresses of the players are not saved and not shown to anyone.
+- Behind a tunnel or a reverse proxy that passes WebSockets on (players: `--server=https://NAME`), all players connect from the address of this program. If it runs on the same computer (connections from 127.0.0.1), the server takes the address of the player from the last entry of `X-Forwarded-For`, so that a ban blocks the right address. Without this header, bans only apply to the key of the player. The header is ignored in all other connections, as anyone can write it.

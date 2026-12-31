@@ -902,6 +902,10 @@ class TCPConnection: ConnectionImpl{
 		assert(!tcpSocket.blocking);
 	}do{
 		this.tcpSocket=tcpSocket;
+		version(WebAssembly){}else{ // small packets are sent at once (otherwise they wait until the other side has confirmed the previous one)
+			try tcpSocket.setOption(SocketOptionLevel.TCP,SocketOption.TCP_NODELAY,true);
+			catch(Exception){}
+		}
 	}
 	override bool checkAlive(){ return tcpSocket.isAlive;  }
 	override protected long tryReceive(scope ubyte[] data){
@@ -959,6 +963,25 @@ class TCPConnection: ConnectionImpl{
 	}
 }
 
+version(WebAssembly){}else{
+bool isLocalAddress(const(char)[] address){ return address.startsWith("127.")||address=="::1"; }
+// an address in the form that is compared for bans (null: it is not one). IPv6: only the network, as each player has many addresses in it
+string playerAddress(const(char)[] address){
+	import std.format: format;
+	if(!address.length||address.length>45||!address.all!(c=>'0'<=c&&c<='9'||'a'<=c&&c<='f'||'A'<=c&&c<='F'||c=='.'||c==':')) return null;
+	try{
+		if(!address.canFind(':')){
+			auto number=InternetAddress.parse(address);
+			return number==InternetAddress.ADDR_NONE?null:InternetAddress.addrToString(number);
+		}
+		auto bytes=Internet6Address.parse(address);
+		static immutable ubyte[12] mapped=[0,0,0,0,0,0,0,0,0,0,255,255];
+		if(bytes[0..12]==mapped) return format("%d.%d.%d.%d",bytes[12],bytes[13],bytes[14],bytes[15]);
+		if(bytes[0..15].all!(b=>b==0)&&bytes[15]==1) return "::1";
+		return format("%(%02x%)/64",bytes[0..8]);
+	}catch(Exception) return null;
+}
+}
 version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // accepted TCP socket that may start with a WebSocket handshake (sniffs "GET ")
 	private enum maxHttpHeader=16384;
 	private enum maxWsMessage=64*1024*1024;
@@ -970,13 +993,31 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 	private size_t leftoverPos=0;
 	private Array!ubyte wsRaw; // raw WebSocket frame bytes from socket
 	private size_t wsRawPos=0;
-	private Array!ubyte fragments;
+	private ulong payloadLeft=0; // (of the current frame: it is decoded as it arrives, as anybody can announce a large one)
+	private ubyte[4] payloadMask;
+	private size_t payloadIndex=0;
 	private bool inFragment=false;
+	private enum maxBacklog=1<<20, maxRead=1<<18; // (bytes: not read by the game yet, at once)
 	private Array!ubyte streamIn; // decoded stream bytes ready for tryReceive
 	private size_t streamPos=0;
 	private Array!ubyte outBuf; // HTTP 101 response, then unmasked WebSocket frames to send
 	private size_t outPos=0;
 	private bool decided=false, wsMode=false, wsReady=false, peerEof=false, closed=false;
+	// Address of the player according to the last proxy (X-Forwarded-For, null: none). Only to be believed if this proxy can be trusted.
+	// The proxy appends to what it receives, so only the end of the list is not chosen by the player. Known once upgraded is true.
+	string forwardedAddress;
+	bool upgraded(){ return wsMode&&wsReady; }
+	static string lastForwarded(const(char)[] list){
+		import std.string: strip, lastIndexOf;
+		for(;;){
+			auto comma=list.lastIndexOf(',');
+			auto address=playerAddress(list[comma+1..$].strip);
+			if(!address.length) return null;
+			if(!isLocalAddress(address)) return address;
+			if(comma==-1) return null;
+			list=list[0..comma]; // (another proxy on this computer)
+		}
+	}
 	private MonoTime deadline;
 
 	this(Socket socket){ // socket is non-blocking (same contract as TCPConnection)
@@ -1058,7 +1099,19 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 	}
 
 	private void parseWsFrames(){
-		while(!closed&&!peerEof&&wsRaw.length-wsRawPos>=2){
+		while(!closed&&!peerEof){
+			if(payloadLeft){
+				auto n=cast(size_t)min(payloadLeft,wsRaw.length-wsRawPos);
+				if(!n) break;
+				auto dst=streamIn.length;
+				wsAppend(streamIn,wsRaw.data[wsRawPos..wsRawPos+n]);
+				foreach(i;0..n) streamIn[dst+i]^=payloadMask[payloadIndex+i&3];
+				payloadIndex=payloadIndex+n&3;
+				payloadLeft-=n;
+				wsRawPos+=n;
+				continue;
+			}
+			if(wsRaw.length-wsRawPos<2) break;
 			ubyte b0=wsRaw[wsRawPos], b1=wsRaw[wsRawPos+1];
 			bool fin=!!(b0&0x80);
 			ubyte op=b0&15;
@@ -1076,13 +1129,22 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 			}
 			if(len>maxWsMessage||(op&8)&&(!fin||len>125)){ failWs(1009); return; }
 			if(op!=0&&op!=1&&op!=2&&op!=8&&op!=9&&op!=10){ failWs(); return; }
-			size_t total=hdr+4+len;
+			bool control=!!(op&8);
+			size_t total=hdr+4+(control?len:0);
 			if(wsRaw.length-wsRawPos<total) break; // incomplete frame: read more next poll
 			size_t pstart=wsRawPos+hdr;
 			ubyte[4] mask;
 			foreach(i;0..4) mask[i]=wsRaw[pstart+i];
-			auto payload=wsRaw.data[pstart+4..pstart+4+len];
 			wsRawPos+=total;
+			if(!control){ // (part of the byte stream, no matter where messages end)
+				if((op==0)!=inFragment){ failWs(); return; }
+				inFragment=!fin;
+				payloadLeft=len;
+				payloadMask=mask;
+				payloadIndex=0;
+				continue;
+			}
+			auto payload=wsRaw.data[pstart+4..pstart+4+len];
 
 			switch(op){
 				case 9: // ping -> pong
@@ -1099,27 +1161,6 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 					continue;
 				default: break;
 			}
-			if(op==0){
-				if(!inFragment||fragments.length+len>maxWsMessage){ failWs(); return; }
-			}else{
-				if(inFragment){ failWs(); return; }
-				if(fin){
-					auto dst=streamIn.length;
-					wsAppend(streamIn,payload);
-					foreach(i;0..payload.length) streamIn[dst+i]^=mask[i&3];
-					continue;
-				}
-				inFragment=true;
-				fragments.clear(); // keeps capacity
-			}
-			auto fstart=fragments.length;
-			wsAppend(fragments,payload);
-			foreach(i;0..payload.length) fragments[fstart+i]^=mask[i&3];
-			if(fin){
-				wsAppend(streamIn,fragments.data);
-				fragments.clear();
-				inFragment=false;
-			}
 		}
 		wsCompact(wsRaw,wsRawPos);
 	}
@@ -1130,7 +1171,7 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 			flushOut();
 			return;
 		}
-		if(!wsReady&&MonoTime.currTime>=deadline){ closeSocketNow(); return; }
+		scope(exit) if(!closed&&!wsReady&&MonoTime.currTime>=deadline) closeSocketNow(); // (after reading: this side may have been busy, e.g. loading a map)
 		if(!flushOut()){ closeSocketNow(); return; }
 
 		if(!decided){
@@ -1160,7 +1201,7 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 			import std.string: split;
 			auto lines=(cast(const(char)[])bytes[0..end]).split("\r\n"); // one-time per connection handshake
 			bool ok=false;
-			string wsKey, versionHdr, chosenSub;
+			string wsKey, versionHdr, chosenSub, forwarded;
 			if(lines.length&&lines[0].length){
 				auto rl=lines[0].split(" ");
 				if(rl.length==3&&rl[1].length&&rl[0]=="GET"&&rl[2]=="HTTP/1.1"){
@@ -1178,7 +1219,7 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 						else if(icmp(name,"Sec-WebSocket-Version")==0) versionHdr=value.idup;
 						else if(icmp(name,"Sec-WebSocket-Protocol")==0){
 							if(hasToken(value,"binary")) chosenSub="binary";
-						}
+						}else if(icmp(name,"X-Forwarded-For")==0) forwarded~=","~value;
 					}
 					if(hasToken(upgrade,"websocket")&&hasToken(connection,"upgrade")&&versionHdr=="13"){
 						try{
@@ -1204,6 +1245,7 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 			}
 			if(end<bytes.length) wsAppend(wsRaw,bytes[end..$]); // pipelined WS bytes appended before httpBuf is cleared
 			httpBuf.length=0; httpPos=0;
+			forwardedAddress=lastForwarded(forwarded);
 			wsReady=true;
 			if(!flushOut()){ closeSocketNow(); return; }
 			parseWsFrames();
@@ -1213,8 +1255,8 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 		if(!wsMode) return; // raw TCP pass-through uses TCPConnection methods directly
 
 		// established WebSocket stream
-		if(streamIn.length-streamPos<16*1024*1024){ // pause socket reads when decoded stream backlog is large
-			if(!readSocketTo(wsRaw,wsRawPos,512*1024)){ // socket EOF/error: decode what is complete, deliver remaining stream first
+		if(streamIn.length-streamPos<maxBacklog){ // pause socket reads when decoded stream backlog is large
+			if(!readSocketTo(wsRaw,wsRawPos,maxRead)){ // socket EOF/error: decode what is complete, deliver remaining stream first
 				parseWsFrames();
 				peerEof=true;
 				flushOut();
@@ -1308,10 +1350,12 @@ version(WebAssembly){}else class WebSocketConnection: ConnectionImpl{ // a byte 
 	private void pump(){
 		if(closed||!ws.alive) return;
 		ws.stepBytes(receiveDg);
-		if(!ws.alive) alive_=false;
 	}
 	bool handshakeDone(){ pump(); return alive_&&ws.handshakeDone(); }
-	override bool checkAlive(){ pump(); return alive_; }
+	override bool checkAlive(){
+		pump();
+		return alive_&&!closed&&(ws.alive||incomingPos<incoming.length); // (what arrived before the connection was closed is still read)
+	}
 	override protected long tryReceive(scope ubyte[] data){
 		if(!data.length) return 0;
 		if(incomingPos>=incoming.length) pump();
@@ -1326,7 +1370,7 @@ version(WebAssembly){}else class WebSocketConnection: ConnectionImpl{ // a byte 
 	}
 	override protected long trySend(scope ubyte[] data){
 		if(!data.length) return 0;
-		if(closed||!ws.alive){ alive_=false; return 0; }
+		if(closed||!ws.alive) return 0; // (see checkAlive)
 		if(!handshakeDone()) return 0; // (HTTP Upgrade still in progress: ConnectionImpl buffers until established)
 		if(ws.pendingSendBytes()>4*1024*1024) return 0; // (backpressure, like worker.js)
 		auto amount=min(data.length,cast(size_t)65536); // (keep individual WebSocket messages bounded)
@@ -1503,6 +1547,7 @@ struct Joiner{
 		int yes=1;
 		err=zts_bsd_setsockopt(fd,zts_ipproto_tcp,zts_tcp_keepalive,&yes,int.sizeof);
 		enforce(err==zts_err_ok,"failed to set socket option");
+		zts_bsd_setsockopt(fd,zts_ipproto_tcp,zts_tcp_nodelay,&yes,int.sizeof); // (see TCPConnection)
 		auto connection=new ZerotierTCPConnection(fd);
 		fd=-1;
 		return connection;
@@ -1641,6 +1686,7 @@ struct Listener{
 		int yes=1;
 		err=zts_bsd_setsockopt(nfd,zts_ipproto_tcp,zts_tcp_keepalive,&yes,int.sizeof);
 		enforce(err==zts_err_ok,"failed to set socket option");
+		zts_bsd_setsockopt(nfd,zts_ipproto_tcp,zts_tcp_nodelay,&yes,int.sizeof); // (see TCPConnection)
 		return new ZerotierTCPConnection(nfd);
 	}
 	SocketSet acceptSet=null;

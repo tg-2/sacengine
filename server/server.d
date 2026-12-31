@@ -203,6 +203,7 @@ struct Ticket{
 final class Session{ // a player who is connected
 	SecureConnection connection;
 	string address; // (only kept while the player is connected, and for bans until the server is restarted)
+	WebSocketServerConnection proxied; // (from a tunnel or proxy on this computer, which has not said the address yet)
 	Account account; // (null: has not logged in yet)
 	Room room;
 	string commit;
@@ -1566,6 +1567,9 @@ final class Server{
 
 	enum loginTimeout=10.seconds, timeout=180.seconds, pingDelay=10.seconds; // (players do not answer while they load a map)
 	enum maxWaiting=64, maxPerAddress=64;
+	bool refused(string address){ // (once too many connections have it, or after a ban)
+		return address.length&&(sessions.count!(session=>session.address==address)>=maxPerAddress||bannedAddresses.get(address,0)>now());
+	}
 	void accept(){
 		for(;;){
 			auto connection=cast(ConnectionImpl)listener.accept();
@@ -1576,8 +1580,12 @@ final class Server{
 				try address=tcp.tcpSocket.remoteAddress.toAddrString;
 				catch(Exception){}
 			}
-			if(sessions.length>=options.maxPlayers||sessions.count!(session=>!session.account)>=maxWaiting||
-			   address.length&&(sessions.count!(session=>session.address==address)>=maxPerAddress||bannedAddresses.get(address,0)>now())){
+			WebSocketServerConnection proxied=null;
+			if(isLocalAddress(address)){ // (a tunnel or proxy on this computer: all of its players have this address, see stepSession)
+				address="";
+				proxied=cast(WebSocketServerConnection)connection;
+			}
+			if(sessions.length>=options.maxPlayers||sessions.count!(session=>!session.account)>=maxWaiting||refused(address)){
 				connection.close();
 				continue;
 			}
@@ -1586,12 +1594,25 @@ final class Server{
 			secure.rawDataLimit=maxServerMessage;
 			secure.remainingDataLimit=1<<22;
 			sessions~=new Session(secure,address);
+			sessions[$-1].proxied=proxied;
 		}
 	}
 	// returns false once the connection is not one of a player who is logged in or about to do so
 	bool stepSession(Session session){
 		auto time=MonoTime.currTime;
 		auto connection=session.connection;
+		if(session.proxied){
+			session.proxied.alive; // (reads the request of the player, who can only log in after the answer)
+			if(session.proxied.upgraded){
+				auto address=session.proxied.forwardedAddress;
+				session.proxied=null;
+				if(refused(address)){
+					connection.close();
+					return false;
+				}
+				session.address=address;
+			}
+		}
 		for(int i=0;i<64&&!session.closing&&connection.ready;i++){
 			auto packet=connection.receive();
 			session.received=time;
