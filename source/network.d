@@ -889,7 +889,10 @@ abstract class ConnectionImpl: Connection{
 }
 
 version(WebAssembly) import websocket_; // (browsers have no TCP or UDP, same interface over WebSockets)
-else import std.socket;
+else{
+	import std.socket;
+	import wsclient : WSClient = WebSocket;
+}
 class TCPConnection: ConnectionImpl{
 	Socket tcpSocket;
 	this(Socket tcpSocket)in{
@@ -950,6 +953,72 @@ class TCPConnection: ConnectionImpl{
 	override void closeImpl(){
 		tcpSocket.shutdown(SocketShutdown.BOTH);
 		tcpSocket.close();
+	}
+}
+
+version(WebAssembly){}else{
+import core.stdc.string: memcpy;
+private void wsAppend(ref Array!ubyte dst,const(ubyte)[] src){
+	if(!src.length) return;
+	auto old=dst.length;
+	dst.length=old+src.length;
+	memcpy(&dst[old],src.ptr,src.length);
+}
+private void wsCompact(ref Array!ubyte buffer,ref size_t index){
+	if(!index) return;
+	if(index==buffer.length){ buffer.length=0; index=0; return; }
+	if(index>=65536&&2*index>=buffer.length){
+		foreach(i;index..buffer.length) buffer[i-index]=buffer[i];
+		buffer.length=buffer.length-index;
+		index=0;
+	}
+}
+}
+
+version(WebAssembly){}else class WebSocketConnection: ConnectionImpl{ // a byte stream over a binary WebSocket (e.g. via websockify or an HTTPS tunnel)
+	private WSClient ws;
+	private Array!ubyte incoming;
+	private size_t incomingPos=0;
+	private void delegate(const(ubyte)[] data) receiveDg; // allocated once in constructor, reused every pump (no per-packet closures)
+	private bool closed=false;
+
+	this(WSClient ws){
+		this.ws=ws;
+		receiveDg=(const(ubyte)[] data){ wsAppend(incoming,data); };
+		if(!ws.alive) alive_=false;
+	}
+	private void pump(){
+		if(closed||!ws.alive) return;
+		ws.stepBytes(receiveDg);
+		if(!ws.alive) alive_=false;
+	}
+	bool handshakeDone(){ pump(); return alive_&&ws.handshakeDone(); }
+	override bool checkAlive(){ pump(); return alive_; }
+	override protected long tryReceive(scope ubyte[] data){
+		if(!data.length) return 0;
+		if(incomingPos>=incoming.length) pump();
+		if(incomingPos<incoming.length){
+			auto amount=min(data.length,incoming.length-incomingPos);
+			data[0..amount]=incoming.data[incomingPos..incomingPos+amount];
+			incomingPos+=amount;
+			wsCompact(incoming,incomingPos);
+			return cast(long)amount;
+		}
+		return 0;
+	}
+	override protected long trySend(scope ubyte[] data){
+		if(!data.length) return 0;
+		if(closed||!ws.alive){ alive_=false; return 0; }
+		if(!handshakeDone()) return 0; // (HTTP Upgrade still in progress: ConnectionImpl buffers until established)
+		if(ws.pendingSendBytes()>4*1024*1024) return 0; // (backpressure, like worker.js)
+		auto amount=min(data.length,cast(size_t)65536); // (keep individual WebSocket messages bounded)
+		ws.sendBinary(data[0..amount]);
+		pump(); // (also flushes what can be sent now)
+		return cast(long)amount;
+	}
+	override void closeImpl(){
+		closed=true;
+		if(ws) ws.close();
 	}
 }
 
@@ -1129,9 +1198,38 @@ struct Joiner{
 		joinSocket.close();
 		joinSocket=null;
 	}
+	version(WebAssembly){}else{
+		private WebSocketConnection wsJoin;
+		private MonoTime wsJoinDeadline, wsRetryAfter;
+	}
 	void abort(){ // (stops the attempt in progress, if any)
 		if(joinSocket) abortJoin();
 		if(joinFdZerotier!=-1) abortJoinZerotier();
+		version(WebAssembly){}else if(wsJoin){ wsJoin.close(); wsJoin=null; }
+	}
+	Connection tryJoinServer(string hostIP,ushort port,bool useZerotier,string wsUrl="",string caFile=""){
+		version(WebAssembly) return tryJoin(hostIP,port,useZerotier); // browser uses ws_connect with host/port (and ?socket=)
+		else return wsUrl.length?tryJoinWebSocket(wsUrl,caFile):tryJoin(hostIP,port,useZerotier);
+	}
+	version(WebAssembly){}else Connection tryJoinWebSocket(string wsUrl,string caFile=""){
+		if(wsJoin){
+			if(wsJoin.handshakeDone()){ auto result=wsJoin; wsJoin=null; return result; }
+			if(MonoTime.currTime>=wsJoinDeadline||!wsJoin.alive){
+				wsJoin.close(); wsJoin=null;
+				wsRetryAfter=MonoTime.currTime+1.seconds;
+			}
+			return null;
+		}
+		if(MonoTime.currTime<wsRetryAfter) return null;
+		auto client=new WSClient(wsUrl,caFile,"binary",5.seconds); // (TCP+TLS connect bounded by 5s; HTTP Upgrade non-blocking after that)
+		if(!client.alive){
+			wsRetryAfter=MonoTime.currTime+1.seconds;
+			return null;
+		}
+		wsJoin=new WebSocketConnection(client);
+		wsJoinDeadline=MonoTime.currTime+joinTimeout;
+		if(wsJoin.handshakeDone()){ auto result=wsJoin; wsJoin=null; return result; }
+		return null;
 	}
 	Connection tryJoin(string hostIP, ushort port,bool useZerotier){
 		if(useZerotier) return tryJoinZerotier(hostIP, port);
@@ -1804,7 +1902,7 @@ final class Network(B){
 			hostIP=from;
 			broadcaster.closeListener();
 		}
-		auto connection=joiner.tryJoin(hostIP, port, useZerotier);
+		auto connection=joiner.tryJoinServer(hostIP,port,useZerotier,server?server.wsUrl:null,server?server.wsCaFile:null);
 		if(!connection) return false;
 		if(testLag) connection=new DelayedConnection!B(connection);
 		if(server){

@@ -113,6 +113,8 @@ struct ServerLine{ // (of the chat)
 struct ServerLogin{
 	string host;
 	ushort port=serverPort;
+	string wsUrl; // (non-empty: connect over this WebSocket URL instead of raw TCP to host:port; native)
+	string wsCaFile; // (optional CA certificate file for wss://; empty: system certificates)
 	bool useZerotier=false;
 	KeyPair keys;
 	string serverKeysFile; // (the key of a server is saved at the first connection, afterwards the server must have it)
@@ -120,17 +122,17 @@ struct ServerLogin{
 	static ServerLogin parse(string address,bool useZerotier,KeyPair keys,string serverKeysFile){ // address: host, host:port or http(s):// / ws(s):// URL
 		import std.string: strip, indexOf;
 		ServerLogin login={host: address.strip, useZerotier: useZerotier, keys: keys, serverKeysFile: serverKeysFile};
-		string rest=login.host;
+		string rest=login.host, wsScheme, path;
 		auto schemeEnd=rest.indexOf("://");
 		if(schemeEnd>0){
 			auto scheme=rest[0..schemeEnd];
 			rest=rest[schemeEnd+3..$];
-			if(scheme=="https"||scheme=="wss") login.port=443;
-			else if(scheme=="http"||scheme=="ws") login.port=80;
+			if(scheme=="https"||scheme=="wss"){ wsScheme="wss"; login.port=443; }
+			else if(scheme=="http"||scheme=="ws"){ wsScheme="ws"; login.port=80; }
 			else throw new Exception("bad server address "~address);
 		}
 		auto slash=rest.indexOf("/");
-		if(slash>=0) rest=rest[0..slash]; // a trailing path of a URL is not part of the address
+		if(slash>=0){ path=rest[slash..$]; rest=rest[0..slash]; } // a URL path belongs to the WebSocket request only
 		login.host=rest;
 		auto parts=rest.findSplit(":");
 		if(parts[1].length){
@@ -139,6 +141,10 @@ struct ServerLogin{
 			catch(ConvException) throw new Exception("bad server address "~address);
 		}
 		if(!login.host.length) throw new Exception("bad server address "~address);
+		if(wsScheme.length){ // WebSocket transport; https/http are convenient spellings for wss/ws
+			auto defaultPort=wsScheme=="wss"?443:80;
+			login.wsUrl=wsScheme~"://"~login.host~(login.port==defaultPort?"":":"~login.port.to!string)~(path.length?path:"/");
+		}
 		return login;
 	}
 	bool acceptServer(ref const Key key){
@@ -197,7 +203,7 @@ final class InternetSession{
 		if(status==Status.closed) return;
 		try{
 			if(status==Status.connecting){
-				if(auto base=joiner.tryJoin(login.host,login.port,login.useZerotier)){
+				if(auto base=joiner.tryJoinServer(login.host,login.port,login.useZerotier,login.wsUrl,login.wsCaFile)){
 					connection=login.secure(base);
 					connection.waitOnClose=false;
 					connection.rawDataLimit=maxServerMessage;
