@@ -62,8 +62,20 @@ async function start() {
 	try { localStorage.setItem("options", $("options").value); } catch (e) { }
 	audio = makeAudio(); audio.context.resume();
 	const [width, height] = size(), files = [...picked];
-	for (const f of ["verdana.ttf"]) if (!picked.some(([p]) => p.toLowerCase() === "fonts/" + f)) { // (free replacement)
-		const r = await fetch("font/DejaVuSans.ttf").catch(() => null); if (r && r.ok) files.push(["fonts/" + f, await r.blob()]);
+	// FreeType fonts: prefer fonts/ from the picked game folder (also data/fonts/), then a fonts/ subfolder
+	// next to index.html on the server. If a font is unavailable, leave it out so the bitmap font is used.
+	for (const f of ["verdana.ttf", "bookA.ttf", "elgar.ttf"]) {
+		const dest = "fonts/" + f, dl = dest.toLowerCase();
+		const hit = files.findIndex(([p]) => { const pl = p.toLowerCase(); return pl === dl || pl === "data/" + dl; });
+		let source = null;
+		if (hit >= 0) {
+			const [p, file] = files.splice(hit, 1)[0]; // canonical path so the engine's lowercase name matches
+			files.push([dest, file]); source = "picked folder (" + p + ")";
+		} else {
+			const r = await fetch(dest).catch(() => null);
+			if (r && r.ok) { files.push([dest, await r.blob()]); source = dest + " on server"; }
+		}
+		print("font " + dest + ": " + (source || "not found, using bitmap font"), !source);
 	}
 	const list = await fetch("languages/list").then(r => r.ok ? r.text() : "").catch(() => "");
 	for (const f of list.split("\n").map(s => s.trim()).filter(s => /^[^\/\\]+\.txt$/.test(s))) if (!picked.some(([p]) => p.toLowerCase() === "languages/" + f.toLowerCase())) { // (translations of the engine's own texts)
