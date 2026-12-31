@@ -336,7 +336,7 @@ final class AudioBackend(B){
 		int duration=-1; // trigger ticks (-1: until the speech is removed)
 		bool ended=false; // removed from the trigger state after its duration: plays out (a longer localized voice is not cut)
 		bool attached=false; // speech of a creature
-		bool longer=false; // speech: takes longer than the voice that the game waits for (see GameInit.speechDurations)
+		bool longer=false; // speech: takes longer than the voice that the game waits for (see TriggerState.speechDurations)
 	}
 	Array!TriggerSound triggerSounds;
 	static bool triggerSoundMatches(ref TriggerSound sound,int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
@@ -353,7 +353,7 @@ final class AudioBackend(B){
 		source.gain=kind==0?speechGain:soundGain;
 		source.buffer=kind<2?getBuffer(filename):getBuffer(sample);
 		auto longer=kind==0&&getBufferWithDuration(filename).duration>expectedDuration;
-		// (a voice in another language than when the game started, or than the one of the map in a network game: it plays out, but only
+		// (a voice in another language than the one of the map in a network game, or than the one of a recording: it plays out, but only
 		// until the next speech, so that they are not heard at the same time)
 		if(kind==0) for(size_t i=0;i<triggerSounds.length;){
 			if(triggerSounds[i].ended&&triggerSounds[i].longer&&triggerSounds[i].side==side){

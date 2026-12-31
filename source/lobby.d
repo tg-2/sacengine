@@ -2533,10 +2533,7 @@ class Lobby(B){
 			import campaign: initCampaignGame;
 			initCampaignGame(campaign,map,gameInit);
 		}
-		if(!network){ // (otherwise the players can have different languages)
-			import maplanguage: localizedSpeechDurations;
-			gameInit.speechDurations=localizedSpeechDurations(map.mapFolder);
-		}
+		updateSpeechDurations();
 		foreach(i,ref lobbySlot;data.slots.data){
 			if(i<data.gameSlots&&gameInit.slots[i].wizardIndex!=-1) continue;
 			if(lobbySlot.type==LobbySlotType.human) lobbySlot.observer=true;
@@ -2545,6 +2542,12 @@ class Lobby(B){
 		publish();
 		auto own=data.slotOf(me);
 		slot=own!=-1&&!data.slots[own].observer?own:-1;
+	}
+
+	void updateSpeechDurations(){
+		if(network) return; // (the players can have different languages)
+		import maplanguage: localizedSpeechDurations;
+		gameInit.speechDurations=localizedSpeechDurations(map.mapFolder);
 	}
 
 	void initController(ref Options options)in{
@@ -2570,6 +2573,7 @@ class Lobby(B){
 		}
 		options.recordingFilename=nextRecordingFilename;
 		if(campaign) campaign.restartMission();
+		updateSpeechDurations(); // (the language can have been changed)
 		gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)
 		writeln("game id: ",gameIdString(gameInit.gameId));
 		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,false);
@@ -2600,6 +2604,7 @@ class Lobby(B){
 		if(recording) recording.stepCommitted(gameState.committed);
 		initController(options);
 		controller.start();
+		if(toContinue) controller.updateSpeechDurations(); // (it can have been played in another language)
 		if(options.focusOnStart) B.grabFocus();
 		if(options.captureMouse) B.captureMouse();
 		B.hideMouse(); // (should be hidden already, just to make sure)

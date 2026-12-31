@@ -2714,8 +2714,7 @@ final class SacScene: Scene{
 		updateOptionsNumbers(formIndex);
 		return result;
 	}
-	// the texts and voices of --text-folder and --voice-folder, while an options form is open. Speeches keep the durations that they had
-	// when the game started, as these are part of the game (see maplanguage.d and AudioBackend.startTriggerSound)
+	// the texts and voices of --text-folder and --voice-folder, while an options form is open
 	bool applyLanguage(){
 		import nttData: loadLanguage, samps;
 		import maplanguage: updateMapLanguages;
@@ -2733,6 +2732,7 @@ final class SacScene: Scene{
 		appliedVoiceFolder=options.voiceFolder;
 		AudioBackend!DagonBackend.voicesChanged(previousSamps);
 		updateMapLanguages();
+		if(controller) controller.updateSpeechDurations();
 		initHotkeys(); // (names of the keys)
 		renderer.languageChanged();
 		// the texts in the states of the open forms

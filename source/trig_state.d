@@ -15,6 +15,7 @@ import trig, ntts;
 import sacobject, sacspell, stats;
 import bots.shiny: SideType, isBot, botSideChanged;
 import nttData: texts, samps, sampleExists, tipTags, spels, SpellTag;
+import maplanguage: SpeechDurations;
 import text_, samp, sset: SoundType;
 import state, weather;
 
@@ -1687,13 +1688,13 @@ int genericSpeechSampleDuration(char[4] tag,string mapFolder){
 	return sampDuration(samp,updateFPS);
 }
 
-// the durations in this game (see GameInit.speechDurations)
+// the durations in this game at the moment (see TriggerState.speechDurations)
 int speechSampleDuration(B)(char[4] tag,ObjectState!B state){
-	if(auto duration=tag in state.triggers.speechSampleDurations) return *duration;
+	foreach(ref sample;state.trig.speechDurations.samples) if(sample.tag==tag) return sample.duration;
 	return genericSpeechSampleDuration(tag,state.map.mapFolder);
 }
 int speechTextDuration(B)(char[4] tag,ObjectState!B state){
-	if(auto duration=tag in state.triggers.speechTextDurations) return *duration;
+	foreach(ref text;state.trig.speechDurations.texts) if(text.tag==tag) return text.duration;
 	return textSpeechDuration(tag,state.map.mapFolder);
 }
 
@@ -1748,6 +1749,24 @@ char[4] triggerSampleSpecTag(TrigSampleSpec sampleSpec){
 int automaticSpeechDuration(B)(char[4] text,char[4] sample,ObjectState!B state){
 	if(triggerSampleAvailable(sample,state.map.mapFolder)) return speechSampleDuration(sample,state);
 	return speechTextDuration(text,state);
+}
+
+// The language was changed. The speeches that wait or whose voice has not started yet, and the ones without a voice (their text
+// changes at once) take as long as in the new language. A voice that is already heard plays on in the previous one.
+void setSpeechDurations(B)(SpeechDurations durations,ObjectState!B state){
+	auto previous=state.trig.speechDurations;
+	foreach(ref speech;state.trig.speeches){
+		if(speech.duration<0||speech.cutSample||speech.closeTick>=0) continue; // (does not depend on the language, or is over)
+		bool started=speech.startTick>=0&&state.trig.tick>=speech.startTick+speech.intro;
+		if(started&&triggerSampleAvailable(speech.sample,state.map.mapFolder)) continue;
+		state.trig.speechDurations=previous;
+		auto oldDuration=automaticSpeechDuration(speech.text,speech.sample,state);
+		state.trig.speechDurations=durations;
+		auto newDuration=automaticSpeechDuration(speech.text,speech.sample,state);
+		speech.duration=max(0,speech.duration+newDuration-oldDuration); // (it can be shorter than the voice, see TrigSampleLengthMinusFrames)
+		foreach(ref entry;state.trig.speechHistory) if(entry.spoken&&entry.speech.id==speech.id) entry.speech.duration=speech.duration;
+	}
+	state.trig.speechDurations=durations;
 }
 
 void startCreatureSpeech(B)(TrigCreature creature,char[4] text,char[4] sample,bool needsText,TriggerSpeechKind kind,TriggerSpeechStyle style,int emotion,ref TriggerRun run,ref TriggerState!B triggerState,ObjectState!B state){

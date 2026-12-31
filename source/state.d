@@ -34130,6 +34130,7 @@ final class ObjectState(B){ // (update logic)
 			case chatMessage: success=sendChatMessage(command.chatMessage,this); break;
 			case triggerResponse: success=applyTriggerResponse(command,this); break;
 			case cinematicIdle: break;
+			case setSpeechDurations: .setSpeechDurations(command.speechDurations,this); break;
 		}
 	}
 	void update(Command!B[] frameCommands){
@@ -35419,13 +35420,6 @@ final class Triggers(B){
 	string[] campaignVariables; // names of [CAMPAIGN] variables without the prefix (null: other variable), see campaign.d
 	MissionObjective[] objectives;
 	TriggerMarker[] markers;
-	int[char[4]] speechSampleDurations, speechTextDurations; // see GameInit.speechDurations
-	void setSpeechDurations(SpeechDurations durations){
-		speechSampleDurations=null;
-		speechTextDurations=null;
-		foreach(ref sample;durations.samples) speechSampleDurations[sample.tag]=sample.duration;
-		foreach(ref text;durations.texts) speechTextDurations[text.tag]=text.duration;
-	}
 	this(Trig trig,NTTs ntts){
 		this.trig=trig;
 		variableNames=trig.variableNames;
@@ -35631,6 +35625,7 @@ struct TriggerState(B){
 	bool missionEnded=false; // "End mission": the next mission follows without a victory form
 	int nextMission=-1; // "Set next mission": cmp.CampaignChoice, -1: not set
 	char[4] nextMissionFilename=0; // "Set next mission filename": text in the FILE folder of the map
+	SpeechDurations speechDurations; // see GameInit.speechDurations and CommandType.setSpeechDurations (states share the arrays, they are never modified)
 
 	void copyFrom(ref TriggerState rhs){
 		// State snapshots must not share mutable trigger arrays. Each one keeps its own and copies into them: network games copy the
@@ -35985,7 +35980,7 @@ Cursor cursor(B)(ref OrderTarget target,int renderSide,bool showIcon,ObjectState
 
 bool hasClickSound(CommandType type){
 	final switch(type) with(CommandType){
-		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle: return false;
+		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations: return false;
 		case select,selectAll,automaticSelectAll,toggleSelection,addAllToSelection,automaticAddAllToSelection,defineGroup,addToGroup,selectGroup,move,guard,guardArea,attack,advance,castSpell,useAbility: return true;
 	}
 }
@@ -36024,12 +36019,12 @@ SoundType soundType(B)(Command!B command){
 		case dropSoul: return SoundType.none;
 		case surrender: return SoundType.none;
 		case chatMessage: return SoundType.none;
-		case turnToFace,triggerResponse,cinematicIdle: return SoundType.none;
+		case turnToFace,triggerResponse,cinematicIdle,setSpeechDurations: return SoundType.none;
 	}
 }
 SoundType responseSoundType(B)(Command!B command){
 	final switch(command.type) with(CommandType){
-			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle:
+			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations:
 			return SoundType.none;
 		case select,selectAll,toggleSelection,addAllToSelection,selectGroup:
 			return SoundType.selected;
@@ -36413,6 +36408,8 @@ enum CommandType{
 	triggerResponse,
 
 	cinematicIdle,
+
+	setSpeechDurations, // the language was changed in a game for one player, see Controller.updateSpeechDurations
 }
 
 enum CommandQueueing{
@@ -36463,7 +36460,7 @@ struct Command(B){
 			case turnToFace:
 				assert(target.type.among(TargetType.terrain,TargetType.creature,TargetType.building));
 				break;
-			case triggerResponse:
+			case triggerResponse,setSpeechDurations:
 				assert(0);
 		}
 	}do{
@@ -36536,6 +36533,12 @@ struct Command(B){
 		this.triggerChoice=triggerChoice;
 	}
 
+	this(int side,SpeechDurations speechDurations){
+		this.type=CommandType.setSpeechDurations;
+		this.side=side;
+		this.speechDurations=speechDurations;
+	}
+
 	CommandType type;
 	int side;
 	int wizard;
@@ -36561,6 +36564,7 @@ struct Command(B){
 	}
 	auto queueing=CommandQueueing.none;
 
+	SpeechDurations speechDurations; // (setSpeechDurations: not sent over network, and only serialized for this type)
 	// stored as rawData when sent over network:
 	ChatMessage!B chatMessage;
 }
@@ -36730,7 +36734,7 @@ struct GameInit(B){
 		CampaignVariable[] variables;
 	}
 	Campaign campaign;
-	SpeechDurations speechDurations; // speeches that do not take as long as in the map: games for one player in another language, see maplanguage.d
+	SpeechDurations speechDurations; // speeches that do not take as long as in the map: games for one player in another language, see maplanguage.d (at the start of the game, later see CommandType.setSpeechDurations)
 	GameMode gameMode;
 	int gameModeParam;
 	int replicateCreatures=1;
@@ -36794,7 +36798,7 @@ struct SlotInfo{
 }
 
 void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameInit){ // returns id of controlled wizard
-	state.triggers.setSpeechDurations(gameInit.speechDurations);
+	state.trig.speechDurations=gameInit.speechDurations;
 	state.settings.gameMode=gameInit.gameMode;
 	state.settings.gameModeParam=gameInit.gameModeParam;
 	if(gameInit.alwaysOnMinimap) state.enableAlwaysOnMinimap();
@@ -37503,7 +37507,7 @@ final class GameState(B){
 		assert(committedFrame<=frame);
 		//assert(command.type!=CommandType.none);
 	}do{
-		if(command.side==-1&&command.type!=CommandType.chatMessage) return;
+		if(command.side==-1&&!command.type.among(CommandType.chatMessage,CommandType.setSpeechDurations)) return;
 		if(commands.length<=frame) commands.length=frame+1;
 		commands[frame]~=command;
 		/+if(!isSorted(commands[frame].data)){
