@@ -1154,7 +1154,7 @@ final class SacScene: Scene{
 	}
 	// The slider of --scale moves under the mouse as the scale changes, which moved the slider again (it flickered between two
 	// positions). So the mouse is captured while it is used, until the window has its new size: the cursor of the game follows
-	// only the relative motion, then the mouse is put back to where the cursor is at the new scale.
+	// only the relative motion, then the mouse is put back to where the cursor is at the new scale. (Also for a new resolution.)
 	bool mouseCapturedForScale=false;
 	void captureMouseForScale(){
 		if(mouseCapturedForScale) return;
@@ -1166,7 +1166,7 @@ final class SacScene: Scene{
 		mouse.x=max(0,min(mouse.x+eventManager.mouseRelX/screenScaling,width));
 		mouse.y=max(0,min(mouse.y+eventManager.mouseRelY/screenScaling,height));
 		if(eventManager.mouseButtonPressed[MB_LEFT]) return;
-		if(options.scale!=windowScale||MonoTime.currTime<windowSizeCheckEnd) return; // (see updateWindowScale)
+		if(options.scale!=windowScale||windowSizeOutdated||MonoTime.currTime<windowSizeCheckEnd) return; // (see updateWindowScale)
 		mouseCapturedForScale=false;
 		SDL_SetRelativeMouseMode(SDL_FALSE);
 		import std.math: round;
@@ -2470,7 +2470,7 @@ final class SacScene: Scene{
 	// the main menu (form opts, handler 0x40d080): changes apply at once; settings that sacengine does not have are disabled (mouse
 	// wheel zoom, inverted mouse, swapped mouse buttons, mouse speed, key repeat, friendly fire, tips, demo mode, speakers; graphics:
 	// detail textures, bump maps, light maps, multitexturing, triple buffering, strips, character textures, number of scars, frame
-	// rate, gamma, texture filtering and resolution, detail, screen resolution (TODO); the keyboard and compatibility options); with
+	// rate, gamma, texture filtering and resolution, detail (TODO); the keyboard and compatibility options); with
 	// --persist-settings the changed settings are saved to the settings file (see persistSettings) by OK in the game and when leaving
 	// Options in the main menu
 	static struct OptionSlider{
@@ -2551,7 +2551,7 @@ final class SacScene: Scene{
 	static bool optionSupported(char[4] id){
 		return !id.among("mzwm","xrdw","yrdw","paws","dpsm","tsrk","ldrk","riff","opit","medr","keps","KEPS", // (not in sacengine)
 		                 "pamd","pamb","paml","xetm","fubt","prts","!rtc","etar", // (graphics, not in sacengine)
-		                 "sert","SERT","tedg","TEDG","nser", // (graphics, not in sacengine; nser: resolution, TODO)
+		                 "sert","SERT","tedg","TEDG", // (graphics, not in sacengine)
 		                 "tpmc"); // (compatibility: TODO)
 	}
 	// the SacForm of a subform element of an options form
@@ -2901,6 +2901,8 @@ final class SacScene: Scene{
 		optionsSubform=subform;
 		info.keyboardListsShown=subform=="TPOK";
 		if(info.keyboardListsShown) updateKeyboardLists();
+		info.resolutionListShown=subform=="TPOG";
+		if(info.resolutionListShown) updateResolutionList(true);
 		foreach(i,ref element;forms[0].elements.data)
 			if(element.type==.form.ElementType.form&&element.parent==0)
 				element.visible=subformElementId(0,cast(int)i)==subform;
@@ -2937,6 +2939,7 @@ final class SacScene: Scene{
 					break;
 				}
 				if(id=="vrpc"){ openAudioDeviceForm(); break; } // change provider
+				if(id==resolutionFormTag){ openResolutionForm(); break; } // edit resolutions
 				if(keyboardElementClicked(formIndex,elementIndex)) break;
 				optionsElementChanged(formIndex,elementIndex);
 				break;
@@ -2953,6 +2956,7 @@ final class SacScene: Scene{
 				if(id=="__ko") chooseAudioDevice();
 				else if(id=="lcnc") closeAudioDeviceForm();
 				break;
+			case resolutionFormTag: resolutionFormChanged(id); break;
 			case "evrp": // the device could not be used
 				forms.length=1;
 				formsReplaced();
@@ -3016,6 +3020,75 @@ final class SacScene: Scene{
 		}
 		options.audioDevice=name;
 		updateOptionsAudioDevice();
+	}
+
+	// Graphics Options, Screen Resolution (textbox resn): the resolutions of --resolution-options and the current one, which is selected
+	immutable(int[2])[] shownResolutions;
+	void updateResolutionList(bool scroll=false){
+		immutable(int[2]) current=[options.width,options.height];
+		shownResolutions=options.resolutionOptions.withResolution(current);
+		auto list=&info.keyboardLists[7];
+		list.lines.length=0;
+		foreach(i,ref resolution;shownResolutions){
+			if(i) list.lines~='\n';
+			foreach(char c;resolutionsText((&resolution)[0..1])) list.lines~=c;
+		}
+		list.numLines=cast(int)shownResolutions.length;
+		list.selection=cast(int)shownResolutions.countUntil(current);
+		if(!scroll) return;
+		Vector2f position,size; // (the current one in the middle, limited by the renderer)
+		if(!Renderer!DagonBackend.keyboardListBox(forms[0].sacForm,Renderer!DagonBackend.keyboardListIds[7],position,size)) return;
+		list.scroll=max(0,list.selection-Renderer!DagonBackend.keyboardListRows(size)/2);
+	}
+	// Edit Resolutions (form "~res", see engineoptions.d): the list as in --resolution-options, with the current resolution
+	bool resolutionsEdited=false; // (then resolutions that are not in the list were removed on purpose)
+	void openResolutionForm(){
+		rememberMenuFocus();
+		auto form=sacFormInstance!DagonBackend(resolutionFormTag);
+		foreach(i,ref element;form.elements.data){
+			if(element.id!=resolutionEntryId) continue;
+			setElementText(element,resolutionsText(shownResolutions));
+			form.activeIndex=cast(int)i;
+		}
+		forms~=.move(form);
+		formsReplaced();
+	}
+	void resolutionFormChanged(char[4] id){
+		if(id==resolutionOkId){
+			try{
+				foreach(ref element;forms[$-1].elements.data)
+					if(element.id==resolutionEntryId) options.resolutionOptions=parseResolutions(element.textInput.data);
+			}catch(Exception e){ // (the form stays open)
+				foreach(ref element;forms[$-1].elements.data)
+					if(element.id==resolutionHelpId) setElementText(element,translated("Not a resolution: %s",e.msg));
+				return;
+			}
+			resolutionsEdited=true;
+			updateResolutionList(true);
+		}else if(id!="lcnc") return;
+		forms.length=1;
+		formsReplaced();
+	}
+	// resolution of the image (--resolution) from the next frame on, the window then gets its size (see updateWindowScale)
+	void setResolution(int newWidth,int newHeight){
+		if(newWidth<=0||newHeight<=0||newWidth==width&&newHeight==height) return;
+		captureMouseForScale(); // (the cursor stays at the same place of the forms, which are centered and scaled with the height)
+		auto factor=float(newHeight)/height;
+		mouse.x=max(0.0f,min(0.5f*newWidth+factor*(mouse.x-0.5f*width),newWidth));
+		mouse.y=max(0.0f,min(factor*mouse.y,newHeight));
+		immutable(int[2]) previous=[options.width,options.height]; // (can still be chosen, also after a restart)
+		if(!resolutionsEdited&&canBeResolutionOption(previous)) options.resolutionOptions=options.resolutionOptions.withResolution(previous);
+		resize(newWidth,newHeight);
+		options.width=newWidth;
+		options.height=newHeight;
+		options.detectResolution=false;
+		windowSizeOutdated=true;
+		camera.width=width;
+		camera.height=height;
+		info.hudScaling=info.height/480.0f;
+		updateProjection();
+		updateScreenScaling();
+		updateResolutionList();
 	}
 
 	// --persist-settings: the settings of the Options screens that changed are written to the settings file (see persistSettings)
@@ -3116,6 +3189,7 @@ final class SacScene: Scene{
 				updateKeyboardLists();
 				break;
 			case 6: lanListClicked(line); break;
+			case 7: setResolution(shownResolutions[line][0],shownResolutions[line][1]); break; // Graphics: resolutions
 			case 4,5: internetListClicked(Renderer!DagonBackend.keyboardListIndex(id),line); break; // Internet: games, players
 			case 3: // a command: its key
 				auto command=keyboardCategoryRows[line];
@@ -4488,7 +4562,7 @@ final class SacScene: Scene{
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
-			case "stpo","tlfd","fvrp","evrp": // Options in the main menu, defaults?, choose the OpenAL device, it could not be used
+			case "stpo","tlfd","fvrp","evrp",resolutionFormTag: // Options in the main menu, defaults?, choose the OpenAL device, it could not be used, resolutions
 				if(elementIndex<forms[formIndex].elements.length) optionsScreenChanged(forms[formIndex].sacForm.tag,formIndex,elementIndex);
 				break;
 			case "tuqh","toob","pord": // host has quit, booted by the host, dropped from the game
@@ -4642,6 +4716,9 @@ final class SacScene: Scene{
 			}else{
 				if(form.sacForm.tag=="ipct"&&activeElement.id=="__pi"){
 					mainMenuElementClicked("ipct","nioj");
+				}else if(form.sacForm.tag==resolutionFormTag&&activeElement.id==resolutionEntryId){
+					playMenuActionSound();
+					resolutionFormChanged(resolutionOkId);
 				}else if(mainMenuOpen&&form.sacForm.tag.among("YPSG","magG","fniG")){ // (Internet: chat, create, join)
 					playMenuActionSound();
 					internetElementClicked(form.sacForm.tag,form.sacForm.tag=="YPSG"?"dnes":form.sacForm.tag=="magG"?"8rcg":"nioj");
@@ -5741,18 +5818,30 @@ final class SacScene: Scene{
 		glViewport(xOffset,yOffset,width,height);
 		if(environment) glClearColor(environment.backgroundColor.r,environment.backgroundColor.g,environment.backgroundColor.b,0.0f);
 	}
-	// --scale changed in Engine Options: the window gets the size of the image at that scale (as when sacengine starts), once the
-	// slider is no longer dragged (the window changing under the mouse would move the slider)
+	// --scale changed in Engine Options, or the resolution in Graphics Options: the window gets the size of the image at that scale (as
+	// when sacengine starts), once the slider is no longer dragged (the window changing under the mouse would move the slider)
 	float windowScale=float.nan; // (--scale of the window's size)
+	bool windowSizeOutdated=false; // (the resolution has changed)
 	void updateWindowScale(){
 		import std.math: isNaN;
 		if(isNaN(windowScale)) windowScale=options.scale; // (the window was made with this size)
-		if(options.scale==windowScale||eventManager.mouseButtonPressed[MB_LEFT]) return;
+		if(options.scale==windowScale&&!windowSizeOutdated||eventManager.mouseButtonPressed[MB_LEFT]) return;
+		auto resolutionChanged=windowSizeOutdated;
 		windowScale=options.scale;
-		if(DagonBackend.isFullscreen) return;
+		windowSizeOutdated=false;
 		auto window=DagonBackend.app.window;
+		auto newWidth=max(1,cast(int)(width*options.scale)), newHeight=max(1,cast(int)(height*options.scale));
+		if(DagonBackend.isFullscreen){
+			if(resolutionChanged){
+				DagonBackend.setFullscreenResolution(newWidth,newHeight);
+				checkingWindowSize=true;
+				windowSizeCheckEnd=MonoTime.currTime+500.msecs;
+			}
+			return;
+		}
 		if(SDL_GetWindowFlags(window)&SDL_WINDOW_MAXIMIZED) return;
-		SDL_SetWindowSize(window,max(1,cast(int)(width*options.scale)),max(1,cast(int)(height*options.scale)));
+		if(resolutionChanged) DagonBackend.resizeWindowAroundCenter(newWidth,newHeight);
+		else SDL_SetWindowSize(window,newWidth,newHeight);
 		checkingWindowSize=true;
 		windowSizeCheckEnd=MonoTime.currTime+500.msecs;
 	}
@@ -7332,6 +7421,48 @@ static:
 		SDL_DisplayMode dm;
 		SDL_GetCurrentDisplayMode(0,&dm);
 		return [dm.w,dm.h];
+	}
+	int windowDisplay(){
+		if(SDL_GetWindowDisplayIndex is null) return 0;
+		return max(0,SDL_GetWindowDisplayIndex(app.window));
+	}
+	// the display gets this resolution, or the closest larger one that it has; if there is none, it stays as it is
+	void setFullscreenResolution(int width,int height){
+		if((SDL_GetWindowFlags(app.window)&SDL_WINDOW_FULLSCREEN_DESKTOP)==SDL_WINDOW_FULLSCREEN_DESKTOP) return;
+		if(SDL_GetClosestDisplayMode is null||SDL_SetWindowDisplayMode is null) return;
+		SDL_DisplayMode wanted,closest;
+		wanted.w=width;
+		wanted.h=height;
+		if(!SDL_GetClosestDisplayMode(windowDisplay(),&wanted,&closest)) return;
+		if(SDL_SetWindowDisplayMode(app.window,&closest)!=0){
+			import std.stdio: stderr;
+			import std.string: fromStringz;
+			stderr.writeln("error: could not change the resolution of the display: ",SDL_GetError().fromStringz);
+		}
+	}
+	// the window keeps its center, but moves so that it is on the screen (its top left corner, if it does not fit)
+	void resizeWindowAroundCenter(int width,int height){
+		auto window=app.window;
+		if(SDL_GetWindowPosition is null||SDL_SetWindowPosition is null){ // (in the browser)
+			SDL_SetWindowSize(window,width,height);
+			return;
+		}
+		int x,y,oldWidth,oldHeight;
+		SDL_GetWindowPosition(window,&x,&y);
+		SDL_GetWindowSize(window,&oldWidth,&oldHeight);
+		SDL_Rect area;
+		auto display=windowDisplay(); // (before the size changes)
+		auto areaKnown=SDL_GetDisplayUsableBounds!is null&&SDL_GetDisplayUsableBounds(display,&area)==0;
+		int top,left,bottom,right;
+		if(SDL_GetWindowBordersSize is null||SDL_GetWindowBordersSize(window,&top,&left,&bottom,&right)!=0) top=left=bottom=right=0;
+		SDL_SetWindowSize(window,width,height);
+		x+=(oldWidth-width)/2;
+		y+=(oldHeight-height)/2;
+		if(areaKnown){
+			x=max(area.x+left,min(x,area.x+area.w-right-width));
+			y=max(area.y+top,min(y,area.y+area.h-bottom-height));
+		}
+		SDL_SetWindowPosition(window,x,y);
 	}
 	int[2] globalMousePosition(){
 		int[2] r;
