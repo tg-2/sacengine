@@ -20,6 +20,8 @@ struct CampaignOption{ // (a checkbox)
 }
 static immutable CampaignOption[] campaignOptions=[
 	{"~cwl","Warlord bot for enemy wizards","A stronger opponent (--custom-campaign-warlords)"},
+	{"~clb","Lobby before every mission","Shows who plays the other wizards of the map (--custom-campaign-lobby)"},
+	{"~cmp","Multiplayer lobby","Other players can join and play the other wizards (--custom-campaign-multiplayer)"},
 ];
 
 enum char[4] campaignOptionsFormTag="~pcc"; // (opened by the button with the same id in the form "pmcc", the list of the campaigns)

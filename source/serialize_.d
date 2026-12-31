@@ -103,8 +103,15 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==S[]
 	ulong len;
 	deserialize(len,state,data);
 	enforce(len<=data.length,"not enough data");
-	result.length=cast(size_t)len;
-	foreach(ref v;result) deserialize(*cast(Unqual!(typeof(v))*)&v,state,data);
+	static if(is(T==immutable(E)[],E)){ // (others can share it, e.g. the name of a wizard of the map is a string literal: never written in place)
+		if(!len){ result=null; return; }
+		auto values=new Unqual!E[](cast(size_t)len);
+		foreach(ref v;values) deserialize(v,state,data);
+		if(values!=result) result=cast(T)values;
+	}else{
+		result.length=cast(size_t)len;
+		foreach(ref v;result) deserialize(*cast(Unqual!(typeof(v))*)&v,state,data);
+	}
 }
 
 void serialize(alias sink,T...)(ref Tuple!T values){ foreach(ref x;values.expand) serialize!sink(x); }

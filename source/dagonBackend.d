@@ -46,6 +46,8 @@ struct MainMenuActions{
 	bool delegate() campaignActive;
 	void delegate(MissionResult result) campaignResult; // the mission is over (the state of the game is still available)
 	bool delegate(int choice,string filename) campaignNext; // looks for the next mission, false: end of the campaign
+	bool delegate() campaignHasLobby; // the mission was started from a lobby
+	bool delegate() campaignRepeat; // after a defeat: the same mission is next
 	// multiplayer: the lobby (without a map), returns whether it starts
 	bool delegate() startLocalGame; // local game (computer players)
 	bool delegate() hostGame; // TCP/IP: create a game
@@ -62,6 +64,7 @@ struct MainMenuActions{
 enum MainMenuJoinStatus{
 	finding, // (the address was left empty: looking for a game on the local network)
 	joining,
+	nextMission, // (the host of a campaign has left the game: waiting for its next lobby, see SacScene.followCampaign)
 	joined,
 	failed,
 	startFailed, // (not joining: a game started from the main menu could not be started, see DagonBackend.startFailed)
@@ -868,14 +871,18 @@ final class SacScene: Scene{
 	int triggerAskFormRunId=-1; // run id of the ask handled by the "sohc" form (or already submitted), -1: none
 	bool triggerAskFormOpen=false;
 
+	// another player in a mission of a campaign: the questions are for the player of the campaign (see trig_state.campaignPlayerMask)
+	bool campaignGuest(){
+		return state&&controller&&controller.network&&!controller.network.isHost&&state.current.trig.campaign;
+	}
 	TriggerAsk* currentTriggerAsk(){
-		if(!state) return null;
+		if(!state||campaignGuest) return null;
 		foreach(ref ask;state.current.trig.asks)
 			return &ask;
 		return null;
 	}
 	TriggerSpeech* currentTriggerInputSpeech(){
-		if(!state) return null;
+		if(!state||campaignGuest) return null;
 		foreach(ref speech;state.current.trig.speeches)
 			if(speech.startTick>=0&&speech.closeTick<0&&speech.pauseForInput) return &speech;
 		return null;
@@ -1898,7 +1905,7 @@ final class SacScene: Scene{
 			}
 			switch(element.id){
 				case "trts": element.enabled=lobbyView.isHost&&lobbyView.canStart; break; // start (host)
-				case "tesg": element.enabled=lobbyView.isHost; break; // game settings (host)
+				case "tesg": element.enabled=lobbyView.isHost&&!data.campaign; break; // game settings (host; those of a campaign are fixed)
 				default: break;
 			}
 		}
@@ -1928,6 +1935,9 @@ final class SacScene: Scene{
 				auto wizardIndex=state.gameInit.slots[slot].wizardIndex;
 				if(state.gameInit.slots[slot].sideType!=SideType.human&&0<=wizardIndex&&wizardIndex<state.gameInit.wizards.length){
 					row.name=state.gameInit.wizards[wizardIndex].name;
+					row.progress=1.0f;
+				}else if(state.gameInit.slots[slot].sideType!=SideType.human&&state.gameInit.slots[slot].mapSide!=-1){ // (wizard of a campaign map)
+					row.name=getShownSideName(state.gameInit.slots[slot].mapSide,state.current);
 					row.progress=1.0f;
 				}
 			}
@@ -2062,6 +2072,10 @@ final class SacScene: Scene{
 			line(status==failed?formTexts.get("onGJ","Failed to join game."):translated(status==startFailed?"Failed to start game.":"Game aborted."));
 			if(detail.length) line(detail);
 		}else{
+			if(status==nextMission){
+				line(translated("Waiting for the next mission..."));
+				return;
+			}
 			if(status>=finding) line(translated("Finding game..."));
 			if(status>=joining) line(translated("Joining game..."));
 			if(status>=joined) line(translated("Joined"));
@@ -2107,9 +2121,10 @@ final class SacScene: Scene{
 					if(element.id=="__pi") address=element.textInput.data.idup;
 				import std.string: strip;
 				mainMenuJoinAddress=address;
+				joinedAddress=address.strip;
 				mainMenuReturnTo="ipct";
 				openMainMenuDialog("iojG");
-				if(!mainMenuActions.joinGame(address.strip)) openMainMenuDialog("ipct",true);
+				if(!mainMenuActions.joinGame(joinedAddress)) openMainMenuDialog("ipct",true);
 				break;
 			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog (after startFailed: to the screen that started the game)
 				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
@@ -2150,8 +2165,13 @@ final class SacScene: Scene{
 			DagonBackend.app.exit();
 			return;
 		}
-		bool nextMission=false;
-		if(campaignContinues){ // (after a victory or "End mission")
+		bool nextMission=false, follow=campaignFollows;
+		campaignFollows=false;
+		if(campaignRepeats){ // (after a defeat)
+			campaignRepeats=campaignContinues=false;
+			nextMission=mainMenuActions.campaignRepeat();
+			mainMenuReturnTo="ltit";
+		}else if(campaignContinues){ // (after a victory or "End mission")
 			campaignContinues=false;
 			if(state&&campaignActive){
 				auto triggers=state.current.triggers, trig=&state.current.trig;
@@ -2170,6 +2190,13 @@ final class SacScene: Scene{
 			if(mainMenuActions.startCampaignMission()) return;
 		}
 		openMainMenu(mainMenuActions,true);
+		if(follow&&!startFailedPending&&mainMenuActions.joinGame){ // (see followCampaign)
+			openMainMenuDialog("iojG");
+			if(mainMenuActions.joinGame(joinedAddress)){
+				setMainMenuJoinStatus(MainMenuJoinStatus.nextMission);
+				return;
+			}
+		}
 		openMainMenuReturnScreen();
 		if(startFailedPending){ // (see startFailed: the error is shown over the screen that started the game)
 			startFailedPending=false;
@@ -2215,6 +2242,19 @@ final class SacScene: Scene{
 		if(controller.tooSlow||numSlowFrames>=2)
 			abortGame(translated("The game is too slow (more than %s seconds per frame).",maxFrameTime.total!"seconds"));
 	}
+	// Mission of a campaign with a multiplayer lobby: after the mission, its host opens the lobby of the next one (or of the same one again).
+	// The other players then join it by themselves (the form Gjoi is shown until then, its button aborts this)
+	string joinedAddress=null; // (of the last game that was joined from the main menu, empty: found on the local network)
+	bool campaignFollows=false;
+	bool followCampaign(){
+		if(!campaignGuest||!mainMenuActions.leaveGame||mainMenuReturnTo=="YPSG"||!controller.network.hostDropped) return false;
+		auto network=controller.network;
+		if(network.connectionLost||network.relayLost||network.me!=-1&&network.players[network.me].kicked) return false;
+		campaignFollows=true;
+		leaveGame();
+		return true;
+	}
+	bool campaignRepeats=false; // (Restart after a defeat, the mission has a lobby)
 	// campaign (single player): the results of the mission are stored when the victory/defeat form opens (Sacrifice.exe 0x450f70),
 	// after a victory OK continues with the next mission; "End mission" continues right away, without a form
 	bool campaignContinues=false;
@@ -2232,7 +2272,7 @@ final class SacScene: Scene{
 	void updateCampaign(){
 		if(gameEnded||!campaignActive) return;
 		updateCampaignTest();
-		if(!state.current.trig.missionEnded) return;
+		if(!(controller.network?state.committed:state.current).trig.missionEnded) return; // (network: not if it can still be undone)
 		gameEnded=true;
 		mainMenuActions.campaignResult(MissionResult.ended);
 		campaignContinues=true;
@@ -2262,7 +2302,7 @@ final class SacScene: Scene{
 		endFormOpen=false;
 		endFormAction=0;
 		gameEnded=false;
-		campaignContinues=false;
+		campaignContinues=campaignRepeats=false;
 		screenFade=info.screenFade=0.0f;
 		setListenerGain(1.0f);
 		hostQuitFormOpen=droppedFormOpen=false;
@@ -2404,7 +2444,8 @@ final class SacScene: Scene{
 	// drop), its button leaves the game. a victory or defeat form stays
 	bool droppedFormOpen=false;
 	void updateDropped(){
-		if(droppedFormOpen||endFormOpen||!controller||!controller.network||!controller.network.hostDropped) return;
+		if(droppedFormOpen||leaveGamePending||!controller||!controller.network||!controller.network.hostDropped) return;
+		if(followCampaign()||endFormOpen) return;
 		closeTriggerAskForm();
 		triggerAskFormOpen=false;
 		forms.length=0;
@@ -3792,7 +3833,7 @@ final class SacScene: Scene{
 			openMainMenuDialog("vdab"); // (different version)
 			return;
 		}
-		auto address=game.address;
+		auto address=joinedAddress=game.address;
 		mainMenuReturnTo="magj";
 		openMainMenuDialog("iojG");
 		lanGames.close(); // (the connection to the game does not need it)
@@ -3858,6 +3899,8 @@ final class SacScene: Scene{
 		foreach(ref element;forms[$-1].elements.data){
 			switch(element.id){
 				case "~cwl": element.checked=options.customCampaignWarlords; break;
+				case "~clb": element.checked=options.customCampaignLobby||options.customCampaignMultiplayer; break;
+				case "~cmp": element.checked=options.customCampaignMultiplayer; break;
 				default: break;
 			}
 		}
@@ -3867,14 +3910,28 @@ final class SacScene: Scene{
 			if(element.id!=id) continue;
 			switch(id){
 				case "~cwl": options.customCampaignWarlords=element.checked; break;
+				case "~clb": // (no multiplayer lobby without a lobby)
+					options.customCampaignLobby=element.checked;
+					if(!element.checked) options.customCampaignMultiplayer=false;
+					break;
+				case "~cmp":
+					options.customCampaignMultiplayer=element.checked;
+					if(element.checked) options.customCampaignLobby=true;
+					break;
 				default: break;
 			}
+		}
+		foreach(ref element;forms[$-1].elements.data){
+			if(element.id=="~clb") element.checked=options.customCampaignLobby;
+			if(element.id=="~cmp") element.checked=options.customCampaignMultiplayer;
 		}
 	}
 	CampaignRules campaignRules(bool custom){
 		CampaignRules rules;
 		if(!custom) return rules; // (the original campaign as in the original)
 		rules.warlords=options.customCampaignWarlords;
+		rules.multiplayer=options.customCampaignMultiplayer;
+		rules.lobby=options.customCampaignLobby||rules.multiplayer;
 		return rules;
 	}
 	void openRosterForm(string campaign,RosterMode mode,string selected=null){
@@ -6342,7 +6399,7 @@ final class SacScene: Scene{
 		return controller&&controller.controlledSide!=-1&&!controller.playback&&!options.observer;
 	}
 	void openEndForm(bool victory){
-		bool network=controller&&controller.network;
+		bool network=controller&&controller.network&&!campaignActive; // (campaign: with Restart, also if others play, see campaignRepeats)
 		closeTriggerAskForm();
 		triggerAskFormOpen=false;
 		forms.length=0;
@@ -6374,11 +6431,20 @@ final class SacScene: Scene{
 	void endFormElementClicked(char[4] id){
 		if(endFormAction!="\0\0\0\0") return;
 		switch(id){
-			case "__ko","ttsr": endFormAction=id; break;
+			case "__ko": // (another player in a mission of a campaign waits for the next one, Exit in the game menu leaves)
+				if(campaignGuest&&mainMenuActions.leaveGame) waitForNextMission();
+				else endFormAction=id;
+				break;
+			case "ttsr": endFormAction=id; break;
 			case "vsbo": observeAfterDefeat(); break;
 			case "lcnc": closeEndForm(); break; // resume (after a victory)
 			default: break;
 		}
+	}
+	void waitForNextMission(){
+		closeEndForm();
+		if(followCampaign()) return;
+		controller.network.sidechannelChatMessage(ChatMessageType.network,translated("Campaign"),translated("Waiting for the next mission..."),controller); // (only shown here)
 	}
 	// Observe (losn): the player keeps watching the game, everybody is told (plob, "<name> is now observing.")
 	// (sent as observer chat, outside of the game state: the host checks it and puts in the name of the player)
@@ -6406,7 +6472,10 @@ final class SacScene: Scene{
 		auto action=endFormAction;
 		endFormAction=0;
 		if(action=="ttsr"){
-			restartGame();
+			if(mainMenuActions.campaignHasLobby&&mainMenuActions.campaignHasLobby()){
+				campaignRepeats=true;
+				leaveGame();
+			}else restartGame();
 			return;
 		}
 		campaignContinues=missionWon();

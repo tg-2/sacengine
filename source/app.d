@@ -769,7 +769,7 @@ int run(string[] args){
 			if(newLobby.network) newLobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
 			return !finished;
 		});
-		B.setRestartGame(()=>lobby.canRestart(),(){
+		B.setRestartGame(()=>lobby.canRestart()||lobby.campaign&&lobby.data.campaign,(){ // (campaign with a lobby: see campaignRepeat)
 			numGames++;
 			lobby.restart(options,nextRecordingFilename());
 		});
@@ -857,6 +857,11 @@ int run(string[] args){
 			campaignOptions.map=campaignMap;
 			campaignMap=null;
 			campaignOptions.gameMode=GameMode.scenario;
+			// (a lobby before every mission: the player of the campaign hosts it if others can join, it has a slot for each wizard of the map)
+			campaignOptions.lobby=options.lobby||campaign.rules.lobby;
+			campaignOptions.host=campaign.rules.lobby&&campaign.rules.multiplayer;
+			campaignOptions.numSlots=1;
+			campaignOptions.slot=0;
 			campaignOptions.name=displayName(campaign.saved.wiz.name);
 			writeln("campaign: ",campaign.name,", wizard ",campaignOptions.name,", level ",campaign.saved.wiz.campaignLevel,", map ",campaignOptions.map,campaign.rules.warlords?", Warlord bot":"");
 			auto campaignLobby=makeLobby!B(campaignOptions);
@@ -923,6 +928,11 @@ int run(string[] args){
 			campaignResult: (MissionResult result){
 				if(!campaign||!lobby||!lobby.gameState) return;
 				campaign.endMission(result,campaign.finishedWizard(lobby.wizId,lobby.gameState.current));
+			},
+			campaignHasLobby: ()=>campaign&&lobby&&lobby.campaign&&lobby.data.campaign,
+			campaignRepeat: (){ // (after a defeat, Restart if the mission has a lobby: back to it)
+				if(campaign) campaignMap=campaign.repeatMission();
+				return !!campaignMap;
 			},
 			campaignNext: (int choice,string filename){
 				if(!campaign) return false;

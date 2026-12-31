@@ -53,6 +53,8 @@ Campaign loadCampaignNamed(const(char)[] name){
 // how a campaign is played (chosen in the Campaign Options for custom campaigns, see campaignoptions.d)
 struct CampaignRules{
 	bool warlords=false; // the Warlord bot plays the enemy wizards
+	bool lobby=false; // a lobby opens before every mission
+	bool multiplayer=false; // other players can join this lobby and play the other wizards of the map (see campaignSlots)
 }
 
 final class CampaignSession{
@@ -105,6 +107,8 @@ final class CampaignSession{
 	void endMission(MissionResult result,lazy Wiz finished){
 		saved.wiz=result==MissionResult.victory?finished:atStart;
 	}
+	// the same mission from its start, after endMission with a defeat (Restart in the defeat form if the mission has a lobby)
+	string repeatMission(){ return mission; }
 	// next map after endMission (0x49ef20, 0x49ea70), null: end of the campaign
 	string nextMission(int choice,const(char)[] filename){
 		auto level=saved.wiz.campaignLevel;
@@ -134,6 +138,45 @@ bool customSpellbooksAvailable(){
 
 import state, sacmap, sacspell, nttData, stats;
 import sids: singlePlayerSide;
+
+// The slots in the lobby of a mission: the player of the campaign, then the other wizards of the map (one for each side), first those
+// that are hostile to the player. In the game, whoever has such a slot controls the wizard that the map places, with its level, souls
+// and spells, instead of the computer. Wizards that only appear in scenes have no slot: their sides are not played by the computer,
+// or they are not on the minimap (e.g. Abraxus in PE02, Shakti in PE03). Many missions have no other wizard (e.g. all of the first level).
+struct CampaignSlot{
+	int side=-1;
+	string name; // (of the wizard, for the player of the campaign: null)
+	God god;
+	int team=-1; // (as shown in the lobby: 0: the player and allies, 1: enemies, -1: neutral)
+}
+CampaignSlot[] campaignSlots(string map){
+	import lobby: readMapSides;
+	import ntts: NTTs, Flags;
+	import sids: Side, PlayerAssignment;
+	import std.algorithm: sort, canFind, SwapStrategy;
+	Side[] sides;
+	NTTs entities;
+	readMapSides(map,sides,entities);
+	auto player=singlePlayerSide(sides);
+	enforce(player!=-1,"campaign: the map has no side for the player");
+	uint allies=0, enemies=0, computers=0;
+	foreach(ref side;sides){
+		if(side.id==player) allies=side.allies, enemies=side.enemies;
+		if(side.assignment&PlayerAssignment.aiSide) computers|=1u<<side.id;
+	}
+	CampaignSlot[] result;
+	foreach(ref wizard;entities.wizards){
+		if(wizard.side>=neutralSide||wizard.side==player||!(computers&1u<<wizard.side)||wizard.flags&(Flags.corpse|Flags.notOnMinimap)) continue;
+		if(result.canFind!(slot=>slot.side==wizard.side)) continue;
+		string name="Wizard";
+		foreach(ref known;campaignWizards) if(known.tag==wizard.tag) name=known.name;
+		auto team=allies&1u<<wizard.side?0:enemies&1u<<wizard.side?1:-1;
+		result~=CampaignSlot(cast(int)wizard.side,name,wizard.allegiance<=God.max?wizard.allegiance:God.none,team);
+	}
+	static int order(int team){ return team==1?0:team==-1?1:2; }
+	result.sort!((a,b)=>order(a.team)<order(b.team),SwapStrategy.stable);
+	return CampaignSlot(player,null,God.none,0)~result;
+}
 
 // the game initialization of a mission (single player: the wizard of the first slot is the saved one)
 void initCampaignGame(B)(CampaignSession session,SacMap!B map,ref GameInit!B gameInit){
