@@ -1279,8 +1279,14 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Gam
 
 void serialize(alias sink)(ref Target target){ serializeStruct!sink(target); }
 void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Target)){ deserializeStruct(result,state,data); }
-void serialize(alias sink,B)(ref Command!B command){ serializeStruct!sink(command); }
-void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Command!B)){ deserializeStruct(result,state,data); }
+void serialize(alias sink,B)(ref Command!B command){
+	serializeStruct!(sink,["speechDurations"])(command);
+	if(command.type==CommandType.setSpeechDurations) serialize!sink(command.speechDurations);
+}
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Command!B)){
+	deserializeStruct!(["speechDurations"])(result,state,data);
+	if(result.type==CommandType.setSpeechDurations) deserialize(result.speechDurations,state,data);
+}
 
 import sids;
 void serialize(alias sink)(ref Side side){ serializeStruct!sink(side); }

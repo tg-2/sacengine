@@ -31,6 +31,8 @@ bool isValidCommand(B)(ref Command!B command){
 	// TODO: defend comprehensively
 	return CommandType.min<=command.type&&command.type<=CommandType.max;
 }
+// the players of a network game can have different languages, therefore it always uses the durations of its GameInit
+bool isNetworkCommand(CommandType type)nothrow{ return type!=CommandType.setSpeechDurations; }
 bool isCommandWithRaw(CommandType type)nothrow{
 	final switch(type) with(CommandType){
 		case none: return false;
@@ -43,14 +45,15 @@ bool isCommandWithRaw(CommandType type)nothrow{
 		case dropSoul: return false;
 		case surrender: return false;
 		case chatMessage: return true;
+		case setSpeechDurations: return false; // (never sent, see isNetworkCommand)
 	}
 }
 
 Command!B fromNetworkImpl(B)(NetworkCommand networkCommand){
 	Command!B command;
-	static assert(networkCommand.tupleof.length==command.tupleof.length-1);
-	static assert(__traits(identifier,command.tupleof[$-1])=="chatMessage");
-	static foreach(i;0..command.tupleof.length-1){
+	static assert(networkCommand.tupleof.length==command.tupleof.length-2);
+	static assert(__traits(identifier,command.tupleof[$-2])=="speechDurations"&&__traits(identifier,command.tupleof[$-1])=="chatMessage");
+	static foreach(i;0..command.tupleof.length-2){
 		static assert(__traits(identifier,command.tupleof[i])==__traits(identifier,networkCommand.tupleof[i]));
 		static if(is(typeof(command.tupleof[i])==SacSpell!B)){
 			command.tupleof[i]=networkCommand.tupleof[i]!="\0\0\0\0"?SacSpell!B.get(networkCommand.tupleof[i]):null;
@@ -60,7 +63,7 @@ Command!B fromNetworkImpl(B)(NetworkCommand networkCommand){
 }
 
 Command!B fromNetwork(B)(NetworkCommand networkCommand){
-	enforce(!isCommandWithRaw(networkCommand.type));
+	enforce(!isCommandWithRaw(networkCommand.type)&&isNetworkCommand(networkCommand.type));
 	auto command=fromNetworkImpl!B(networkCommand);
 	if(isValidCommand(command)) return command;
 	return Command!B.init;
@@ -81,12 +84,12 @@ Command!B fromNetworkRaw(B)(NetworkCommand networkCommand,scope ubyte[] rawData)
 }
 
 NetworkCommand toNetwork(B)(ref Command!B command)in{
-	assert(isValidCommand(command));
+	assert(isValidCommand(command)&&isNetworkCommand(command.type));
 }do{
 	NetworkCommand networkCommand;
-	static assert(networkCommand.tupleof.length==command.tupleof.length-1);
-	static assert(__traits(identifier,command.tupleof[$-1])=="chatMessage");
-	static foreach(i;0..command.tupleof.length-1){
+	static assert(networkCommand.tupleof.length==command.tupleof.length-2);
+	static assert(__traits(identifier,command.tupleof[$-2])=="speechDurations"&&__traits(identifier,command.tupleof[$-1])=="chatMessage");
+	static foreach(i;0..command.tupleof.length-2){
 		static assert(__traits(identifier,command.tupleof[i])==__traits(identifier,networkCommand.tupleof[i]));
 		static if(is(typeof(command.tupleof[i])==SacSpell!B)){
 			networkCommand.tupleof[i]=command.tupleof[i]?command.tupleof[i].tag:"\0\0\0\0";

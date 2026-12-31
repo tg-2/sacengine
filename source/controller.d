@@ -7,6 +7,7 @@ import std.datetime.stopwatch, std.conv;
 import core.time;
 import util: Array;
 import state, network, recording_, playerview;
+import maplanguage: SpeechDurations, localizedSpeechDurations;
 import frameprof;
 
 struct GameTimer{
@@ -293,7 +294,7 @@ final class Controller(B){
 		}
 		if(network&&!network.playing) return;
 		if(!isControllingSide(command.side)){
-			if(network||command.type!=CommandType.triggerResponse) return;
+			if(network||!command.type.among(CommandType.triggerResponse,CommandType.setSpeechDurations)) return;
 		}
 		command.id=++commandId;
 		auto frame=max(state.committedFrame,currentFrame); // TODO: why max needed?
@@ -303,6 +304,19 @@ final class Controller(B){
 		if(recording) recording.addCommand(frame,command);
 		if(network && command.type==CommandType.surrender)
 			updateNetworkOnSurrender(command.side);
+	}
+	// Games without a network: speeches take as long as in the language that is shown and heard. The language was changed (or the
+	// game is continued in another one than before): the new durations are part of the game, so they are set by a command, which is
+	// also in recordings (see trig_state.setSpeechDurations).
+	private bool speechDurationsRequested=false;
+	private SpeechDurations requestedSpeechDurations; // (the last ones, the command may not have been applied yet)
+	void updateSpeechDurations(){
+		if(network||playback||!hasStarted) return; // (network games and replays: the durations of the game, whatever the language is)
+		auto durations=localizedSpeechDurations(state.current.map.mapFolder);
+		if(durations==(speechDurationsRequested?requestedSpeechDurations:state.current.trig.speechDurations)) return;
+		speechDurationsRequested=true;
+		requestedSpeechDurations=durations;
+		addCommand(Command!B(controlledSide,durations));
 	}
 	void addCommand(Command!B command,CommandQueueing queueing){
 		command.queueing=queueing;

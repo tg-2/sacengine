@@ -125,7 +125,8 @@ string shownVariableName(string mapFolder,size_t index,string[] names){
 
 // How long speeches take depends on the voices, or on the length of the text without a voice. The durations are part of the game: all
 // players have to use the same ones, and a recording the ones of the game. By default, they are the ones of the map in maps/. In games
-// for one player they are the ones that fit what is shown and heard, see GameInit.speechDurations.
+// for one player they are the ones that fit what is shown and heard, see GameInit.speechDurations, and are changed together with the
+// language, see Controller.updateSpeechDurations.
 struct SpeechDuration{
 	char[4] tag;
 	int duration;
