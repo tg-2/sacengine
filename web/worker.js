@@ -19,7 +19,8 @@ const web = {
 	quit() { running = false; flushSound(); post("quit"); },
 	ws_connect(p, n, port) {
 		const host = new TextDecoder().decode(new Uint8Array(memory().buffer).slice(p >>> 0, (p >>> 0) + n));
-		const url = socketURL ? socketURL.replace("{host}", host).replace("{port}", port) : `${self.location.protocol === "https:" ? "wss" : "ws"}://${host}:${port}/`;
+		const secure = self.location.protocol === "https:" || port === 443; // port 443 (e.g. an HTTPS tunnel) needs wss even if the page is on http:
+		const url = socketURL ? socketURL.replace("{host}", host).replace("{port}", port) : `${secure ? "wss" : "ws"}://${host}:${port}/`;
 		try {
 			const s = new WebSocket(url, "binary"), o = { socket: s, received: [], state: 0 }; s.binaryType = "arraybuffer";
 			s.onopen = () => { o.state = 1; }; s.onclose = s.onerror = () => { o.state = 2; }; s.onmessage = e => { if (e.data.byteLength) o.received.push(new Uint8Array(e.data)); };

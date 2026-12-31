@@ -117,14 +117,28 @@ struct ServerLogin{
 	KeyPair keys;
 	string serverKeysFile; // (the key of a server is saved at the first connection, afterwards the server must have it)
 	string ticket; // (for the connection of a game)
-	static ServerLogin parse(string address,bool useZerotier,KeyPair keys,string serverKeysFile){ // address: host or host:port
-		ServerLogin login={host: address, useZerotier: useZerotier, keys: keys, serverKeysFile: serverKeysFile};
-		auto parts=address.findSplit(":");
+	static ServerLogin parse(string address,bool useZerotier,KeyPair keys,string serverKeysFile){ // address: host, host:port or http(s):// / ws(s):// URL
+		import std.string: strip, indexOf;
+		ServerLogin login={host: address.strip, useZerotier: useZerotier, keys: keys, serverKeysFile: serverKeysFile};
+		string rest=login.host;
+		auto schemeEnd=rest.indexOf("://");
+		if(schemeEnd>0){
+			auto scheme=rest[0..schemeEnd];
+			rest=rest[schemeEnd+3..$];
+			if(scheme=="https"||scheme=="wss") login.port=443;
+			else if(scheme=="http"||scheme=="ws") login.port=80;
+			else throw new Exception("bad server address "~address);
+		}
+		auto slash=rest.indexOf("/");
+		if(slash>=0) rest=rest[0..slash]; // a trailing path of a URL is not part of the address
+		login.host=rest;
+		auto parts=rest.findSplit(":");
 		if(parts[1].length){
 			login.host=parts[0];
 			try login.port=parts[2].to!ushort;
 			catch(ConvException) throw new Exception("bad server address "~address);
 		}
+		if(!login.host.length) throw new Exception("bad server address "~address);
 		return login;
 	}
 	bool acceptServer(ref const Key key){
