@@ -4838,6 +4838,8 @@ struct Renderer(B){
 		auto position=Vector3f(-34.0f*info.hudScaling,0.5f*(info.height-scaling.y),0);
 		material.backend.setTransformationScaled(position, Quaternionf.identity(), scaling, rc);
 		selectionRoster.render(rc);
+		B.hudMaterialBackend.bind(null,rc);
+		scope(exit) B.hudMaterialBackend.unbind(null,rc);
 		int i=0; // idiotic deprecation of foreach(int i,x;selection)
 		foreach(x;renderedSelection.creatureIds){
 			scope(success) i++;
