@@ -80,6 +80,8 @@ final class WebSocket{
 	private void* curl;
 	private Array!ubyte incoming, outgoing, fragments;
 	private size_t incomingIndex, outgoingIndex;
+	private ubyte[1<<14] chunk; // (taken from outgoing, being sent, see flush)
+	private size_t chunkIndex, chunkLength;
 	private bool open=true, established=false;
 	private string expected; // (Sec-WebSocket-Accept)
 	private MonoTime deadline;
@@ -133,7 +135,7 @@ final class WebSocket{
 		curl=null;
 		// release manual buffers right away (GC may be disabled while playing)
 		incoming=Array!ubyte.init; outgoing=Array!ubyte.init; fragments=Array!ubyte.init;
-		incomingIndex=0; outgoingIndex=0;
+		incomingIndex=0; outgoingIndex=0; chunkIndex=0; chunkLength=0;
 	}
 	void close(int code,string reason){ // (tells the server)
 		if(!open) return;
@@ -142,7 +144,7 @@ final class WebSocket{
 		close(reason);
 	}
 	bool handshakeDone(){ return established&&open; }
-	size_t pendingSendBytes(){ return outgoing.length-outgoingIndex; }
+	size_t pendingSendBytes(){ return outgoing.length-outgoingIndex+chunkLength-chunkIndex; }
 	void send(string message){ frame(1,cast(const(ubyte)[])message); }
 	void sendBinary(const(ubyte)[] data){ frame(2,data); }
 	private void frame(ubyte opcode,const(ubyte)[] data){
@@ -162,17 +164,25 @@ final class WebSocket{
 	}
 	private void flush(){
 		compactBuf(outgoing,outgoingIndex);
-		while(open&&outgoingIndex<outgoing.length){
+		while(open){
+			// with TLS, a write that was not possible yet has to be repeated with the same data at the same address (otherwise
+			// OpenSSL fails with "bad write retry"), but outgoing grows and moves meanwhile
+			if(chunkIndex==chunkLength){
+				chunkIndex=0;
+				chunkLength=min(chunk.length,outgoing.length-outgoingIndex);
+				if(!chunkLength) return;
+				chunk[0..chunkLength]=outgoing.data[outgoingIndex..outgoingIndex+chunkLength];
+				outgoingIndex+=chunkLength;
+				compactBuf(outgoing,outgoingIndex);
+			}
 			size_t sent=0;
-			auto rem=outgoing.data[outgoingIndex..$];
-			auto result=Curl.get().easy_send(curl,rem.ptr,rem.length,&sent);
+			auto result=Curl.get().easy_send(curl,&chunk[chunkIndex],chunkLength-chunkIndex,&sent);
 			if(result==Curl.again) return;
 			if(result!=Curl.ok){
 				close("connection lost");
 				return;
 			}
-			outgoingIndex+=sent;
-			compactBuf(outgoing,outgoingIndex);
+			chunkIndex+=sent;
 		}
 	}
 	// calls the delegate for each message that has arrived
