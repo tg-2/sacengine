@@ -299,7 +299,19 @@
 		} catch (e) { setStatus(String(e && e.message || e), true); }
 	};
 
+	const setup = $("setup"); // main.js hides #setup as soon as loading starts and unhides it when the game quits (or fails)
+	function syncVisibility(refresh) {
+		const hide = panel.hidden || !!(setup && setup.hidden);
+		box.hidden = hide;
+		archivePanel.hidden = hide; // the zip backup/restore panel belongs to the browser section
+		if (!hide && refresh) render(); // reload from IndexedDB once the game closes, in case it wrote files
+	}
+	syncVisibility(false);
 	render();
-	// The panel is unhidden when the game quits (or fails): reload from IndexedDB in case the engine wrote files.
-	if (typeof MutationObserver !== "undefined") new MutationObserver(() => { if (!panel.hidden) render(); }).observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+	// Hidden while loading (#setup hidden) and running (#panel hidden); shown again once the game closes.
+	if (typeof MutationObserver !== "undefined") {
+		const observer = new MutationObserver(() => syncVisibility(true));
+		observer.observe(panel, { attributes: true, attributeFilter: ["hidden"] });
+		if (setup) observer.observe(setup, { attributes: true, attributeFilter: ["hidden"] });
+	}
 })();
