@@ -266,8 +266,6 @@ struct Settings{
 	SideType botOnDrop=SideType.human; // without pauseOnDrop: this bot plays for a player who has dropped until it is back (human: nobody does)
 	bool refuseGreenSouls=false;
 	bool randomGod=false; // god chosen at random when the game starts (network games)
-	// (remember to update Network!B.initSlots)
-	// TODO: automate
 }
 
 // command line name of an option: the member name with "-" before capital letters, without "enable" (e.g. enableMusic: --music)

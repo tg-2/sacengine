@@ -198,6 +198,16 @@ struct LobbySettings{
 		mapCreatures=mapSouls=true;
 		customSpellbooks=false;
 	}
+	// the settings of a game that is continued from a recording, so that the lobby shows them
+	void continueGame(B)(ref GameInit!B gameInit){
+		level=minLevel=maxLevel=souls=-1; // (every wizard has its own)
+		xpRate=-1.0f;
+		static foreach(setting;["gameMode","gameModeParam","friendlyFire","collectAlliedSouls","alwaysGib","mapCreatures","mapSouls",
+		                        "alliedVision","revealBlueSouls","botDamageFactor","friendlyDamageFactor","gibChance"])
+			mixin(setting~"=gameInit."~setting~";");
+		shuffleAltars=shuffleSides=shuffleSlots=randomGods=false;
+		customSpellbooks=false;
+	}
 	void persist(ref Options options){
 		options.gameMode=gameMode;
 		options.gameModeParam=gameModeParam;
@@ -240,9 +250,14 @@ struct LobbyData{
 	// campaign, who is the host and stays there, the others are the other wizards of the map (see campaign.campaignSlots): each belongs
 	// to a computer player until another player takes it
 	Array!int campaignSides;
+	// lobby of a game that is continued from a recording: the frame where it continues (otherwise -1). Each slot of the game is a wizard of
+	// the recording, whoever has the slot plays it from now on. Open slots wait for the player who had the wizard (shown in the slot),
+	// nobody plays wizards in closed slots, and the slots of wizards who are out of the game are locked
+	int continuedFrame=-1;
 	enum chatMessageLimit=512;
 
 	bool campaign()const{ return campaignSides.length!=0; }
+	bool continued()const{ return continuedFrame!=-1; }
 	bool campaignComputer(size_t slot)const{ return campaign&&0<slot&&slot<min(gameSlots,slots.length)&&slots[slot].type==LobbySlotType.computer; }
 
 	int slotOf(int player)const{
@@ -268,7 +283,7 @@ struct LobbyData{
 			}
 		}
 		foreach(i,ref slot;slots.data){
-			if(slot.type==LobbySlotType.computer&&(locked(i)||campaign&&i>=gameSlots)) slot=LobbySlot.init;
+			if(slot.type==LobbySlotType.computer&&(locked(i)||(campaign||continued)&&i>=gameSlots)) slot=LobbySlot.init;
 			if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
 			if(!settings.observers&&i<gameSlots) slot.observer=false;
 			if(!settings.customSpellbooks&&slot.god==God.none) slot.god=randomGod;
@@ -399,6 +414,17 @@ struct LobbyData{
 				default: break;
 			}
 		}
+		if(continued){ // (the recording gives the map, teams, gods and settings)
+			switch(action.type) with(LobbyActionType){
+				case nextGod,nextTeam,setSettings,setTeams,setMap: return false;
+				case nextSlotType: if(locked(action.slot)) return false; break;
+				case takeSlot: // (also observers take the wizard of a computer player)
+					if(own==-1||action.slot<0||action.slot>=slots.length||action.slot==own||locked(action.slot)) return false;
+					return host||slots[action.slot].type.among(LobbySlotType.open,LobbySlotType.computer);
+				case swapSlots: if(locked(action.slot)||locked(action.otherSlot)) return false; break;
+				default: break;
+			}
+		}
 		final switch(action.type) with(LobbyActionType){
 			case nextGod,nextTeam,toggleReady,takeSlot,nextSlotType,boot:
 				if(action.slot<0||action.slot>=slots.length) return false;
@@ -460,7 +486,15 @@ struct LobbyData{
 				slot.notReady=!slot.notReady;
 				if(slot.notReady) slot.ready=false;
 				break;
-			case takeSlot: swap(slots[slotOf(player)],slots[action.slot]); break;
+			case takeSlot:
+				auto own=slotOf(player);
+				swap(slots[own],slots[action.slot]);
+				if(continued){ // (the wizards stay in their slots)
+					swap(slots[own].god,slots[action.slot].god);
+					swap(slots[own].team,slots[action.slot].team);
+					if(action.slot<gameSlots) slots[action.slot].observer=false;
+				}
+				break;
 			case swapSlots:
 				auto a=&slots[action.slot], b=&slots[action.otherSlot];
 				swap(*a,*b);
@@ -546,6 +580,13 @@ God lobbyGod(ref Settings settings){
 	if(settings.randomGod) return randomGod;
 	foreach(god;God.persephone..God.max+1)
 		if(settings.spellbook==defaultSpells[god]) return cast(God)god;
+	return God.none;
+}
+
+// god whose spells the spellbook has (God.none: of several gods)
+God spellbookGod(B)(ref Spellbook!B spellbook){
+	foreach(god;God.persephone..God.max+1)
+		if(spellbook.spells.data.all!((ref info)=>defaultSpells[god].canFind!((ref spec)=>spec.tag==info.spell.tag))) return cast(God)god;
 	return God.none;
 }
 
@@ -1110,7 +1151,7 @@ class Lobby(B){
 			frame=max(0,to!int(toContinue.commands.length)-1);
 			options.continueFrame=frame;
 		}
-		options.map=toContinue.mapName;
+		options.map=toContinue.map.path; // (the file that was found for the map of the recording)
 		if(network) network.hostSettings=options.settings;
 		options.numSlots=to!int(toContinue.gameInit.slots.length);
 		map=toContinue.map;
@@ -1118,47 +1159,6 @@ class Lobby(B){
 		proximity=toContinue.proximity;
 		pathFinder=toContinue.pathFinder;
 		triggers=toContinue.triggers;
-		bool isPlayer(int i){
-			auto numSlots=toContinue.gameInit.slots.length;
-			if(!(0<=i&&i<numSlots)) return false;
-			final switch(toContinue.gameInit.slots[i].sideType) with(SideType){
-				case neutral: return false;
-				case human: return true;
-				case shinyBot,warlordBot: return false;
-			}
-		}
-		string playerName(int i){
-			auto wizardIndex=toContinue.gameInit.slots[i].wizardIndex;
-			if(0<=wizardIndex&&wizardIndex<toContinue.gameInit.wizards.length)
-				return toContinue.gameInit.wizards[wizardIndex].name;
-			return null;
-		}
-		if(network){
-			assert(state==LobbyState.connected);
-			static struct SlotData{
-				int slot;
-				string name;
-				int committedFrame;
-			}
-			SlotData toSlotData(int i){ return SlotData(i,playerName(i),frame); }
-			assert(network.players.length==1);
-			network.players[network.me].committedFrame=frame;
-			network.initSlots(iota(options.numSlots).filter!isPlayer.map!toSlotData.array);
-		}else{
-			assert(state==LobbyState.offline);
-			if(slot!=-1&&!options.slotGiven){ // (as in a network game, see Network.initSlots)
-				bool isOwn(int i){
-					if(!isPlayer(i)) return false;
-					auto info=&toContinue.gameInit.slots[i];
-					if(info.wizardIndex==-1&&info.mapSide==-1) return false; // (no wizard in this slot)
-					auto name=playerName(i);
-					return (name.length?name:info.mapName)==options.name;
-				}
-				auto own=iota(options.numSlots).filter!isOwn;
-				if(!own.empty) slot=own.front;
-				else writeln("continue: no player '",options.name,"' in the recording, using slot ",slot," (see --name and --slot)");
-			}
-		}
 		options.mapHash=map.crc32;
 	}
 
@@ -1259,8 +1259,8 @@ class Lobby(B){
 
 	// network game: the host only reads the map file (for its hash and to send it to other players), the map is loaded when the game starts
 	void hashMap(ref Options options){
+		options.mapHash=mapFileHash(options.map,&mapData);
 		if(map) options.mapHash=map.crc32; // (continued game)
-		else options.mapHash=mapFileHash(options.map,&mapData);
 	}
 
 	void initMapSettings(ref Options options){
@@ -1303,51 +1303,89 @@ class Lobby(B){
 		if(state==LobbyState.offline) state=LobbyState.readyToLoad;
 	}
 
-	bool loadGame(bool lastLoad,ref Options options)in{
+	void initState(){
+		if(gameState) return;
+		loadingPhase(0.4f,0.5f);
+		if(!sides) sides=new Sides!B(map.sids);
+		if(!proximity) proximity=new Proximity!B();
+		if(!pathFinder) pathFinder=new PathFinder!B(map);
+		loadingStep(1,3);
+		if(!triggers) triggers=new Triggers!B(map.trig,map.ntts);
+		auto supportRollback=network !is null;
+		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,supportRollback);
+		loadingStep(2,3);
+		gameState.initMap();
+		loadingStep(3,3);
+	}
+	void initGameState(float phaseEnd=0.95f)in{
+		assert(!!gameState);
+	}do{
+		loadingStatus.initializingGame=true; // (the game screen is blacked out while the state is rebuilt)
+		scope(exit) loadingStatus.initializingGame=false;
+		gameState.rollback();
+		loadingPhase(0.5f,phaseEnd-0.1f);
+		gameState.initGame(gameInit);
+		loadingPhase(phaseEnd-0.1f,phaseEnd);
+		preloadAssets(gameState.current);
+	}
+	// simulates the game of a recording up to options.continueFrame
+	void simulateRecording(Recording!B recording,ref Options options){
+		playAudio=false;
+		scope(exit) playAudio=true;
+		if(options.quickContinue&&options.continueFrame>0){
+			ObjectState!B bestState=null;
+			foreach(state;recording.core.data[]){
+				if(state.frame>options.continueFrame) continue;
+				if(!bestState||bestState.frame<state.frame){
+					bestState=state;
+				}
+			}
+			if(bestState){
+				writeln("continue: keyframe found at frame ",bestState.frame);
+				gameState.replaceState(bestState);
+				gameState.rollback();
+			}else writeln("continue: replay does not contain a suitable key frame state, resimulating...");
+		}
+		bool afterStep(){
+			recording.report(gameState);
+			if(gameState.current.frame%1000==0){
+				writeln("continue: simulated ",gameState.current.frame," of ",options.continueFrame," frames");
+			}
+			if(!controller) loadingStep(gameState.committedFrame,options.continueFrame); // (the loading screen shows the progress)
+			else B.processEvents();
+			return false;
+		}
+		gameState.simulateCommittedTo!afterStep(options.continueFrame);
+		assert(options.continueFrame==-1||gameState.current.frame==options.continueFrame);
+	}
+
+	bool loadGame(ref Options options)in{
 		assert(!!map);
 		assert(state.among(LobbyState.readyToLoad,LobbyState.waitingForClients));
 	}do{
-		/+if(network.isHost){
-			network.load();
-		}else{
-			if(!network.loading&&network.players[network.me].status!=PlayerStatus.desynched) // desynched at start if late join
-				return false;
-		}+/
-		void initState(){
-			if(!gameState){
-				loadingPhase(0.4f,0.5f);
-				if(!sides) sides=new Sides!B(map.sids);
-				if(!proximity) proximity=new Proximity!B();
-				if(!pathFinder) pathFinder=new PathFinder!B(map);
-				loadingStep(1,3);
-				if(!triggers) triggers=new Triggers!B(map.trig,map.ntts);
-				auto supportRollback=network !is null;
-				gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,supportRollback);
-				loadingStep(2,3);
-				gameState.initMap();
-				loadingStep(3,3);
-			}
-		}
-		if(!playback||network){
-			initMapSettings(options);
+		if(!playback){
+			if(!toContinue) initMapSettings(options);
 			if(network){
 				import serialize_;
 				if(network.isHost&&!gameInitReceived){
-					initState();
-					if(toContinue) gameInit=toContinue.gameInit;
-					else initializeGame(options);
+					if(toContinue) takeContinuedSeats(options);
+					else{
+						initState();
+						initializeGame(options);
+					}
 					gameInit.serialized(&network.initGame);
 				}else{
 					network.update(controller); // (may be null)
 					if(!network.hasGameInitData())
-						return lastLoad?false:!!gameState;
+						return false;
 					slot=network.slot; // (the host decides it with the game initialization)
 					initState();
 					scope gameInitData=network.gameInitData.data;
 					deserialize(gameInit,gameState.current,gameInitData);
 					if(!network.isHost) network.clearGameInitData(); // (host: for players who join later)
 				}
-			}else{
+			}else if(continuedGameLoaded) takeContinuedSeats(options);
+			else{
 				initState();
 				if(toContinue) gameInit=toContinue.gameInit;
 				else initializeGame(options);
@@ -1356,20 +1394,14 @@ class Lobby(B){
 		writeln("game id: ",gameIdString(gameInit.gameId));
 		if(options.refuseGreenSouls)
 			enforce(!gameInit.greenAllySouls||options.slot==-1,"attempted to initialize a game with green souls");
-		if((!playback||network)&&options.recordingFilename.length){
+		if(!playback&&options.recordingFilename.length){
 			if(!recording) recording=new Recording!B(options.map,map,sides,proximity,pathFinder,triggers);
 			recording.gameInit=gameInit;
 			recording.start=startState;
 			recording.logCore=options.logCore;
 			if(options.quickContinue) recording.logCore=max(recording.logCore,1);
 		}
-		loadingStatus.initializingGame=true; // (the game screen is blacked out while the state is rebuilt)
-		scope(exit) loadingStatus.initializingGame=false;
-		gameState.rollback();
-		loadingPhase(0.5f,0.85f);
-		gameState.initGame(gameInit);
-		loadingPhase(0.85f,0.95f);
-		preloadAssets(gameState.current);
+		if(!continuedGameLoaded) initGameState();
 		hasSlot=0<=slot&&slot<gameState.slots.length;
 		wizId=hasSlot?gameState.slots[slot].wizard:0;
 		initController(options);
@@ -1380,54 +1412,19 @@ class Lobby(B){
 		loadingStep(1,1);
 		loadingYield(true); // (draw the full bar, what follows does not return to the main loop)
 		if(toContinue){
-			gameState.commands=toContinue.commands;
-			assert(options.continueFrame+1==gameState.commands.length);
+			if(!continuedGameLoaded) gameState.commands=toContinue.commands;
 			if(toContinue.views){ // (the new recording also has what was before)
 				toContinue.views.truncate(options.continueFrame);
 				controller.views=toContinue.views;
 				if(recording) recording.views=controller.views;
 			}
 		}
-		if(toContinue||playback&&options.continueFrame){
-			playAudio=false;
-			auto recording=toContinue?toContinue:playback;
-			assert(!!recording);
-			if(options.quickContinue&&options.continueFrame>0||startState){
-				ObjectState!B bestState=startState;
-				if(options.quickContinue) foreach(state;recording.core.data[]){
-					if(state.frame>options.continueFrame) continue;
-					if(!bestState||bestState.frame<state.frame){
-						bestState=state;
-					}
-				}
-				if(bestState){
-					writeln("continue: keyframe found at frame ",bestState.frame);
-					gameState.replaceState(bestState);
-					gameState.rollback();
-				}else writeln("continue: replay does not contain a suitable key frame state, resimulating...");
-			}
-			bool afterStep(){
-				recording.report(gameState);
-				if(controller&&controller.replay) controller.replay.simulated(gameState.current);
-				if(gameState.current.frame%1000==0){
-					writeln("continue: simulated ",gameState.current.frame," of ",options.continueFrame," frames");
-				}
-				B.processEvents();
-				return false;
-			}
-			gameState.simulateCommittedTo!afterStep(options.continueFrame);
-			playAudio=true;
-			assert(options.continueFrame==-1||gameState.current.frame==options.continueFrame);
+		if(continuedGameLoaded){
 			if(network){
-				assert(network.isHost);
-				//foreach(i;network.connectedPlayerIds) if(i!=network.host) network.updateStatus(cast(int)i,PlayerStatus.desynched);
-				network.continueSynchAt(gameState.current.frame);
-				if(controller){
-					assert(network is controller.network);
-					controller.updateNetworkGameState();
-				}
+				network.continueSynchAt(gameState.committedFrame);
+				controller.updateNetworkGameState();
 			}
-		}
+		}else if(toContinue||playback&&options.continueFrame) simulateRecording(toContinue?toContinue:playback,options);
 		return true;
 	}
 
@@ -1467,74 +1464,17 @@ class Lobby(B){
 			}
 		}
 		//writeln(3);
-		if(!toContinue&&!playback&&state.among(LobbyState.offline,LobbyState.readyToLoad,LobbyState.waitingForClients))
+		if(!playback&&(!toContinue||lobbyShown(options))&&state.among(LobbyState.offline,LobbyState.readyToLoad,LobbyState.waitingForClients))
 			return waitForGameStart(options);
-		if(!network) loadMap(options);
-		assert(!!map||network); // (network game: map loaded when the game starts)
-		if(state==LobbyState.readyToLoad||state==LobbyState.waitingForClients){
-			if(state==LobbyState.readyToLoad||network){
-				bool reinitialize=!gameState||!network||network.pendingGameInit;
-				if(reinitialize){
-					if(!loadGame(false,options))
-						return false;
-				}
-				if(network&&network.isHost){
-					foreach(i;0..network.players.length){
-						if(network.players[i].status==PlayerStatus.pendingGameInit){
-							if(!reinitialize&&!network.players[i].allowedToControlState){
-								import serialize_;
-								gameInit.serialized((scope ubyte[] gameInitData)=>network.initGame(to!int(i), gameInitData));
-							}
-							network.updateStatus(to!int(i), PlayerStatus.readyToLoad);
-							with(network) if(controller){
-								auto message=players[i].allowedToControlState?"has joined the game.":"will observe.";
-								sidechannelChatMessage(ChatMessageType.network,players[i].settings.name,message,controller);
-							}
-						}
-					}
-				}
-				if(reinitialize){
-					B.setState(gameState);
-					if(hasSlot) B.setSlot(slot);
-					if(wizId) B.focusCamera(wizId,false);
-					else if(!B.scene.mouse.visible&&!B.scene.fpview.active) B.scene.fpview.active=true;
-				}
-			}
-			if(network){
-				if(toContinue){
-					network.pauseOnDropOnce=true;
-					network.updateStatus(PlayerStatus.readyToLoad);
-					state=LobbyState.readyToStart;
-				}else state=LobbyState.waitingForClients;
-			}else state=LobbyState.readyToStart;
-		}
-		//writeln(4);
-		if(state==LobbyState.waitingForClients){
-			assert(!!network);
-			network.update(controller); // (may be null)
-			//writeln(network.isHost," ",network.numReadyPlayers," ",(network.players[network.host].wantsToControlState)," ",options.numSlots," ",network.clientsReadyToLoad()," ",network.readyToLoad," ",network.pendingResynch);
-			if(network.lateJoining||network.pendingResynch){
-				initController(options);
-				controller.lateJoining=true;
-				state=LobbyState.readyToStart;
-			}else if(!network.readyToLoad){
-				if(!network.isHost) return false;
-				auto occupiedSlots=network.numReadyPlayers;
-				if(network.players[network.host].wantsToControlState)
-					occupiedSlots+=1;
-				occupiedSlots+=gameInit.slots.count!(slot=>slot.sideType.isBot);
-				if(occupiedSlots>=options.numSlots&&network.clientsReadyToLoad()){
-					network.acceptingNewConnections=false;
-					//network.stopListening();
-					loadGame(true,options);
-					network.updateStatus(PlayerStatus.readyToLoad);
-					assert(network.readyToLoad());
-					state=LobbyState.readyToStart;
-				}else return false;
-			}else{
-				if(!network.isHost) loadGame(true,options);
-				state=LobbyState.readyToStart;
-			}
+		assert(!network);
+		loadMap(options);
+		if(state==LobbyState.readyToLoad){
+			if(!loadGame(options)) return false;
+			B.setState(gameState);
+			if(hasSlot) B.setSlot(slot);
+			if(wizId) B.focusCamera(wizId,false);
+			else if(!B.scene.mouse.visible&&!B.scene.fpview.active) B.scene.fpview.active=true;
+			state=LobbyState.readyToStart;
 		}
 		return state==LobbyState.readyToStart;
 	}
@@ -1547,8 +1487,9 @@ class Lobby(B){
 	bool gameStarting=false, gameInitialized=false;
 	int me(){ return network?network.me:0; }
 	bool waitForGameStart(ref Options options)in{
-		assert(!toContinue&&!playback);
+		assert(!playback);
 	}do{
+		if(toContinue&&!continuedGameLoaded) loadContinuedGame(options);
 		if(network){
 			state=LobbyState.waitingForClients;
 			B.setLobbyNetwork(network,data.gameSlots?data.gameSlots:-1); // (players are shown while waiting)
@@ -1567,7 +1508,7 @@ class Lobby(B){
 				gameStarting=true;
 			}
 		}else{
-			lateJoining=network.lateJoining||network.pendingResynch;
+			lateJoining=network.lateJoining||network.pendingResynch||isDesynchedStatus(network.players[network.me].status);
 			auto hostStatus=network.players[network.host].status;
 			if(!lateJoining&&!(isConnectedStatus(hostStatus)&&hostStatus>=PlayerStatus.pendingGameInit)){
 				if(!gameStarting) followLobby(options);
@@ -1584,15 +1525,17 @@ class Lobby(B){
 			enforce(cast(int)map.crc32==options.mapHash,"map file changed");
 		}
 		if(!gameInitialized){
-			if(!loadGame(true,options)) // (host: sends the game initialization to the other players)
+			if(!loadGame(options)) // (host: sends the game initialization to the other players)
 				return false; // (waiting for the game initialization from the host)
 			gameInitialized=true;
 		}
 		if(network){
 			if(isHost){
+				// (continued game: the others get its state as after a desynchronization, before it starts)
+				auto loaded=toContinue?PlayerStatus.desynched:PlayerStatus.readyToLoad;
 				foreach(i,ref player;network.players.data)
 					if(i!=network.me&&player.status==PlayerStatus.pendingGameInit&&player.initialized) // (others join late, see Controller.updateNetwork)
-						network.updateStatus(to!int(i),PlayerStatus.readyToLoad);
+						network.updateStatus(to!int(i),loaded);
 				network.updateStatus(PlayerStatus.readyToLoad);
 			}else if(lateJoining){
 				initController(options);
@@ -1673,6 +1616,10 @@ class Lobby(B){
 	void initializeLobby(ref Options options)in{
 		assert(isHost&&!lobbyInitialized);
 	}do{
+		if(toContinue){
+			initializeContinuedLobby(options);
+			return;
+		}
 		if(campaign&&lobbyShown(options)){
 			campaignMissionSlots=campaignSlots(options.map);
 			options.numSlots=to!int(campaignMissionSlots.length);
@@ -1731,6 +1678,134 @@ class Lobby(B){
 		auto god=0<=wiz.level&&wiz.level<wiz.gods.length?wiz.gods[wiz.level]:0;
 		return god&&god<=God.max?cast(God)god:randomGod;
 	}
+	// Game that is continued from a recording (--continue, network game or with --lobby). The state at the frame where it continues is
+	// computed before the lobby opens: nobody has to wait for it at the start, and the lobby knows which wizards are still in the game
+	static struct ContinuedSeat{ // (by slot of the game)
+		bool available=false; // the wizard is still in the game
+		string name; // of the wizard
+		God god=God.none;
+		int team=-1;
+		SideType sideType=SideType.human;
+	}
+	ContinuedSeat[] continuedSeats;
+	bool continuedGameLoaded=false;
+	private string continuedMapFolder; // (for the loading screen)
+	private void loadContinuedGame(ref Options options)in{
+		assert(toContinue&&isHost&&!controller&&!continuedGameLoaded);
+	}do{
+		initState();
+		gameInit=toContinue.gameInit;
+		enum simulationStart=0.7f;
+		initGameState(simulationStart);
+		gameState.commands=toContinue.commands;
+		assert(options.continueFrame+1==gameState.commands.length);
+		loadingPhase(simulationStart,1.0f);
+		simulateRecording(toContinue,options);
+		auto current=gameState.current;
+		continuedSeats=new ContinuedSeat[](gameState.slots.length);
+		int numTeams=0;
+		foreach(i,ref seat;continuedSeats){
+			auto side=gameState.slots[i].controlledSide;
+			if(!(0<=side&&side<32)) continue;
+			seat.name=getSideName(side,current);
+			seat.sideType=current.sideType(side);
+			seat.available=!current.isDefeated(side)&&current.isValidTarget(gameState.slots[i].wizard,TargetType.creature);
+			if(auto wizard=current.getWizardForSide(side)) seat.god=spellbookGod(wizard.spellbook);
+			foreach(j,ref other;continuedSeats[0..i]){
+				auto otherSide=gameState.slots[j].controlledSide;
+				if(!(0<=otherSide&&otherSide<32)||current.getStance(side,otherSide)!=Stance.ally) continue;
+				if(other.team==-1) other.team=numTeams++;
+				seat.team=other.team;
+				break;
+			}
+		}
+		continuedMapFolder=loadingStatus.mapFolder;
+		loadingStatus=typeof(loadingStatus).init; // (the lobby instead of the loading screen)
+		continuedGameLoaded=true;
+	}
+	private void initializeContinuedLobby(ref Options options)in{
+		assert(continuedGameLoaded);
+	}do{
+		data.continuedFrame=options.continueFrame;
+		data.gameSlots=to!int(continuedSeats.length);
+		data.slots.length=data.gameSlots;
+		data.maxSlots=maxLobbySlots(data.gameSlots,options);
+		data.map.assign(options.map);
+		data.settings=LobbySettings(options,!!network);
+		data.settings.continueGame(gameInit);
+		foreach(i,ref seat;continuedSeats){
+			data.altars~=seat.available; // (the others are locked)
+			if(!seat.sideType.isBot) continue;
+			data.slots[i].type=LobbySlotType.computer;
+			data.slots[i].botType=seat.sideType;
+		}
+		updateContinuedSlots();
+		updatePlayers(options);
+		lobbyInitialized=true;
+	}
+	void updateContinuedSlots(){ // (the wizards stay in their slots, whoever plays them)
+		foreach(i,ref seat;continuedSeats){
+			auto slot=&data.slots[i];
+			if(slot.type!=LobbySlotType.human){
+				if(!seat.available&&slot.type!=LobbySlotType.closed) *slot=LobbySlot(LobbySlotType.closed);
+				// the player who had this wizard plays another one: no other wizard gets this name (computer players get a new one,
+				// anyone can join in an open slot)
+				bool taken=seat.available&&data.slots.data.any!((ref other)=>other.type==LobbySlotType.human&&other.name.data==seat.name);
+				if(!taken){
+					if(slot.name.data!=seat.name) slot.name.assign(seat.name);
+				}else if(slot.type!=LobbySlotType.computer||slot.name.data==seat.name) slot.name.length=0;
+			}
+			slot.god=seat.god;
+			slot.team=seat.team;
+		}
+	}
+	// slot of the wizard that this player had in the recording, if no other player has it (-1: none)
+	int continuedSeatOf(ref Settings settings){
+		if(!settings.name.length||settings.observer) return -1;
+		foreach(i,ref seat;continuedSeats)
+			if(seat.available&&seat.name==settings.name&&data.slots[i].type.among(LobbySlotType.open,LobbySlotType.computer)) return to!int(i);
+		return -1;
+	}
+	// the game continues with the players of the lobby. Who plays a wizard is a part of the game state, therefore the changes are commands
+	// (also in the new recording). They take one frame, because a resynchronization discards commands that were not applied yet
+	private void takeContinuedSeats(ref Options options)in{
+		assert(continuedGameLoaded&&isHost);
+	}do{
+		loadingStatus.mapFolder=continuedMapFolder;
+		auto frame=gameState.committedFrame;
+		bool changed=false;
+		void add(Command!B command,int id){
+			command.id=id;
+			gameState.addCommand(frame,command);
+			changed=true;
+		}
+		foreach(i,ref slot;data.slots.data){
+			bool seat=i<data.gameSlots&&continuedSeats[i].available;
+			if(!seat&&slot.type==LobbySlotType.human) slot.observer=true;
+			if(!seat) continue;
+			auto side=gameState.slots[i].controlledSide;
+			auto previous=continuedSeats[i].sideType;
+			bool human=slot.type==LobbySlotType.human&&!slot.observer;
+			auto type=slot.type==LobbySlotType.computer?slot.botType:human||previous.isBot?SideType.human:previous;
+			if(type!=previous) add(Command!B(side,type),int.max);
+			if((human||slot.type==LobbySlotType.computer)&&slot.name.length&&slot.name.data!=continuedSeats[i].name) add(Command!B(side,slot.name.data),int.max-1);
+		}
+		publish();
+		auto own=data.slotOf(me);
+		slot=own!=-1&&!data.slots[own].observer?own:-1;
+		if(changed){
+			playAudio=false;
+			gameState.simulateCommittedTo(frame+1);
+			playAudio=true;
+		}
+		if(!network) return;
+		foreach(i,ref seat;continuedSeats){
+			if(!seat.available||data.slots[i].type!=LobbySlotType.open) continue;
+			network.addAbsentPlayer(to!int(i),data.slots[i].name.data.idup); // (without a name: anyone can take the slot)
+			network.pauseOnDropOnce=true; // (also with --no-pause-on-drop: the game waits for these players)
+		}
+		foreach(i;0..to!int(network.players.length)) network.resetCommitted(i,gameState.committedFrame);
+	}
 	// players get a slot when they arrive (as they prefer, if possible) and free it when they leave
 	Array!bool inLobby; // (by player id)
 	Array!bool bootedPlayers; // (host: by player id, until they are disconnected)
@@ -1754,7 +1829,9 @@ class Lobby(B){
 				return;
 			}
 			if(slot==-1){
-				slot=data.addPlayer(player,settings.slot,settings.observer&&data.settings.observers);
+				auto seat=continuedSeatOf(settings);
+				if(seat!=-1) data.slots[seat]=LobbySlot.init; // (also if a computer player has it at the moment)
+				slot=data.addPlayer(player,seat!=-1?seat:settings.slot,settings.observer&&data.settings.observers);
 				if(slot==-1) return; // (no open slot)
 				data.slots[slot].god=lobbyGod(settings);
 				data.slots[slot].team=settings.team;
@@ -1773,6 +1850,7 @@ class Lobby(B){
 		}else update(me,options.settings,true,true,-1);
 		data.applyRules();
 		updateCampaignSlots();
+		updateContinuedSlots();
 	}
 	// computer players get a random name that no other player in the lobby has (unless they were named with --bot-names)
 	void nameComputers(){
@@ -1951,7 +2029,7 @@ class Lobby(B){
 			action=LobbyAction(LobbyActionType.chat,-1,move(proposal));
 			proposal=Array!char.init;
 			Array!char accepted;
-			if(settingCommand(action,accepted,options)!=1||givenByCampaign(action)) return false;
+			if(settingCommand(action,accepted,options)!=1||alreadyGiven(action)) return false;
 			say(playerName(me,options)," accepts ",accepted.data,".");
 			return true;
 		}
@@ -1959,7 +2037,7 @@ class Lobby(B){
 		final switch(settingCommand(action,effective,options)){
 			case 0: break;
 			case 1:
-				if(givenByCampaign(action)) return false;
+				if(alreadyGiven(action)) return false;
 				if(action.type==LobbyActionType.setSettings) say(playerName(me,options)," sets ",effective.data,"."); // (the others see what changed)
 				return true;
 			case -1: return false;
@@ -1971,9 +2049,9 @@ class Lobby(B){
 		return true;
 	}
 	// (host: the others propose it, then this is checked with /accept)
-	bool givenByCampaign(ref const LobbyAction action){
-		if(!data.campaign||!isHost||data.allowed(me,true,action)) return false;
-		B.lobbyChat(translated("This is given by the mission of the campaign."));
+	bool alreadyGiven(ref const LobbyAction action){
+		if(!(data.campaign||data.continued)||!isHost||data.allowed(me,true,action)) return false;
+		B.lobbyChat(translated(data.continued?"This is given by the recording.":"This is given by the mission of the campaign."));
 		return true;
 	}
 	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
@@ -2518,6 +2596,7 @@ class Lobby(B){
 			network.lobbyActions.length=0;
 		}
 		updateCampaignSlots(); // (after the actions)
+		updateContinuedSlots();
 		nameComputers();
 		if(network){
 			network.advertisedMap=options.map;

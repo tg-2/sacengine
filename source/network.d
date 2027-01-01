@@ -34,7 +34,8 @@ bool isValidCommand(B)(ref Command!B command){
 	return CommandType.min<=command.type&&command.type<=CommandType.max;
 }
 // the players of a network game can have different languages, therefore it always uses the durations of its GameInit
-bool isNetworkCommand(CommandType type)nothrow{ return type!=CommandType.setSpeechDurations; }
+// (the name of a wizard only changes before the game is sent to the players, see Lobby.takeContinuedSeats)
+bool isNetworkCommand(CommandType type)nothrow{ return !type.among(CommandType.setSpeechDurations,CommandType.setWizardName); }
 bool isCommandWithRaw(CommandType type)nothrow{
 	final switch(type) with(CommandType){
 		case none: return false;
@@ -47,7 +48,7 @@ bool isCommandWithRaw(CommandType type)nothrow{
 		case dropSoul: return false;
 		case surrender,setSideType: return false;
 		case chatMessage: return true;
-		case setSpeechDurations: return false; // (never sent, see isNetworkCommand)
+		case setSpeechDurations,setWizardName: return false; // (never sent, see isNetworkCommand)
 	}
 }
 
@@ -3835,47 +3836,26 @@ final class Network(B){
 		return true;
 	}
 
-	void initSlots(R)(R slotData)in{
-		assert(isHost&&players.length==1);
+	// a player who is not there, but has a slot of the game: it can take the slot as if it had dropped (see Lobby.takeContinuedSeats)
+	void addAbsentPlayer(int slot,string name)in{
+		assert(isHost);
 	}do{
-		assert(host==0);
-		players.length=slotData.length+1;
-		foreach(i,ref p;players.data[1..$]){
-			p.status=PlayerStatus.dropped;
-			p.settings.name=slotData[i].name;
-			p.settings.slot=slotData[i].slot;
-			p.slot=p.settings.slot;
-			p.committedFrame=slotData[i].committedFrame;
+		auto id=to!int(players.length);
+		foreach(i,ref player;players.data){ // (the player has left the lobby)
+			if(i==me||player.connection||player.slot!=-1||player.settings.name!=name) continue;
+			id=to!int(i);
+			break;
 		}
-		players[0].slot=-1;
-		Lreplace: foreach(replaceUnnamed;0..2){
-			foreach(i,ref p;players.data[1..$]){
-				if(canReplacePlayer(players[host],p,!!replaceUnnamed)){
-					auto hostCommit=hostSettings.commit;
-					auto hostMap=hostSettings.map;
-					auto hostMapHash=hostSettings.mapHash;
-					auto hostName=hostSettings.name;
-					auto hostPauseOnDrop=hostSettings.pauseOnDrop;
-					auto hostBotOnDrop=hostSettings.botOnDrop;
-					auto hostRefuseGreenSouls=hostSettings.refuseGreenSouls;
-					swap(hostSettings,p.settings);
-					hostSettings.commit=hostCommit;
-					hostSettings.map=hostMap;
-					hostSettings.mapHash=hostMapHash;
-					hostSettings.name=hostName;
-					hostSettings.pauseOnDrop=hostPauseOnDrop;
-					hostSettings.botOnDrop=hostBotOnDrop;
-					hostSettings.refuseGreenSouls=hostRefuseGreenSouls;
-					swap(players[host].slot,p.slot);
-					swap(p,players[$-1]);
-					players.length=players.length-1;
-					break Lreplace;
-				}
-			}
+		if(id==players.length){
+			Player player;
+			player.settings.name=name;
+			player.settings.commit=hostSettings.commit;
+			players~=player;
 		}
-		sort!"a.slot<b.slot"(players.data[1..$]);
-		hostSettings.slot=players[host].slot;
-		foreach(ref p;players.data[1..$]) p.settings.commit=hostSettings.commit;
+		players[id].status=PlayerStatus.dropped;
+		players[id].settings.observer=false;
+		players[id].settings.slot=players[id].slot=slot;
+		foreach(ref player;players.data) sendPlayerData(player.connection,id);
 	}
 	void sendMap(int i,scope ubyte[] mapData,PlayerStatus nextStatus)in{
 		assert(allowedToUpdateStatus(i,i,nextStatus));

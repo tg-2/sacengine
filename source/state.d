@@ -34227,6 +34227,7 @@ final class ObjectState(B){ // (update logic)
 			case dropSoul: success=.dropSoul(command.wizard,this); break;
 			case surrender: success=.surrender(command.side,this); break;
 			case setSideType: success=.setSideType(command.side,command.sideType,this); break;
+			case setWizardName: if(auto wizard=getWizardForSide(command.side)) wizard.name=command.chatMessage.content.title.data.idup; break;
 			case chatMessage: success=sendChatMessage(command.chatMessage,this); break;
 			case triggerResponse: success=applyTriggerResponse(command,this); break;
 			case cinematicIdle: break;
@@ -36082,7 +36083,7 @@ Cursor cursor(B)(ref OrderTarget target,int renderSide,bool showIcon,ObjectState
 
 bool hasClickSound(CommandType type){
 	final switch(type) with(CommandType){
-		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType: return false;
+		case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,clearSelection,automaticToggleSelection,automaticSelectGroup,setFormation,retreat,capture,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType,setWizardName: return false;
 		case select,selectAll,automaticSelectAll,toggleSelection,addAllToSelection,automaticAddAllToSelection,defineGroup,addToGroup,selectGroup,move,guard,guardArea,attack,advance,castSpell,useAbility: return true;
 	}
 }
@@ -36121,12 +36122,12 @@ SoundType soundType(B)(Command!B command){
 		case dropSoul: return SoundType.none;
 		case surrender: return SoundType.none;
 		case chatMessage: return SoundType.none;
-		case turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType: return SoundType.none;
+		case turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType,setWizardName: return SoundType.none;
 	}
 }
 SoundType responseSoundType(B)(Command!B command){
 	final switch(command.type) with(CommandType){
-			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType:
+			case none,moveForward,moveBackward,stopMoving,turnLeft,turnRight,stopTurning,setFormation,clearSelection,automaticSelectAll,automaticToggleSelection,automaticAddAllToSelection,defineGroup,addToGroup,automaticSelectGroup,retreat,capture,castSpell,useAbility,dropSoul,surrender,chatMessage,turnToFace,triggerResponse,cinematicIdle,setSpeechDurations,setSideType,setWizardName:
 			return SoundType.none;
 		case select,selectAll,toggleSelection,addAllToSelection,selectGroup:
 			return SoundType.selected;
@@ -36513,6 +36514,7 @@ enum CommandType{
 
 	setSpeechDurations, // the language was changed in a game for one player, see Controller.updateSpeechDurations
 	setSideType, // (from the host of a network game: a bot plays for a player who has dropped, see Controller.updateBotsOnDrop)
+	setWizardName, // another player continues the game of a recording with this wizard, see Lobby.takeContinuedSeats
 }
 
 enum CommandQueueing{
@@ -36563,7 +36565,7 @@ struct Command(B){
 			case turnToFace:
 				assert(target.type.among(TargetType.terrain,TargetType.creature,TargetType.building));
 				break;
-			case triggerResponse,setSpeechDurations,setSideType:
+			case triggerResponse,setSpeechDurations,setSideType,setWizardName:
 				assert(0);
 		}
 	}do{
@@ -36648,6 +36650,12 @@ struct Command(B){
 		this.sideType=sideType;
 	}
 
+	this(int side,scope const(char)[] wizardName){
+		this.type=CommandType.setWizardName;
+		this.side=side;
+		foreach(char c;wizardName) this.chatMessage.content.title~=c;
+	}
+
 	CommandType type;
 	int side;
 	int wizard;
@@ -36676,7 +36684,7 @@ struct Command(B){
 
 	SpeechDurations speechDurations; // (setSpeechDurations: not sent over network, and only serialized for this type)
 	// stored as rawData when sent over network:
-	ChatMessage!B chatMessage;
+	ChatMessage!B chatMessage; // (setWizardName: the name is the title)
 }
 
 void placeStructure(B)(ObjectState!B state,ref Structure ntt){
