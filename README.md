@@ -34,6 +34,23 @@ On Windows, you may need the following additional DLLs:
 * https://www.libsdl.org/download-2.0.php
 * https://github.com/ubawurinna/freetype-windows-binaries
 
+Replays
+-----------
+
+`--record-folder=FOLDER` saves a recording of every game, `--play=FILE.rcp` shows it (a recording can also be opened with the program). Keys in replays, in addition to the ones of observers (1-0: watch a player, K/L: show/hide the mouse):
+
+| Key | |
+|---|---|
+| Space | pause, continue |
+| R | play backwards, forwards again (also the sounds and the music) |
+| [ and ] | slower, faster (1/4 to 8 times); Backspace: normal speed |
+| , and . | previous and next frame |
+| Page Up, Page Down | 10 seconds back or forward, with Shift one minute |
+| Home, End | start and end |
+| H | hide or show the bar with the position (always hidden with `--no-replay-bar`) |
+
+The buttons and the position on the bar can also be used with the mouse. Going back is fast, going forward to a part that was not shown yet has to simulate the game up to there.
+
 Web browsers
 -----------
 

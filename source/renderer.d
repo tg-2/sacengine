@@ -110,7 +110,13 @@ struct ActiveChatMessages{
 	int chatMessageLowerBound=0;
 	bool[480] occupied=false;
 	int frame=0;
+	int lastStateFrame=0; // (replays)
 	void update(){ frame+=1; }
+	void restart(){ // (all messages are considered again)
+		messages.length=0;
+		chatMessageIndex[]=0;
+		occupied[]=false;
+	}
 	void add(int index,int height,int topOffset,int gapSize,bool fromNetwork,int frame){
 		int offset=topOffset; // TODO: delay messages instead if nothing is found
 		int curGap=gapSize;
@@ -171,6 +177,57 @@ struct PlayerCursor(B){
 	int side=-1;
 }
 
+// controls of a replay on the screen (see replaycontrol.d and SacScene.replayControl)
+enum ReplayButton{ none, timeline, back, playBackwards, pause, play, forward, slower, faster }
+struct ReplayBar{
+	bool visible=false;
+	int frame,lastFrame;
+	int shownFrame; // (different from frame while seeking)
+	bool paused,backwards;
+	float speed=1.0f;
+	ReplayButton hovered;
+
+	// layout in units of the HUD scaling, relative to the top left corner
+	enum width=300, height=30;
+	enum timelineLeft=8, timelineWidth=width-2*timelineLeft, timelineTop=4, timelineHeight=5;
+	enum buttonTop=12, buttonWidth=15, buttonHeight=14, buttonsLeft=(width-5*buttonWidth)/2;
+	enum slowerLeft=196, speedWidth=26, fasterLeft=slowerLeft+buttonWidth+speedWidth;
+	static immutable ReplayButton[] buttons=[ReplayButton.back,ReplayButton.playBackwards,ReplayButton.pause,ReplayButton.play,ReplayButton.forward,
+	                                         ReplayButton.slower,ReplayButton.faster];
+	static int left(ReplayButton button){
+		if(button==ReplayButton.slower) return slowerLeft;
+		if(button==ReplayButton.faster) return fasterLeft;
+		return buttonsLeft+buttonWidth*(button-ReplayButton.back);
+	}
+	static Vector2f position(B)(ref RenderInfo!B info){ // (above the spellbook)
+		return Vector2f(0.5f*(info.width-info.hudScaling*width),info.height-info.hudScaling*((info.hudVisible?84.0f:4.0f)+height));
+	}
+	static ReplayButton buttonAt(Vector2f position){ // (in units of the HUD scaling)
+		if(!(0.0f<=position.x&&position.x<width&&0.0f<=position.y&&position.y<height)) return ReplayButton.none;
+		if(position.y<buttonTop) return ReplayButton.timeline;
+		foreach(button;buttons)
+			if(left(button)<=position.x&&position.x<left(button)+buttonWidth) return button;
+		return ReplayButton.none;
+	}
+	static bool contains(Vector2f position){ return 0.0f<=position.x&&position.x<width&&0.0f<=position.y&&position.y<height; }
+	int frameAt(float x){ // (on the timeline)
+		auto fraction=max(0.0f,min((x-timelineLeft)/timelineWidth,1.0f));
+		return cast(int)(cast(double)fraction*lastFrame+0.5);
+	}
+	static string description(ReplayButton button){ // (with the keys, see SacScene.replayControl)
+		final switch(button) with(ReplayButton){
+			case none,timeline: return null;
+			case back: return translated("10 seconds back (Page Up, with Shift one minute)");
+			case playBackwards: return translated("Play backwards (R)");
+			case pause: return translated("Pause (Space; , and . show single frames)");
+			case play: return translated("Play (Space)");
+			case forward: return translated("10 seconds forward (Page Down, with Shift one minute)");
+			case slower: return translated("Slower ([, Backspace: normal speed)");
+			case faster: return translated("Faster (], Backspace: normal speed)");
+		}
+	}
+}
+
 struct RenderInfo(B){
 	int renderSlot=-1;
 	int renderSide=-1;
@@ -197,6 +254,8 @@ struct RenderInfo(B){
 	float triggerCinematicsAmount=0.0f;
 	auto spellbookTab=SpellType.creature;
 	ActiveChatMessages activeChatMessages;
+	bool replay=false; // the frame of the game state can go back and stand still, chat messages are shown according to it
+	ReplayBar replayBar;
 	bool fpsVisible=false; // toggled with F8
 	string statusLabel; // short text from a mod (mods.d), shown under the FPS box
 	int fps=0;
@@ -5649,6 +5708,78 @@ struct Renderer(B){
 		unbindFont(font,rc);
 	}
 
+	// position, speed and buttons of a replay (see ReplayBar)
+	void renderReplayBar(ref RenderInfo!B info,B.RenderContext rc){
+		if(!info.replayBar.visible) return;
+		auto upperLeft=ReplayBar.position(info);
+		renderHudPart(upperLeft,ReplayBar.width,ReplayBar.height,info,rc,(ref RenderInfo!B info,B.RenderContext rc){
+			auto scaling=info.hudScaling;
+			auto origin=hudPart.active?Vector2f(0.0f,0.0f):upperLeft;
+			auto bar=&info.replayBar;
+			alias Bar=ReplayBar;
+			B.colorHUDMaterialBackend.bind(null,rc);
+			B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
+			void rectangle(float x,float y,float width,float height){
+				B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(origin.x+scaling*x,origin.y+scaling*y,0.0f),Quaternionf.identity(),Vector3f(scaling*width,scaling*height,0.0f),rc);
+				quad.render(rc);
+			}
+			auto black=Color4f(0.0f,0.0f,0.0f,0.68f), grey=Color4f(1.0f,1.0f,1.0f,0.25f), white=Color4f(1.0f,1.0f,1.0f,1.0f), gold=Color4f(1.0f,0.8f,0.3f,1.0f);
+			B.colorHUDMaterialBackend.setColor(black);
+			rectangle(0,0,Bar.width,Bar.height);
+			B.colorHUDMaterialBackend.setColor(grey);
+			rectangle(Bar.timelineLeft,Bar.timelineTop,Bar.timelineWidth,Bar.timelineHeight);
+			float progress(int frame){ return bar.lastFrame?float(frame)/bar.lastFrame:0.0f; }
+			B.colorHUDMaterialBackend.setColor(gold);
+			rectangle(Bar.timelineLeft,Bar.timelineTop,progress(bar.shownFrame)*Bar.timelineWidth,Bar.timelineHeight);
+			B.colorHUDMaterialBackend.setColor(white);
+			rectangle(Bar.timelineLeft+progress(bar.frame)*Bar.timelineWidth-1.0f,Bar.timelineTop-1,2,Bar.timelineHeight+2);
+			void triangle(float x,float y,bool left){ // (5x8, of rectangles)
+				foreach(i;0..8){
+					auto width=5.0f*(1.0f-abs(i-3.5f)/4.0f)+0.5f;
+					rectangle(left?x+5.0f-width:x,y+i,width,1);
+				}
+			}
+			foreach(button;Bar.buttons){
+				auto active=button==ReplayButton.pause?bar.paused:!bar.paused&&button==(bar.backwards?ReplayButton.playBackwards:ReplayButton.play);
+				auto left=Bar.left(button);
+				if(bar.hovered==button){
+					B.colorHUDMaterialBackend.setColor(grey);
+					rectangle(left,Bar.buttonTop,Bar.buttonWidth,Bar.buttonHeight);
+				}
+				B.colorHUDMaterialBackend.setColor(active?gold:white);
+				auto x=left+5.0f, y=Bar.buttonTop+3.0f;
+				switch(button) with(ReplayButton){
+					case back: triangle(x-3,y,true); triangle(x+3,y,true); break;
+					case playBackwards: triangle(x,y,true); break;
+					case pause: rectangle(x,y,2,8); rectangle(x+3,y,2,8); break;
+					case play: triangle(x,y,false); break;
+					case forward: triangle(x-3,y,false); triangle(x+3,y,false); break;
+					case slower: rectangle(x,y+3.5f,5,1); break;
+					case faster: rectangle(x,y+3.5f,5,1); rectangle(x+2,y+1.5f,1,5); break;
+					default: break;
+				}
+			}
+			B.colorHUDMaterialBackend.unbind(null,rc);
+			import std.format: sformat;
+			auto font=SacFont!B.get(FontType.fnwt);
+			FormatSettings settings={flowType:FlowType.left, scale:scaling};
+			bindFont(font,rc);
+			setFontColor(font,white);
+			void text(scope const(char)[] text,float x,float alignment){ // (alignment: 0 left, 1 right)
+				auto width=font.getSize(text,settings).x;
+				drawText(font,text,origin.x+scaling*x-alignment*width,origin.y+scaling*(Bar.buttonTop+2.0f),settings,info,rc);
+			}
+			char[32] buffer;
+			static int minutes(int frame){ return frame/(60*updateFPS); }
+			static int seconds(int frame){ return frame/updateFPS%60; }
+			text(sformat(buffer[],"%d:%02d / %d:%02d",minutes(bar.frame),seconds(bar.frame),minutes(bar.lastFrame),seconds(bar.lastFrame)),Bar.timelineLeft,0.0f);
+			auto speed=bar.backwards?-bar.speed:bar.speed;
+			text(sformat(buffer[],"%gx",speed),Bar.slowerLeft+Bar.buttonWidth+0.5f*Bar.speedWidth,0.5f);
+			text(sformat(buffer[],"%d",bar.frame),Bar.width-Bar.timelineLeft,1.0f);
+			unbindFont(font,rc);
+		});
+	}
+
 	void renderStatusLabel(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.statusLabel.length) return;
 		if(pixelPerfectForms&&!hudPart.active){
@@ -6283,7 +6414,12 @@ struct Renderer(B){
 
 	void renderChatMessages(ObjectState!B state,NetworkState!B networkState,ref RenderInfo!B info,B.RenderContext rc){
 		int slot=info.renderSlot;
-		auto frame=info.activeChatMessages.frame;
+		auto replay=info.replay&&state;
+		if(replay){
+			if(state.frame<info.activeChatMessages.lastStateFrame) info.activeChatMessages.restart();
+			info.activeChatMessages.lastStateFrame=state.frame;
+		}
+		auto frame=replay?state.frame:info.activeChatMessages.frame;
 		foreach(fromNetwork;0..2){{
 			if(!fromNetwork&&!state) continue;
 			if(fromNetwork&&!networkState) continue;
@@ -6293,7 +6429,8 @@ struct Renderer(B){
 			for(;;++info.activeChatMessages.chatMessageIndex[fromNetwork]){
 				auto i=info.activeChatMessages.chatMessageIndex[fromNetwork];
 				if(i>=messages.length) break;
-				if(!fromNetwork&&messages[i].startFrame>state.frame) break;
+				if((!fromNetwork||replay)&&messages[i].startFrame>state.frame) break;
+				if(replay&&messages[i].startFrame+messages[i].lifetime<=state.frame) continue;
 				auto height=ChatMessage!B.additionalBoxHeight+messages[i].textHeight;
 				if(messages[i].visibleToSlot(slot,state))
 					info.activeChatMessages.add(i,height,ChatMessage!B.topOffset,ChatMessage!B.gapSize,!!fromNetwork,frame);
@@ -7543,6 +7680,7 @@ struct Renderer(B){
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
+			renderReplayBar(info,rc);
 			renderNetworkProgress(info,rc);
 			if(state&&!info.loadingScreenVisible) renderTriggerPresentation(options,state,info,rc);
 			renderForms(forms,info,rc);
@@ -7554,7 +7692,8 @@ struct Renderer(B){
 			if(!info.loadingScreenVisible&&(!state||!state.trig.cinematics)||forms.length){
 				if(state&&!state.trig.cinematics) renderPlayerCursor(options.cursorSize,state,info,rc);
 				renderCursor(options.cursorSize,state,info,rc);
-				renderMouseoverBox(options.cursorSize,state,forms,info,rc);
+				if(!info.replayBar.visible||info.replayBar.hovered==ReplayButton.none) renderMouseoverBox(options.cursorSize,state,forms,info,rc);
+				else if(auto description=ReplayBar.description(info.replayBar.hovered)) renderMouseoverText(description,options.cursorSize,info,rc);
 			}
 		}else{
 			if(state&&!state.trig.cinematics){
@@ -7569,6 +7708,7 @@ struct Renderer(B){
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
 			renderStatusLabel(info,rc);
+			renderReplayBar(info,rc);
 			renderNetworkProgress(info,rc);
 			if(state){
 				if(!info.loadingScreenVisible) renderTriggerPresentation(options,state,info,rc);

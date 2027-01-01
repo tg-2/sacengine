@@ -46,7 +46,7 @@ function makeAL(memory, post) {
 		},
 		alSourcef: (id, k, v) => with_(id, s => {
 			if (k === 0x1003) { if (v === s.pitch || !(v > 0)) return; rebase(s); s.pitch = v; }
-			if (k === 0x1024) { s.offset = Math.min(Math.max(v, 0), total(s)); s.start = now(); if (s.state === PLAYING) post(["play", id, s.queue.slice(), s.offset, s.loop, s.pitch]); return; } // AL_SEC_OFFSET
+			if (k === 0x1024) { s.offset = Math.min(Math.max(v, 0), total(s)); s.start = now(); s.seeked = true; if (s.state === PLAYING) post(["play", id, s.queue.slice(), s.offset, s.loop, s.pitch]); return; } // AL_SEC_OFFSET
 			if (s["p" + k] === v) return; s["p" + k] = v;
 			post(["f", id, k, v]);
 		}),
@@ -79,8 +79,8 @@ function makeAL(memory, post) {
 		},
 		alSourcePlay: id => with_(id, s => {
 			position(s);
-			if (s.state !== PAUSED) s.offset = 0;
-			s.start = now(); s.state = PLAYING;
+			if (s.state !== PAUSED && !s.seeked) s.offset = 0; // (AL_SEC_OFFSET can be set before)
+			s.seeked = false; s.start = now(); s.state = PLAYING;
 			post(["play", id, s.queue.slice(), s.offset, s.loop, s.pitch]);
 		}),
 		alSourcePause: id => with_(id, s => { if (s.state !== PLAYING) return; rebase(s); if (s.state !== PLAYING) return; s.state = PAUSED; post(["stop", id]); }),

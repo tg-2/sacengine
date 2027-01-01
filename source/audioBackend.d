@@ -5,7 +5,7 @@
 import dlib.math;
 import std.algorithm: sort, swap, among, min, max;
 import std.math: isNaN;
-import derelict.openal.al: AL_PAUSED, AL_STOPPED, AL_SEC_OFFSET, alSourcef;
+import derelict.openal.al: AL_PAUSED, AL_STOPPED;
 import core.time: Duration;
 import audio, samp, nttData, sacobject, levl, state;
 import trig_state: shownSpeechSample, speechSampleDuration;
@@ -192,8 +192,83 @@ final class AudioBackend(B){
 		foreach(ref loop;fadingSounds3.data) pauseOrResume(loop.sound.source,paused);
 		if(paused||currentDialogSound!=DialogSound.init) pauseOrResume(dialogSource,paused);
 	}
+	// Replays: the sounds of the game follow the speed (a faster sound is higher), and go backwards when the replay does (from a
+	// reversed copy of the sample). Each of them is at the point that belongs to the frame that is shown. The music keeps its speed.
+	bool replaying=false;
+	private float replayVelocity=1.0f; // (relative to the game, negative: backwards)
+	private int replayJumps=0;
+	@property bool reversed(){ return replayVelocity<0.0f; }
+	private static float speedOf(float velocity){ return velocity<0.0f?-velocity:velocity; }
+	private @property float pitch(){ return replaying?min(speedOf(replayVelocity),maxPitch):1.0f; }
+	// jumps: changes when the frames that are shown are not consecutive
+	void setReplay(float velocity,int jumps,ObjectState!B state,int renderSide){
+		auto restart=!replaying&&velocity!=1.0f||jumps!=replayJumps||(velocity<0.0f)!=reversed;
+		auto speedChanged=velocity!=replayVelocity;
+		replaying=true;
+		replayVelocity=velocity;
+		replayJumps=jumps;
+		if(restart){
+			releaseEventSounds();
+			foreach(ref sound;triggerSounds.data) sound.source.release();
+			triggerSounds.length=0;
+			stopDialog();
+			updateAudioAfterRollback(state,renderSide);
+		}else if(reversed) updateAudioAfterRollback(state,renderSide); // (nothing tells when a building gets its sound)
+		if(currentTheme!=Theme.none) themes[currentTheme].setReversed(reversed);
+		if(!speedChanged) return;
+		static void setPitch(ref Source source,float pitch){ if(source.valid) source.pitch=pitch; }
+		foreach(ref sound;eventSounds.data) setPitch(sound.source,pitch);
+		foreach(ref sound;endedEventSounds.data) setPitch(sound.source,pitch);
+		foreach(ref sound;triggerSounds.data) setPitch(sound.source,pitch);
+		foreach(ref sound;sounds3.data) setPitch(sound.source,pitch);
+		foreach(ref loop;fadingSounds3.data) setPitch(loop.sound.source,pitch);
+		setPitch(dialogSource,pitch);
+	}
+	private void stopDialog(){
+		while(!dialogQueue.empty) dialogQueue.popBack();
+		if(dialogSource.valid) dialogSource.stop();
+		currentDialogSound=DialogSound.init;
+	}
+	// where a sound that started this many seconds ago is in its (possibly reversed) buffer, returns false if it is not heard: it is over,
+	// or backwards, it has not begun
+	private bool replayOffset(float elapsed,float seconds,out float offset){
+		if(elapsed>=seconds) return false;
+		offset=max(0.0f,reversed?seconds-elapsed:elapsed);
+		return true;
+	}
+	// The speed of the sounds is not exactly the one of the replay (e.g. if the computer or the sound system does not support more).
+	private void correctOffset(ref Source source,float elapsed,float seconds,bool loop){
+		if(!replaying||replayVelocity==1.0f) return;
+		if(loop) return; // (not noticeable)
+		float expected;
+		if(!replayOffset(elapsed,seconds,expected)) return;
+		auto difference=source.offset-expected;
+		auto tolerance=0.2f*max(1.0f,speedOf(replayVelocity));
+		if(difference<-tolerance||tolerance<difference) source.offset=expected;
+	}
+	// The answers of creatures to commands, backwards (forwards: queueDialogSound). Only one at a time: the first one that is found.
+	// started: the frame where it began, heard when the replay comes to its end (see ReplayControl.Voice)
+	void playReversedVoice(char[4] sound,int started,int frame){
+		if(gamePaused||!device||!dialogSource.valid||dialogSource.isPlaying) return;
+		float offset;
+		auto buffer=getBufferWithDuration(sound,true);
+		if(!replayOffset(float(frame-started)/updateFPS,buffer.seconds,offset)||buffer.seconds-offset<0.1f) return;
+		currentDialogSound=DialogSound(sound,DialogPriority.response);
+		dialogSource.gain=dialogGain;
+		dialogSource.buffer=buffer;
+		dialogSource.pitch=pitch;
+		dialogSource.offset=offset;
+		dialogSource.play();
+	}
+	enum longestVoice=5*updateFPS; // (frames)
+
 	// a sound that has ended (not one that is paused or has not started yet)
 	static bool finished(ref Source source){ return source.state==AL_STOPPED; }
+	private void startTheme(){ // (from its beginning, or backwards from its end)
+		themes[currentTheme].setReversed(reversed);
+		themes[currentTheme].source.gain=musicGain;
+		themes[currentTheme].play();
+	}
 	void playThemeOnce(Theme next){
 		if(themeAfter==Theme.none){
 			if(nextTheme!=Theme.none) themeAfter=nextTheme;
@@ -201,8 +276,7 @@ final class AudioBackend(B){
 		}
 		if(currentTheme!=Theme.none) themes[currentTheme].stop();
 		currentTheme=nextTheme=next;
-		themes[currentTheme].source.gain=musicGain;
-		themes[currentTheme].play();
+		startTheme();
 	}
 	// stops the current theme at once (also a theme that is played once) and plays next instead
 	void restartTheme(Theme next){
@@ -247,8 +321,7 @@ final class AudioBackend(B){
 		if(nextTheme!=currentTheme){
 			if(currentTheme==Theme.none){
 				currentTheme=nextTheme;
-				themes[currentTheme].source.gain=musicGain;
-				themes[currentTheme].play();
+				startTheme();
 			}else{
 				themeGain-=(1.0f/fadeOutTime)*(dt.total!"hnsecs"*1e-7);
 				if(themeGain<=0.0f){
@@ -257,8 +330,7 @@ final class AudioBackend(B){
 					themes[currentTheme].source.gain=musicGain;
 					currentTheme=nextTheme;
 					if(currentTheme!=Theme.none){
-						themes[currentTheme].source.gain=musicGain;
-						themes[currentTheme].play();
+						startTheme();
 					}
 				}else themes[currentTheme].source.gain=themeGain*musicGain;
 			}
@@ -270,9 +342,8 @@ final class AudioBackend(B){
 					if(finished&&themeAfter!=Theme.none){
 						themes[currentTheme].stop();
 						currentTheme=nextTheme=themeAfter;
-						themes[currentTheme].source.gain=musicGain;
 						themeAfter=Theme.none;
-						themes[currentTheme].play();
+						startTheme();
 					}else themes[currentTheme].source.play();
 				}
 			}
@@ -282,6 +353,7 @@ final class AudioBackend(B){
 	struct BufferWithDuration{
 		Buffer buffer;
 		int duration;
+		float seconds=0.0f; // (exact)
 		float distanceScale=1.0f; // (SampHeader.distanceScale)
 		alias buffer this;
 	}
@@ -291,28 +363,36 @@ final class AudioBackend(B){
 	}
 	static BufferWithDuration[char[4]] buffers;
 	static BufferWithDuration[string] fileBuffers;
+	static BufferWithDuration[char[4]] reversedBuffers; // (see setReplay)
+	static BufferWithDuration[string] reversedFileBuffers;
 
 	// the voices were changed: these samples are loaded again when they are played next (the buffers can still be playing)
 	static void voicesChanged(string[char[4]] previous){
 		foreach(sound;buffers.keys) if(previous.get(sound,null)!=samps.get(sound,null)) buffers.remove(sound);
+		foreach(sound;reversedBuffers.keys) if(previous.get(sound,null)!=samps.get(sound,null)) reversedBuffers.remove(sound);
 	}
-	static BufferWithDuration getBufferWithDuration(char[4] sound){
-		if(sound in buffers) return buffers[sound];
+	private static BufferWithDuration makeBufferWithDuration(Samp samp,bool reversed){
+		auto byteRate=short.sizeof*samp.header.channels*samp.header.sampleRate;
+		auto seconds=byteRate?cast(float)samp.data.length/byteRate:0.0f;
+		return BufferWithDuration(makeBuffer(reversed?reversedSamp(samp):samp),sampDuration(samp,updateFPS),seconds,distanceScale(samp));
+	}
+	static BufferWithDuration getBufferWithDuration(char[4] sound,bool reversed=false){
+		auto loaded=reversed?&reversedBuffers:&buffers;
+		if(auto buffer=sound in *loaded) return *buffer;
 		import frameprof: timeLoad, LoadKind;
 		auto timer=timeLoad(LoadKind.sound,sound[]);
 		import sounddurations: referenceSoundDuration;
 		auto file=sound in samps; // (null: a voice that is not installed, it is still part of the game state, see nttData.sampleExists)
 		auto samp=file?loadSAMP(*file):silentSamp(referenceSoundDuration(sound),updateFPS);
-		auto duration=sampDuration(samp,updateFPS);
-		return buffers[sound]=BufferWithDuration(makeBuffer(samp),duration,distanceScale(samp));
+		return (*loaded)[sound]=makeBufferWithDuration(samp,reversed);
 	}
-	static BufferWithDuration getBufferWithDuration(string filename){
-		if(auto buffer=filename in fileBuffers) return *buffer;
+	static BufferWithDuration getBufferWithDuration(string filename,bool reversed=false){
+		auto loaded=reversed?&reversedFileBuffers:&fileBuffers;
+		if(auto buffer=filename in *loaded) return *buffer;
 		import frameprof: timeLoad, LoadKind;
 		auto timer=timeLoad(LoadKind.sound,filename);
 		auto samp=loadSAMP(filename);
-		auto duration=sampDuration(samp,updateFPS);
-		return fileBuffers[filename]=BufferWithDuration(makeBuffer(samp),duration,distanceScale(samp));
+		return (*loaded)[filename]=makeBufferWithDuration(samp,reversed);
 	}
 	static Buffer getBuffer(char[4] sound){
 		return getBufferWithDuration(sound).buffer;
@@ -342,17 +422,25 @@ final class AudioBackend(B){
 	static bool triggerSoundMatches(ref TriggerSound sound,int kind,int id,int side,char[4] sample,int startTick,string mapFolder){
 		return sound.kind==kind&&sound.id==id&&sound.side==side&&sound.sample==sample&&sound.startTick==startTick&&sound.mapFolder==mapFolder;
 	}
-	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,bool attached=false,int expectedDuration=int.max){
+	// tick: now, soundTick: when the sample started
+	void startTriggerSound(int kind,int id,int side,char[4] sample,int startTick,string mapFolder,int duration,int tick,int soundTick,bool attached=false,int expectedDuration=int.max){
 		string filename=null;
 		if(kind<2){
 			filename=shownSpeechSample(sample,mapFolder);
 			if(!filename.length) return;
 		}else if(sample !in samps) return;
+		auto buffer=kind<2?getBufferWithDuration(filename,reversed):getBufferWithDuration(sample,reversed);
+		auto offset=0.0f;
+		if(replaying&&!replayOffset(float(tick-soundTick)/updateFPS,buffer.seconds,offset)) return;
 		auto source=makeSource();
 		if(!source.valid) return;
 		source.gain=kind==0?speechGain:soundGain;
-		source.buffer=kind<2?getBuffer(filename):getBuffer(sample);
-		auto longer=kind==0&&getBufferWithDuration(filename).duration>expectedDuration;
+		source.buffer=buffer;
+		if(replaying){
+			source.pitch=pitch;
+			if(offset>0.0f) source.offset=offset;
+		}
+		auto longer=kind==0&&buffer.duration>expectedDuration;
 		// (a voice in another language than the one of the map in a network game, or than the one of a recording: it plays out, but only
 		// until the next speech, so that they are not heard at the same time)
 		if(kind==0) for(size_t i=0;i<triggerSounds.length;){
@@ -421,12 +509,12 @@ final class AudioBackend(B){
 			}
 			// (gods: the sample starts once their picture has appeared, and is not started any more while it disappears)
 			if(!found&&speech.closeTick<0&&state.trig.tick>=speech.startTick+speech.intro)
-				startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.cutSample||speech.duration<0?-1:speech.intro+speech.duration,speech.kind.among(TriggerSpeechKind.creature,TriggerSpeechKind.sampleOnly)!=0,
+				startTriggerSound(0,speech.id,speech.side,speech.sample,speech.startTick,state.map.mapFolder,speech.cutSample||speech.duration<0?-1:speech.intro+speech.duration,state.trig.tick,speech.startTick+speech.intro,speech.kind.among(TriggerSpeechKind.creature,TriggerSpeechKind.sampleOnly)!=0,
 				                  speechSampleDuration(speech.sample,state));
 			void godSound(int kind,char[4] sample,int startTick){
 				foreach(ref sound;triggerSounds.data)
 					if(triggerSoundMatches(sound,kind,speech.id,speech.side,sample,startTick,state.map.mapFolder)) return;
-				startTriggerSound(kind,speech.id,speech.side,sample,startTick,state.map.mapFolder,0);
+				startTriggerSound(kind,speech.id,speech.side,sample,startTick,state.map.mapFolder,0,state.trig.tick,startTick);
 			}
 			if(speech.kind==TriggerSpeechKind.god){ // (not in the first tick of disappearing, because the next speech may follow at once, 0x47421a)
 				if(speech.intro>0&&state.trig.tick<speech.startTick+speech.intro) godSound(2,godAppearsSound,speech.startTick);
@@ -441,7 +529,7 @@ final class AudioBackend(B){
 					break;
 				}
 			}
-			if(!found) startTriggerSound(1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder,event.duration);
+			if(!found) startTriggerSound(1,event.id,event.side,event.sample,event.startTick,state.map.mapFolder,event.duration,state.trig.tick,event.startTick);
 		}
 	}
 	void playTriggerSample(char[4] sample,string mapFolder){
@@ -563,6 +651,7 @@ final class AudioBackend(B){
 		if(!source.valid) return source;
 		source.gain=soundGain*gain*_3dSoundVolumeMultiplier;
 		source.buffer=buffer;
+		if(replaying) source.pitch=pitch;
 		source.setDistances(buffer.distanceScale);
 		return source;
 	}
@@ -580,7 +669,7 @@ final class AudioBackend(B){
 		Vector3f position=Vector3f(0.0f,0.0f,0.0f); // (in the view space for 3D sounds)
 		float gain=1.0f;
 		float distanceScale=1.0f;
-		int localDuration=0; // frames, of the local sample
+		float seconds=0.0f; // of the local sample
 		float fade=1.0f; // SoundEvent.fade
 		bool far=false; // loops: beyond the maximum distance (as in LoopSound)
 	}
@@ -635,7 +724,7 @@ final class AudioBackend(B){
 		sounds3~=LoopSound(source,id,gain,buffer.distanceScale);
 	}
 	void loopSoundAt(char[4] sound,int id,float gain=1.0f){
-		loopSoundAt(getBufferWithDuration(sound),id,gain);
+		loopSoundAt(getBufferWithDuration(sound,reversed),id,gain);
 	}
 	enum loopingSoundGain=0.75f; // (looping sounds of buildings)
 	void loopingSoundSetup(StaticObject!B object){
@@ -651,13 +740,16 @@ final class AudioBackend(B){
 		oldSounds3.length=0;
 		foreach(i;0..triggerSounds.length) triggerSounds[i].source.release();
 		triggerSounds.length=0;
-		while(!dialogQueue.empty) dialogQueue.popBack();
-		dialogSource.stop();
-		currentDialogSound=DialogSound.init;
+		stopDialog();
 		updateDuckGain(null);
 		stopLoadingSample();
 		stopHistorySample();
 		gamePaused=triggerSamplesPaused=false;
+		if(replaying){
+			replaying=false;
+			replayVelocity=1.0f;
+			if(currentTheme!=Theme.none) themes[currentTheme].setReversed(false);
+		}
 	}
 	void deleteLoopingSounds(){
 		foreach(i;0..sounds3.length)
@@ -692,7 +784,7 @@ final class AudioBackend(B){
 			auto sound=object.sacObject.loopingSound;
 			if(sound=="\0\0\0\0"||!object.isActive(state)) return;
 			size_t l=-1,r=self.oldSounds3.length;
-			auto buffer=self.getBufferWithDuration(sound);
+			auto buffer=self.getBufferWithDuration(sound,self.reversed);
 			while(l+1<r){
 				auto m=l+(r-l)/2;
 				if(self.oldSounds3[m].id<object.id) l=m;
@@ -724,6 +816,7 @@ final class AudioBackend(B){
 				auto buffer=getBuffer(sound);
 				dialogSource.gain=dialogGain;
 				dialogSource.buffer=buffer;
+				dialogSource.pitch=pitch;
 				dialogSource.play();
 			}
 		}
@@ -779,7 +872,9 @@ final class AudioBackend(B){
 		size_t j=0;
 		void endSound(ref EventSound sound){
 			if(!sound.source.valid) return;
-			if(sound.started&&!sound.loop&&frame>=sound.startFrame+sound.duration&&!finished(sound.source)){
+			// (backwards: the sound is at its start, it may be a bit late)
+			auto ended=reversed?frame<=sound.startFrame:frame>=sound.startFrame+sound.duration&&speedOf(replayVelocity)<=2.0f;
+			if(sound.started&&!sound.loop&&ended&&!finished(sound.source)){
 				endedEventSounds~=sound; // (plays out)
 				return;
 			}
@@ -848,6 +943,7 @@ final class AudioBackend(B){
 				if(gamePaused) continue; // (starts once the game continues, at the point it has reached then)
 				startEventSound(sound,frame);
 			}else if(finished(sound.source)) sound.source.release();
+			else if(replaying) correctOffset(sound.source,float(frame-sound.startFrame)/updateFPS,sound.seconds,sound.loop);
 		}
 		for(int i=0;i<endedEventSounds.length;){
 			if(finished(endedEventSounds[i].source)){
@@ -873,30 +969,32 @@ final class AudioBackend(B){
 			sound.started=true; // (not heard by this side)
 			return sound;
 		}
-		auto buffer=getBufferWithDuration(event.sample);
+		auto buffer=getBufferWithDuration(event.sample,reversed);
 		sound.gain=soundGainFactor(event.gain);
 		sound.distanceScale=buffer.distanceScale;
-		sound.localDuration=buffer.duration;
+		sound.seconds=buffer.seconds;
 		if(flat){
 			sound.source=makeSource();
 			if(!sound.source.valid) return sound;
 			sound.source.gain=soundGain*sound.gain;
 			sound.source.buffer=buffer;
+			if(replaying) sound.source.pitch=pitch;
 		}else sound.source=makeSource3D(buffer,sound.gain);
 		if(sound.source.valid&&loop) sound.source.looping=true;
 		return sound;
 	}
 	void startEventSound(ref EventSound sound,int frame){
+		auto elapsed=float(frame-sound.startFrame)/updateFPS; // (> 0 if the event started in frames that were caught up)
+		if(sound.loop&&sound.seconds>0.0f) elapsed%=sound.seconds;
+		float offset;
+		auto heard=replayOffset(elapsed,sound.seconds,offset);
+		if(!heard&&reversed) return; // (backwards: the sample is shorter than the event, it starts later)
 		sound.started=true;
-		auto elapsed=frame-sound.startFrame; // (frames, > 0 if the event started in frames that were caught up)
-		if(!sound.loop&&elapsed>=sound.localDuration||!sound.flat&&!sound.loop&&tooFarToStart(sound.position,sound.distanceScale)){
+		if(!heard||!sound.flat&&!sound.loop&&tooFarToStart(sound.position,sound.distanceScale)){
 			sound.source.release();
 			return;
 		}
-		if(elapsed>0){
-			auto offset=sound.loop&&sound.localDuration>0?elapsed%sound.localDuration:elapsed;
-			alSourcef(sound.source.id,AL_SEC_OFFSET,cast(float)offset/updateFPS);
-		}
+		if(offset>0.0f) sound.source.offset=offset;
 		sound.source.play();
 	}
 
@@ -928,8 +1026,10 @@ final class AudioBackend(B){
 		// (after the sources: a buffer that a source still uses cannot be deleted)
 		foreach(k,v;buffers) v.release();
 		foreach(k,v;fileBuffers) v.release();
-		buffers=null;
-		fileBuffers=null;
+		foreach(k,v;reversedBuffers) v.release();
+		foreach(k,v;reversedFileBuffers) v.release();
+		buffers=reversedBuffers=null;
+		fileBuffers=reversedFileBuffers=null;
 	}
 	~this(){ release(); }
 }

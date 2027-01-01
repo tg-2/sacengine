@@ -6,7 +6,7 @@ import std.stdio, std.algorithm, std.exception;
 import std.datetime.stopwatch, std.conv;
 import core.time;
 import util: Array;
-import state, network, recording_, playerview;
+import state, network, recording_, playerview, replaycontrol;
 import maplanguage: SpeechDurations, localizedSpeechDurations;
 import bots.shiny: SideType,isBot;
 import frameprof;
@@ -77,7 +77,8 @@ final class Controller(B){
 	int lastCommandFrame=-1; // the frame whose step applies the last command that was added (used by setSelection)
 	int lastCheckSynch=-1;
 	GameTimer timer;
-	int currentFrame(){ return timer.frame; }
+	ReplayControl!B replay; // (null: this is not a replay)
+	int currentFrame(){ return replay?replay.currentFrame:timer.frame; }
 	this(int controlledSlot,GameState!B state,Network!B network,Recording!B recording,Recording!B playback)in{
 		assert(controlledSlot==-1||0<=controlledSlot&&controlledSlot<state.slots.length);
 	}do{
@@ -90,6 +91,7 @@ final class Controller(B){
 		if(playback&&playback.views) views=playback.views;
 		else views=new PlayerViews();
 		if(recording) recording.views=views; // (saved with the recording)
+		if(playback&&!network) replay=new ReplayControl!B(state,playback);
 	}
 
 	void setControlledSlot(int controlledSlot){
@@ -147,8 +149,8 @@ final class Controller(B){
 		timer.start();
 	}
 
-	// the game state is paused on purpose (game menu, paused network game), not only waiting for other players
-	@property bool gamePaused(){ return menuPaused||network&&network.paused; }
+	// the game state is paused on purpose (game menu, paused network game or replay), not only waiting for other players
+	@property bool gamePaused(){ return menuPaused||network&&network.paused||replay&&(replay.paused||replay.seeking||replay.held); }
 
 	// the game menu pauses games with a single active (state-controlling) player: without a network the timer stops, in a network game
 	// the host pauses all players (observers too) at the same frame, as when a player has dropped
@@ -204,8 +206,16 @@ final class Controller(B){
 	void addSidechannelChatMessage(ChatMessage!B message){
 		if(recording&&message.content.type==ChatMessageType.observer)
 			recording.addSidechannelChatMessage(message);
-		if(auto sidechannel=this.sidechannel)
+		if(auto sidechannel=this.sidechannel){
 			sidechannel.chatMessages.addChatMessage(move(message));
+			if(replay){ // (sorted by frame, see Renderer.renderChatMessages)
+				auto messages=sidechannel.chatMessages.messages.data;
+				foreach_reverse(i;1..messages.length){
+					if(messages[i-1].startFrame<=messages[i].startFrame) break;
+					swap(messages[i-1],messages[i]);
+				}
+			}
+		}
 	}
 	private void sendSidechannelChatMessage(Command!B command)in{
 		assert(command.type==CommandType.chatMessage&&command.id==0);
@@ -217,15 +227,11 @@ final class Controller(B){
 		if(network) network.addCommand(-1,command); // (the host checks it and forwards it to the other players)
 		addSidechannelChatMessage(move(command.chatMessage));
 	}
-	private size_t playbackChatMessageIndex=0;
-	private void showPlaybackChatMessages(){
-		auto messages=playback.sidechannelChatMessages.data;
-		auto frame=state.currentFrame;
-		for(;playbackChatMessageIndex<messages.length&&messages[playbackChatMessageIndex].startFrame<=frame;++playbackChatMessageIndex){
-			auto message=messages[playbackChatMessageIndex];
-			if(message.startFrame+message.lifetime<frame) continue; // (sent before the frame where the replay started)
-			sidechannel.chatMessages.addChatMessage(move(message));
-		}
+	private bool playbackChatMessagesAdded=false;
+	private void addPlaybackChatMessages(){ // (each is shown from its start frame on, see RenderInfo.replay)
+		if(playbackChatMessagesAdded) return;
+		playbackChatMessagesAdded=true;
+		foreach(ref message;playback.sidechannelChatMessages.data) sidechannel.chatMessages.addChatMessage(message);
 	}
 
 	// what the players see (see playerview.d): not part of the game state
@@ -710,6 +716,12 @@ final class Controller(B){
 			unpause();
 		}
 		playAudio=oldPlayAudio;
+		if(replay){
+			addPlaybackChatMessages();
+			replay.update(!menuPaused);
+			frameprof.markLogic("steps");
+			return false;
+		}
 		int numSteps=0;
 		auto fpSw=frameprof.timer();
 		auto catchUp=CatchUpTimer();
@@ -728,7 +740,6 @@ final class Controller(B){
 				return true;
 			}
 		}
-		if(playback) showPlaybackChatMessages();
 		frameprof.reportCatchUp(state.currentFrame,numSteps,fpSw.peek);
 		frameprof.markLogic("steps"); // (in a network game each step also copies the whole state, see StateHistory.stepAt)
 		if(network){
