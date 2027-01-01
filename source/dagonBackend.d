@@ -404,11 +404,14 @@ final class SacScene: Scene{
 	}
 
 
+	// the game does not go back before this frame (replays: -1)
+	@property int finalFrame(){ return replay?-1:state.committedFrame; }
+
 	override void renderShadowCastingEntities3D(RenderingContext* rc){
 		scope(exit) frameprof.markRender("shadow");
 		super.renderShadowCastingEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: finalFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderShadowCastingEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawShadowCasters(this,rc);
 	}
@@ -425,7 +428,7 @@ final class SacScene: Scene{
 		}
 		super.renderOpaqueEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: finalFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderOpaqueEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawOpaque(this,rc);
 	}
@@ -436,7 +439,7 @@ final class SacScene: Scene{
 		scope(exit) frameprof.markRender("transparent");
 		super.renderTransparentEntities3D(rc);
 		if(!state) return;
-		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: state.committedFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
+		typeof(renderer).R3DOpt r3dopt={enableWidgets: options.enableWidgets, enableBloodStains: options.enableBloodStains, enableScars: options.enableScars, maxScarTextures: options.maxScarTextures, committedFrame: finalFrame, enableHdr: hdrActive, enableWeather: options.enableWeather};
 		renderer.renderTransparentEntities3D(r3dopt,state.current,info,rc);
 		foreach(mod;activeMods) mod.drawTransparent(this,rc);
 	}
@@ -454,6 +457,7 @@ final class SacScene: Scene{
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
 		info.topFormModal=mainMenuOpen||keyboardDialogOpen; // (also the keyboard's dialogs in the game)
 		info.screenFade=screenFade;
+		updateReplayBar();
 		info.loadingProgress=loadingStatus.progress;
 		info.loadingMapFolder=loadingStatus.mapFolder;
 		updateLobbyForm();
@@ -5687,6 +5691,107 @@ final class SacScene: Scene{
 	}
 
 
+	// ---- replays: pause, speed, seeking, backwards (see replaycontrol.d) ----
+	@property auto replay(){ return controller?controller.replay:null; }
+	private bool replayBarHidden=false; // (H)
+	private bool replayBarActive(){ return replay&&options.replayBar&&!replayBarHidden&&controller.hasStarted&&!info.loadingScreenVisible; }
+	private Vector2f replayBarMousePosition(){ return (currentMousePosition()-ReplayBar.position(info))/info.hudScaling; }
+	private void updateReplayBar(){
+		info.replay=!!replay;
+		auto bar=&info.replayBar;
+		bar.visible=replayBarActive();
+		if(!bar.visible) return;
+		bar.frame=replay.targetFrame;
+		bar.shownFrame=replay.currentFrame;
+		bar.lastFrame=replay.lastFrame;
+		bar.paused=replay.paused;
+		bar.backwards=replay.backwards;
+		bar.speed=replay.speed;
+		bar.hovered=mouse.visible&&!mouse.menuMode&&!replay.held?bar.buttonAt(replayBarMousePosition()):ReplayButton.none;
+	}
+	// The keys are only used in replays, the ones of observers (1-0, B, K, L, M, N, movement) stay. The buttons can be used when the
+	// mouse is visible (K, or while a player is watched).
+	void replayControl(){
+		auto replay=this.replay;
+		if(!replay||!controller.hasStarted) return;
+		if(replay.held){ // (the position is dragged with the mouse)
+			if(mouse.visible&&!mouse.menuMode&&eventManager.mouseButtonPressed[MB_LEFT])
+				replay.seek(info.replayBar.frameAt(replayBarMousePosition().x));
+			else replay.held=false;
+			mouseButtonDown[MB_LEFT]=mouseButtonUp[MB_LEFT]=0;
+		}
+		if(mouse.menuMode) return;
+		auto shift=shiftPressed();
+		auto skip=(shift?60:10)*updateFPS;
+		int pressed(int key){
+			auto result=keyDown[key];
+			keyDown[key]=0;
+			return result;
+		}
+		if(!ctrlPressed()){
+			if(auto n=pressed(KEY_PAGEUP)) replay.seekBy(-n*skip);
+			if(auto n=pressed(KEY_PAGEDOWN)) replay.seekBy(n*skip);
+			if(!shift){
+				foreach(_;0..pressed(KEY_SPACE)) replay.togglePaused();
+				foreach(_;0..pressed(KEY_R)) replay.play(!replay.backwards);
+				if(auto n=pressed(KEY_COMMA)) replay.step(-n);
+				if(auto n=pressed(KEY_PERIOD)) replay.step(n);
+				if(auto n=pressed(KEY_LEFTBRACKET)) replay.changeSpeed(-n);
+				if(auto n=pressed(KEY_RIGHTBRACKET)) replay.changeSpeed(n);
+				if(pressed(KEY_BACKSPACE)) replay.resetSpeed();
+				if(pressed(KEY_HOME)) replay.seek(0);
+				if(pressed(KEY_END)) replay.seek(replay.lastFrame);
+				if(pressed(KEY_H)%2) replayBarHidden=!replayBarHidden;
+			}
+		}
+		if(!replayBarActive()||!mouse.visible||mouse.dragging||mouse.status==MouseStatus.rectangleSelect) return;
+		auto position=replayBarMousePosition();
+		if(!ReplayBar.contains(position)) return;
+		if(mouseButtonDown[MB_LEFT]){
+			final switch(ReplayBar.buttonAt(position)) with(ReplayButton){
+				case none: break;
+				case timeline:
+					replay.held=true;
+					replay.seek(info.replayBar.frameAt(position.x));
+					break;
+				case back: replay.seekBy(-skip); break;
+				case playBackwards: replay.play(true); break;
+				case pause: replay.togglePaused(); break;
+				case play: replay.play(false); break;
+				case forward: replay.seekBy(skip); break;
+				case slower: replay.changeSpeed(-1); break;
+				case faster: replay.changeSpeed(1); break;
+			}
+			mouse.leftButtonX=mouse.leftButtonY=float.nan; // (no rectangle selection)
+		}
+		mouseButtonDown[MB_LEFT]=mouseButtonUp[MB_LEFT]=0; // (nothing behind the bar is clicked)
+	}
+	// after frames were skipped or while the replay goes backwards: what was remembered with a frame number is not valid anymore
+	private int replayJumps=0;
+	private bool replayIsRegular(){ return !replay||!replay.paused&&!replay.seeking&&!replay.held&&!replay.backwards&&replay.speed<=2.0f; }
+	private void updateAfterReplayJump(){
+		auto replay=this.replay;
+		if(!replay||replayIsRegular&&replayJumps==replay.numJumps) return;
+		replayJumps=replay.numJumps;
+		auto frame=state.current.frame;
+		mouse.cachedTargetFrame=min(mouse.cachedTargetFrame,frame);
+		mouse.targetUpdateFrame=min(mouse.targetUpdateFrame,frame);
+		mouse.xmenuFrame=min(mouse.xmenuFrame,frame);
+		lastSelectedId=0;
+		lastSelectedFrame=min(lastSelectedFrame,frame);
+		advisorCooldowns=AdvisorCooldowns.init;
+		advisorCooldowns.lastCinematicsFrame=frame; // (the advisor does not report what happened before)
+	}
+	private void updateReplayAudio(){
+		auto replay=this.replay;
+		if(!replay) return;
+		audio.setReplay(replay.velocity,replay.numJumps,state.current,renderSide);
+		if(!replay.backwards||controller.gamePaused) return;
+		auto frame=state.current.frame;
+		foreach_reverse(ref voice;replay.voices(frame-audio.longestVoice,frame-1))
+			if(voice.side==-1||voice.side==renderSide) audio.playReversedVoice(voice.sound,voice.frame,frame);
+	}
+
 	void observerControl(Duration dt){
 		Vector3f forward = fpview.camera.worldTrans.forward;
 		Vector3f right = fpview.camera.worldTrans.right;
@@ -6055,7 +6160,7 @@ final class SacScene: Scene{
 		if(!state) mouse.frame+=1;
 
 		if(state) updateAdvisorCinematics();
-		if(state&&camera.target){
+		if(state&&camera.target&&replayIsRegular){
 			if(auto wizard=state.current.getWizard(camera.target))
 				stateAdvisorHelpSpeech(wizard);
 		}
@@ -6772,6 +6877,7 @@ final class SacScene: Scene{
 		//writeln(DagonBackend.getTotalGPUMemory()," ",DagonBackend.getAvailableGPUMemory());
 		//writeln(eventManager.fps);
 		bool captured=triggerInputCaptured();
+		if(!captured) replayControl();
 		if(!mouse.menuMode&&!captured){
 			if(observing) observerControl(dt);
 			if(options.debugHotkeys&&state&&controller&&!controller.network&&options.playbackFilename=="") stateTestControl();
@@ -6793,6 +6899,7 @@ final class SacScene: Scene{
 				updateSpeechHistory(dt);
 				frameprof.markLogic("misc");
 				controller.run(); // (the simulation steps and the network)
+				updateAfterReplayJump();
 				frameprof.markLogic("run");
 				updateRenderSide();
 				updateCampaign();
@@ -6901,6 +7008,7 @@ final class SacScene: Scene{
 		if(audio) audio.startFade=startFade;
 		// the sounds of the map (e.g. the looping sounds of buildings) start once the map is shown, not while the loading screen is
 		if(audio&&mapShown()){
+			updateReplayAudio();
 			audio.setGamePaused(controller&&controller.gamePaused,triggerQuestionPauses()); // (the sounds of the game pause with the game state)
 			audio.update(dt,fpview.viewMatrix,state.current,renderSide);
 		}
@@ -8525,8 +8633,10 @@ static:
 	@property AudioBackend!DagonBackend audio(){
 		return scene.audio;
 	}
+	// (replays: the sounds of frames that are not shown, see ReplayControl)
+	private bool silent(){ return controller&&controller.replay&&controller.replay.silent; }
 	void loopingSoundSetup(StaticObject!DagonBackend object){
-		if(audio) audio.loopingSoundSetup(object);
+		if(audio&&!silent) audio.loopingSoundSetup(object);
 	}
 	void deleteLoopingSounds(){
 		if(audio) audio.deleteLoopingSounds();
@@ -8535,6 +8645,10 @@ static:
 		if(audio&&scene.state) audio.updateAudioAfterRollback(scene.state.current,scene.renderSide);
 	}
 	void queueDialogSound(int side,char[4] sound,DialogPriority priority){
+		if(auto replay=controller?controller.replay:null){
+			replay.addVoice(side,sound);
+			if(replay.silent||replay.speed>2.0f) return; // (there is no time for them)
+		}
 		if(!audio||side!=-1&&side!=scene.renderSide) return;
 		audio.queueDialogSound(sound,priority);
 	}
@@ -8548,7 +8662,7 @@ static:
 		AudioBackend!DagonBackend.getBuffer(sound);
 	}
 	void playSpellbookSound(int side,SpellbookSoundFlags flags,char[4] sound,float gain=1.0f){
-		if(!audio||side!=-1&&side!=scene.renderSide) return;
+		if(!audio||silent||side!=-1&&side!=scene.renderSide) return;
 		final switch(scene.spellbookTab){
 			case SpellType.creature: if(flags&SpellbookSoundFlags.creatureTab) break; return;
 			case SpellType.spell: if(flags&SpellbookSoundFlags.spellTab) break; return;
@@ -8557,7 +8671,7 @@ static:
 		audio.playSound(sound,gain,true);
 	}
 	void stopSoundsAt(int id){
-		if(!audio) return;
+		if(!audio||silent) return;
 		audio.stopSoundsAt(id);
 	}
 }

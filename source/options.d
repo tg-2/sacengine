@@ -218,6 +218,7 @@ struct Options{
 	bool compressRecording=true;
 	int logCore=0;
 	string playbackFilename="";
+	bool replayBar=true; // position, speed and buttons of a replay on the screen (H hides and shows them, see replaycontrol.d)
 	string continueFilename="";
 	int continueFrame=int.min;
 	bool quickContinue=true;

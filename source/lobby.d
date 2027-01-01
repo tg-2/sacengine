@@ -1386,6 +1386,7 @@ class Lobby(B){
 			}
 			bool afterStep(){
 				recording.report(gameState);
+				if(controller&&controller.replay) controller.replay.simulated(gameState.current);
 				if(gameState.current.frame%1000==0){
 					writeln("continue: simulated ",gameState.current.frame," of ",options.continueFrame," frames");
 				}
@@ -2645,6 +2646,7 @@ class Lobby(B){
 	}do{
 		if(!controller) controller=new Controller!B(hasSlot?slot:-1,gameState,network,recording,playback);
 		if(hasSlot) controller.setControlledSlot(slot);
+		if(controller.replay) controller.replay.useStoredStates=options.quickContinue;
 		B.setState(controller.state);
 		B.setController(controller);
 	}
