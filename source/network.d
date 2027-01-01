@@ -2014,6 +2014,7 @@ struct Player{
 	}
 	MonoTime packetTime;
 	Duration packetRelayTime; // (RelayLink.clock at packetTime)
+	MonoTime joinTime; // (host: when the player asked to join, see Network.waitForDrop)
 	Duration ping=-1.seconds;
 	@property MonoTime oldestPingTime(){
 		if(!pingTimes||pingTimes.empty) return MonoTime.zero;
@@ -2951,7 +2952,7 @@ final class Network(B){
 					return false;
 				}
 				assert(!!synchQueue);
-				if(synchQueue.end<=p.synchFrame&&p.synchFrame<=committedFrame){ // (the committed state of the host has not reached the frame yet)
+				if(synchQueue.end<=p.synchFrame){ // (the committed state of the host has not reached the frame yet, so it is not known if the hash is wrong)
 					addPendingSynch(sender,p.synchFrame,p.synchHash);
 					return true;
 				}
@@ -3344,20 +3345,36 @@ final class Network(B){
 		// TODO: more reliable authentication, e.g. with randomly-generated id or public key
 		return false;
 	}
+	// a player who lost the connection can be back before the host has noticed this (see dropDelay). it must not get another place
+	// in the game then: it would have no wizard, and the game would wait forever for the player who had it. therefore, while there is
+	// a connected player with the same name, the new one waits until the old connection is dropped, or until it is known to work.
+	// returns whether the player still has to wait
+	// TODO: add reliable player authentication
+	enum rejoinDelay=1.seconds;
+	private bool waitForDrop(ref Player joining,Controller!B controller)in{
+		assert(isHost);
+	}do{
+		if(!joining.settings.name.length) return false;
+		auto time=B.time();
+		foreach(i;0..cast(int)players.length){
+			auto player=&players[i];
+			if(i==host||!player.connection) continue;
+			if(player.settings.name!=joining.settings.name||player.settings.observer!=joining.settings.observer) continue;
+			if(player.alive){
+				if(player.packetTime>=joining.joinTime+rejoinDelay) continue; // (another player with this name)
+				if(time-joining.joinTime<rejoinDelay||time-lastUpdate>=rejoinDelay/2) return true; // (first read what has arrived)
+				if(player.packetTime!=MonoTime.init&&silence(i)<(isUnresponsiveStatus(player.status)?dropDelay:rejoinDelay)) return true;
+				report!true(i,"joins again, the previous connection is silent");
+			}
+			dropPlayer(i,controller);
+			dumpPlayerInfo();
+			return true; // (the game is paused first, as for all players who drop, see Controller.updateNetwork)
+		}
+		return false;
+	}
 	int addPlayer(Player player)in{
 		assert(isHost);
 	}do{
-		// this seems to help somewhat with detecting reconnection attempts
-		// TODO: add reliable player authentication
-		foreach(i;0..players.length){
-			if(!players[i].connection) continue;
-			foreach(j;0..10) if(players[i].connection.alive) players[i].connection.send(Packet.nop);
-			if(!players[i].alive){
-				dropPlayer(cast(int)i,null);
-				dumpPlayerInfo();
-			}
-		}
-
 		/+auto validSpots=chain(iota(players.length).filter!(i=>i!=host&&canReplacePlayer(player,players[i],false)),
 		                      iota(players.length+1).filter!(i=>i!=host&&(i==players.length||canReplacePlayer(player,players[i],true))));+/
 		auto fltr1=closure!((i,host,player,players)=>i!=host&&canReplacePlayer(player,players[i],false))(host,player,players.data);
@@ -3379,6 +3396,9 @@ final class Network(B){
 			if(pauseOnDrop) player.committedFrame=players[newId].committedFrame;
 			else player.committedFrame=players[me].committedFrame;
 			players[newId]=player;
+			// the others may know a later frame from before the player dropped (its timer was ahead), and commit packets never go back:
+			// without this they would commit frames before the commands of this player are known
+			foreach(i,ref other;players.data) if(i!=me&&i!=newId) other.send(Packet.resetCommitted(newId,player.committedFrame));
 		}else players~=player;
 		//foreach(other;iota(cast(int)players.length).filter(i=>i!=newId))
 		foreach(other;iota(cast(int)players.length).filterf(closure!((i,newId)=>i!=newId)(newId)))
@@ -3423,7 +3443,7 @@ final class Network(B){
 		reportedToRelay=message;
 		sendMessage(relayLink.control,message);
 	}
-	void acceptNewConnections(){
+	void acceptNewConnections(Controller!B controller){
 		if(hostingOnRelay) reportToRelay();
 		if(!acceptingNewConnections||!listener.accepting) return;
 		if(isHost){
@@ -3450,35 +3470,40 @@ final class Network(B){
 		}else{
 			// TODO: accept peer-to-peer connections to decrease latency
 		}
+		void removePending(int i){
+			swap(pendingJoin[i],pendingJoin[$-1]);
+			pendingJoin.length=pendingJoin.length-1;
+		}
 		for(int i=0;i<pendingJoin.length;){
 			if(!pendingJoin[i].alive){
 				stderr.writeln("failed join attempt");
 				stderr.flush();
 				pendingJoin[i].connection.close();
-				swap(pendingJoin[i],pendingJoin[$-1]);
-				pendingJoin.length=pendingJoin.length-1;
-			}else if(pendingJoin[i].ready){
-				auto p=pendingJoin[i].receive();
-				if(p.type==PacketType.join){
-					assert(pendingJoin[i].rawReady);
-					try{
+				removePending(i);
+			}else if(pendingJoin[i].joinTime!=MonoTime.init||pendingJoin[i].ready){
+				try{
+					if(pendingJoin[i].joinTime==MonoTime.init){
+						enforce(pendingJoin[i].receive().type==PacketType.join,"no join packet");
+						assert(pendingJoin[i].rawReady);
 						import serialize_;
 						pendingJoin[i].receiveRaw((scope ubyte[] data){ deserialize(pendingJoin[i].settings,ObjectState!B.init,data); });
 						if(auto nickname=accountNickname(pendingJoin[i])) pendingJoin[i].settings.name=nickname;
-						auto newId=addPlayer(pendingJoin[i]);
-						report(newId,"joined");
-					}catch(Exception e){
-						stderr.writeln("bad join attempt: ",e.msg);
-						stderr.flush();
-						pendingJoin[i].connection.close();
+						pendingJoin[i].joinTime=B.time();
+						// this seems to help somewhat with detecting reconnection attempts
+						foreach(ref player;players.data) foreach(j;0..10) player.send(Packet.nop);
 					}
-				}else{
-					stderr.writeln("bad join attempt");
+					if(waitForDrop(pendingJoin[i],controller)){
+						i++;
+						continue;
+					}
+					auto newId=addPlayer(pendingJoin[i]);
+					report(newId,"joined");
+				}catch(Exception e){
+					stderr.writeln("bad join attempt: ",e.msg);
 					stderr.flush();
 					pendingJoin[i].connection.close();
 				}
-				swap(pendingJoin[i],pendingJoin[$-1]);
-				pendingJoin.length=pendingJoin.length-1;
+				removePending(i);
 			}else i++;
 		}
 	}
@@ -3654,7 +3679,7 @@ final class Network(B){
 	void update(Controller!B controller){
 		if(relayLost) return;
 		bool responsive=lastUpdate!=MonoTime.init&&B.time()-lastUpdate<dropDelay/2; // (otherwise first read what has arrived)
-		acceptNewConnections();
+		acceptNewConnections(controller);
 		dumpPlayerInfo();
 		for(int i=0;i<players.length;i++){
 			if(!players[i].connection) continue;
