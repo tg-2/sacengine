@@ -262,10 +262,39 @@ extern(C) void* web_symbol(const(char)* name,size_t length){
 	}
 }
 
-// (zerotier.d: no shared libraries)
+// ---- ZeroTier (zerotier.js instead of the shared library libzt, zerotier.d) ----
+private enum zerotierFunctions=[
+	["zts_web_relay","void","(const(char)*)"],["zts_init_from_storage","int","(const(char)*)"],["zts_node_start","int","()"],["zts_node_stop","int","()"],
+	["zts_node_is_online","int","()"],["zts_node_get_id","ulong","()"],["zts_net_join","int","(ulong)"],["zts_net_leave","int","(ulong)"],
+	["zts_net_transport_is_ready","int","(ulong)"],["zts_net_get_broadcast","int","(ulong)"],["zts_net_get_mtu","int","(ulong)"],
+	["zts_addr_is_assigned","int","(ulong,uint)"],["zts_addr_get","int","(ulong,uint,void*)"],["zts_addr_get_str","int","(ulong,uint,char*,uint)"],
+	["zts_util_ipstr_to_saddr","int","(const(char)*,ushort,void*,uint*)"],["zts_bsd_socket","int","(int,int,int)"],["zts_set_blocking","int","(int,int)"],
+	["zts_bsd_connect","int","(int,const(void)*,uint)"],["zts_bsd_bind","int","(int,const(void)*,uint)"],["zts_bsd_listen","int","(int,int)"],
+	["zts_bsd_accept","int","(int,void*,uint*)"],["zts_bsd_read","int","(int,void*,size_t)"],["zts_bsd_write","int","(int,const(void)*,size_t)"],
+	["zts_bsd_sendto","int","(int,const(void)*,size_t,int,const(void)*,uint)"],["zts_bsd_recvfrom","int","(int,void*,size_t,int,void*,uint*)"],
+	["zts_bsd_getsockopt","int","(int,int,int,void*,uint*)"],["zts_bsd_setsockopt","int","(int,int,int,const(void)*,uint)"],["zts_bsd_poll","int","(void*,uint,int)"],
+	["zts_bsd_shutdown","int","(int,int)"],["zts_bsd_close","int","(int)"],["zts_get_last_socket_error","int","(int)"],
+];
+private string zerotierImports(){
+	string result="";
+	foreach(f;zerotierFunctions) result~="@llvmAttr(mod,\"zt\") @llvmAttr(nam,\""~f[0]~"\") "~f[1]~" web_"~f[0]~f[2]~";\n";
+	return result;
+}
+private string zerotierCases(){
+	string result="";
+	foreach(f;zerotierFunctions) result~="case \""~f[0]~"\": return cast(void*)&web_"~f[0]~";\n";
+	return result;
+}
+private extern(C) nothrow @nogc{ mixin(zerotierImports()); }
 extern(C) nothrow @nogc{
-	void* dlopen(const(char)*,int){ return null; }
-	void* dlsym(void*,const(char)*){ return null; }
+	void* dlopen(const(char)*,int){ return &dummyContext; } // (libzt is the only one)
+	void* dlsym(void*,const(char)* name){
+		import core.stdc.string: strlen;
+		switch(name[0..strlen(name)]){
+			mixin(zerotierCases());
+			default: return null;
+		}
+	}
 	int dlclose(void*){ return 0; }
 	char* dlerror(){ return cast(char*)"not available in the browser"; }
 }

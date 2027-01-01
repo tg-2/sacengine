@@ -170,5 +170,17 @@ function makeWASI({ memory, args, print, persist }) {
 		path_link() { return E.NOSYS; }, path_symlink() { return E.NOSYS; }, path_readlink() { return E.INVAL; },
 		sock_accept() { return E.NOSYS; }, sock_recv() { return E.NOSYS; }, sock_send() { return E.NOSYS; }, sock_shutdown() { return E.NOSYS; },
 	};
-	return { imports: W, addFile, addDir, root, exists: p => !!lookup(root, p) };
+	function readFolder(path, prefix = "") { // [[name, Uint8Array]], with the files in its folders
+		const d = lookup(root, path), r = []; if (!d || !d.entries) return r;
+		for (const f of d.entries.values()) {
+			if (f.entries) { r.push(...readFolder(path + "/" + f.name, prefix + f.name + "/")); continue; }
+			const data = new Uint8Array(f.size); read(f, 0, data, 0, f.size); r.push([prefix + f.name, data]);
+		}
+		return r;
+	}
+	function saveFile(path, data) { // (null: remove it)
+		if (data) { addFile(path, data, true); persist(path, data); return; }
+		const f = lookup(root, path); if (f && !f.entries) { f.parent.entries.delete(f.name.toLowerCase()); persist(path, null); }
+	}
+	return { imports: W, addFile, addDir, readFolder, saveFile, root, exists: p => !!lookup(root, p) };
 }

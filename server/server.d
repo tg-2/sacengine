@@ -7,7 +7,7 @@
 // The connections are encrypted (secure.d), an account is the public key of a player. The messages are explained in internet.d.
 // The owner administrates the server in its console or, as a player with the role operator, with the same commands in the chat.
 
-import internet, network, relay, secure, util: Array;
+import internet, network, relay, secure, zerotierrelay, util: Array;
 import std.stdio, std.conv, std.exception, std.algorithm, std.array, std.json, std.format: format;
 import std.string: strip, startsWith, indexOf;
 import std.datetime: Clock;
@@ -27,6 +27,7 @@ struct Options{
 	int logDays=30; // (0: the log is not saved)
 	ulong zerotierNetwork=0;
 	string zerotierIdentity="zerotier-identity-server";
+	bool zerotierRelay=false; // (for players in a browser, see zerotierrelay.d)
 }
 
 enum operatorRole="operator", moderatorRole="moderator", bridgeRole="bridge"; // (other roles only open private rooms. bridge: the Discord bot)
@@ -204,6 +205,7 @@ final class Session{ // a player who is connected
 	SecureConnection connection;
 	string address; // (only kept while the player is connected, and for bans until the server is restarted)
 	WebSocketServerConnection proxied; // (from a tunnel or proxy on this computer, which has not said the address yet)
+	WebSocketServerConnection request; // (may ask for the ZeroTier relay)
 	Account account; // (null: has not logged in yet)
 	Room room;
 	string commit;
@@ -353,6 +355,7 @@ final class Server{
 			zerotier.netId=options.zerotierNetwork;
 			while(!zerotier.step()) Thread.sleep(50.msecs);
 		}
+		if(options.zerotierRelay) zerotierRelay=new ZerotierRelay();
 		listener.make(!!options.zerotierNetwork,options.port);
 	}
 
@@ -1595,6 +1598,7 @@ final class Server{
 			secure.remainingDataLimit=1<<22;
 			sessions~=new Session(secure,address);
 			sessions[$-1].proxied=proxied;
+			if(zerotierRelay) sessions[$-1].request=cast(WebSocketServerConnection)connection;
 		}
 	}
 	// returns false once the connection is not one of a player who is logged in or about to do so
@@ -1611,6 +1615,18 @@ final class Server{
 					return false;
 				}
 				session.address=address;
+			}
+		}
+		if(session.request){ // (before anything is read)
+			session.request.alive;
+			if(session.request.upgraded){
+				auto request=session.request;
+				session.request=null;
+				auto path=request.path.findSplit("?");
+				if(path[0]==relayPath){
+					if(!zerotierRelay.add(request,session.address,path[2])) connection.close();
+					return false; // (the connection stays open)
+				}
 			}
 		}
 		for(int i=0;i<64&&!session.closing&&connection.ready;i++){
@@ -1684,9 +1700,11 @@ final class Server{
 			}
 		}
 	}
+	ZerotierRelay zerotierRelay; // (null: disabled)
 	void step(){
 		accept();
 		stepSessions();
+		if(zerotierRelay) zerotierRelay.step();
 		stepGames();
 		stepReplays();
 		try{
@@ -1795,7 +1813,8 @@ int main(string[] args){
 			"max-games","(64)",&options.maxGames,
 			"max-players","(512)",&options.maxPlayers,
 			"zerotier-network","also listen in this ZeroTier network",&zerotierNetwork,
-			"zerotier-identity","folder for the ZeroTier identity (zerotier-identity-server)",&options.zerotierIdentity);
+			"zerotier-identity","folder for the ZeroTier identity (zerotier-identity-server)",&options.zerotierIdentity,
+			"zerotier-relay","pass on the ZeroTier packets of players in a browser",&options.zerotierRelay);
 		if(help.helpWanted){
 			defaultGetoptPrinter("SacEngine server. Commands can be typed while it runs, see /help.",help.options);
 			return 0;

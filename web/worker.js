@@ -1,6 +1,6 @@
 // Runs the engine. The page (main.js) sends the picked files and the input, and plays the sound.
 "use strict";
-importScripts("gl.js", "al.js", "wasi.js");
+importScripts("gl.js", "al.js", "wasi.js", "zerotier.js");
 let instance = null, canvas = null, running = false, GL = null, frames = 0, pending = [];
 const memory = () => instance.exports.memory;
 const post = (type, data, transfer) => postMessage([type, data], transfer || []);
@@ -72,10 +72,11 @@ onmessage = async ({ data: [type, data] }) => {
 	for (const [path, file] of data.files) wasi.addFile(path, file);
 	for (const [path] of data.saved) if (path.endsWith("/")) wasi.addDir(path.slice(0, -1));
 	for (const [path, content] of data.saved) if (!path.endsWith("/")) wasi.addFile(path, content, true);
+	const zt = makeZeroTier({ memory, readFolder: wasi.readFolder, saveFile: wasi.saveFile, print: (l, error) => post("print", [l, error]) });
 	try {
 		const url = "sacengine.wasm", response = await fetch(url); if (!response.ok) throw new Error("cannot load " + url);
 		const module = await WebAssembly.compileStreaming(response).catch(async () => WebAssembly.compile(await (await fetch(url)).arrayBuffer()));
-		const imports = { wasi_snapshot_preview1: wasi.imports, gl: GL.imports, al, web };
+		const imports = { wasi_snapshot_preview1: wasi.imports, gl: GL.imports, al, web, zt };
 		for (const i of WebAssembly.Module.imports(module)) if (!(imports[i.module] ||= {})[i.name]) { console.warn("missing import", i.module, i.name); imports[i.module][i.name] = () => { throw new Error("not available: " + i.name); }; }
 		instance = await WebAssembly.instantiate(module, imports);
 		post("loaded");

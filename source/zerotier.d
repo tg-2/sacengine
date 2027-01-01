@@ -99,6 +99,7 @@ enum load=q{
 
 extern(C):
 int zts_init_from_storage(const char* path){ mixin(load); return sym(path); }
+version(WebAssembly) void zts_web_relay(const char* address){ mixin(load); return sym(address); } // (not in libzt, see web/zerotier.js)
 int zts_node_start(){ mixin(load); return sym(); }
 int zts_node_stop(){ mixin(load); return sym(); }
 int zts_node_is_online(){ mixin(load); return sym(); }
@@ -243,6 +244,7 @@ version(Windows){
 struct ZerotierConnector{
 	string identityFolder;
 	ulong netId;
+	version(WebAssembly) string relay; // (browsers cannot send UDP)
 	enum Stage{
 		start,
 		waitingForNode,
@@ -257,6 +259,7 @@ struct ZerotierConnector{
 		import std.stdio;
 		final switch(stage) with(Stage){
 			case start:
+				version(WebAssembly) zts_web_relay(relay.toStringz);
 				int err=zts_init_from_storage(identityFolder.toStringz);
 				enforce(err==zts_err_ok, "failed to initialize zerotier");
 				writeln("zerotier initialized");
