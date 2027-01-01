@@ -3,7 +3,7 @@
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
 // The part of std.socket that is used by network.d, for WebAssembly. Browsers can only open WebSocket connections:
-// connecting works (to a WebSocket server or proxy that passes the bytes on), listening and UDP do not.
+// connecting works (to a WebSocket server or proxy that passes the bytes on), listening and UDP do not (only with ZeroTier, zerotier.d).
 module websocket_;
 version(WebAssembly):
 import core.time: Duration;

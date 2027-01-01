@@ -177,6 +177,7 @@ struct Options{
 	// zerotier
 	string zerotierIdentity="zerotier-identity";
 	ulong zerotierNetwork=0;
+	string zerotierRelay=""; // browser only: WebSocket address of a relay for ZeroTier packets (sacserver --zerotier-relay)
 	// multiplayer
 	bool host=false;
 	int numSlots=1;

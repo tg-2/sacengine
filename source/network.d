@@ -1011,7 +1011,12 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 	// Address of the player according to the last proxy (X-Forwarded-For, null: none). Only to be believed if this proxy can be trusted.
 	// The proxy appends to what it receives, so only the end of the list is not chosen by the player. Known once upgraded is true.
 	string forwardedAddress;
+	string path; // (that was requested, with what comes after "?", known once upgraded is true)
 	bool upgraded(){ return wsMode&&wsReady; }
+	size_t unsent(){ return outBuf.length-outPos; }
+	// (another protocol than the one of the game, see server/zerotierrelay.d)
+	long receiveBytes(scope ubyte[] data){ return alive?tryReceive(data):0; }
+	bool sendBytes(scope ubyte[] data){ return trySend(data)==data.length; } // (at most 65536 bytes)
 	static string lastForwarded(const(char)[] list){
 		import std.string: strip, lastIndexOf;
 		for(;;){
@@ -1251,6 +1256,7 @@ version(WebAssembly){}else class WebSocketServerConnection: TCPConnection{ // ac
 			if(end<bytes.length) wsAppend(wsRaw,bytes[end..$]); // pipelined WS bytes appended before httpBuf is cleared
 			httpBuf.length=0; httpPos=0;
 			forwardedAddress=lastForwarded(forwarded);
+			path=lines[0].split(" ")[1].idup;
 			wsReady=true;
 			if(!flushOut()){ closeSocketNow(); return; }
 			parseWsFrames();
@@ -1671,6 +1677,7 @@ struct Listener{
 	bool webSocket=true; // native TCP listeners also accept WebSocket connections (sniff "GET "; set false for raw TCP only)
 	void make(bool useZerotier,ushort port=listeningPort){
 		if(useZerotier) makeZerotier(port);
+		version(WebAssembly) if(useZerotier) return; // (browsers cannot listen anywhere else)
 		enforce(!listener, "listener already exists");
 		listener=new Socket(AddressFamily.INET,SocketType.STREAM);
 		listener.setOption(SocketOptionLevel.SOCKET,SocketOption.REUSEADDR,true);
@@ -1814,6 +1821,10 @@ struct Broadcaster{
 
 
 	int listen_fd=-1;
+	// ZeroTier needs up to two minutes to tell the others that somebody new listens to broadcasts, but they know it at once if this one
+	// sends a broadcast, too. (The others ignore what is in it.)
+	MonoTime nextSearch;
+	enum searchDelay=1.seconds, search="SacEngine search";
 	int listenZerotier(scope ubyte[] buffer,ref string from){
 		if(listen_fd==-1){
 			int fd=zts_bsd_socket(zts_af_inet,zts_sock_dgram,zts_ipproto_udp);
@@ -1832,6 +1843,12 @@ struct Broadcaster{
 			err=zts_set_blocking(fd,false);
 			enforce(err==zts_err_ok,"failed to set blocking mode");
 			listen_fd=fd;
+		}
+		auto time=MonoTime.currTime;
+		if(nextSearch<=time&&zts_addr_is_assigned(net_id,zts_af_inet)){
+			nextSearch=time+searchDelay;
+			ubyte[search.length] data=cast(immutable(ubyte)[search.length])search;
+			sendZerotier(data[]);
 		}
 		zts_sockaddr_in from_addr=listen_addr;
 		uint from_addrlen=from_addr.sizeof;

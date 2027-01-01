@@ -1012,6 +1012,7 @@ class Lobby(B){
 		if(!options.zerotierNetwork||zerotier.ready) return true;
 		zerotier.identityFolder=options.zerotierIdentity;
 		zerotier.netId=options.zerotierNetwork;
+		version(WebAssembly) zerotier.relay=options.zerotierRelay;
 		return zerotier.step();
 	}
 

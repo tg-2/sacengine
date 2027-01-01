@@ -435,6 +435,8 @@ int applySettings(string[] args,ref Options options){
 			options.zerotierNetwork=to!ulong(opt["--zerotier-network=".length..$],0x10);
 		}else if(opt.startsWith("--zerotier-identity=")){
 			options.zerotierIdentity=opt["--zerotier-identity=".length..$];
+		}else if(opt.startsWith("--zerotier-relay=")){
+			options.zerotierRelay=opt["--zerotier-relay=".length..$];
 		}else if(opt.startsWith("--server=")){
 			options.server=opt["--server=".length..$];
 		}else if(opt.startsWith("--player-key=")){

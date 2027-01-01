@@ -96,7 +96,7 @@ struct LanGames{
 		broadcaster.make(zerotierNetwork,!!zerotierNetwork);
 	}
 	void close(){
-		if(open) broadcaster.closeListener();
+		if(open) broadcaster.close();
 		open=false;
 		games=null;
 		error=null;
@@ -118,7 +118,7 @@ struct LanGames{
 			}
 		}catch(Exception e){ // (e.g. the port cannot be used)
 			error=e.msg;
-			broadcaster.closeListener();
+			broadcaster.close();
 			open=false;
 		}
 		games=games.filter!((ref game)=>time-game.seen<timeout).array;
