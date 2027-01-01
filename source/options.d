@@ -168,7 +168,7 @@ struct Options{
 	bool blindOnShield=true; // Oil blinds shielded creatures (--no-blind-on-shield: shielded oiled creatures keep sight and orders; host setting)
 	bool terrainScars=true; // scars on the terrain in the game state (--no-terrain-scars disables them for everyone)
 	int maxScarTextures=256; // number of scarred terrain cells shown (client option; original: 'mscr', 32 to 256, default 256)
-	bool alwaysOnMinimap=false;
+	bool alwaysOnMinimap=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
 	int delayStart=0;
