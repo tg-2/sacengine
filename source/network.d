@@ -2301,6 +2301,7 @@ final class Network(B){
 	bool tookOver=false; // (this player replaced another host)
 	bool temporaryHost=false; // (this player only hosts the game because no active player was left)
 	bool returnHost=false; // (the player who created the game was missed and is back: it gets the role again)
+	bool irreplaceableHost=false; // (mission of a campaign: only this player can host it, without it the relay disconnects the others)
 	void delegate() onHostChanged=null; // (this or another player replaced the host)
 	enum creator=0; // (the player who created the game, also after it has left and joined again)
 	private void joinedRelay(ref Packet p)in{ // (first packet of the relay)
@@ -2427,7 +2428,7 @@ final class Network(B){
 	// host: how well the guests could replace it, for when it is gone (0: not at all): they need the state of the game
 	// (or in the lobby the map), players who play are preferred over observers
 	private int relayRank(ref Player player){
-		if(!isConnectedStatus(player.status)) return 0;
+		if(irreplaceableHost||!isConnectedStatus(player.status)) return 0;
 		if(!players[me].initialized) return player.status<PlayerStatus.pendingGameInit?0:player.requiredToControlState?2:1;
 		if(!player.initialized||player.status.among(PlayerStatus.lateJoining,PlayerStatus.pendingLoad,PlayerStatus.waitingOnData)) return 0;
 		return (player.isControllingState?2:0)+(isDesynchedStatus(player.status)||player.status==PlayerStatus.playingBadSynch?1:2);

@@ -999,6 +999,7 @@ class Lobby(B){
 		network=new Network!B(options);
 		auto lobbyOptions=&options; // (those of the game, they outlive the lobby)
 		network.onHostChanged=(){ hostChanged(*lobbyOptions); };
+		network.irreplaceableHost=!!campaign; // (the saved wizard and the progress of the campaign are only known here)
 	}
 
 	import core.time: MonoTime, msecs, seconds;
@@ -1430,6 +1431,7 @@ class Lobby(B){
 			if(state==LobbyState.connected){
 				if(!trySynch())
 					return false;
+				enforce(!campaign||isHost,"another player already hosts this game");
 				if(network.hostingOnRelay) // (the joined address was a relay, see Network.joinedRelay)
 					options.numSlots=max(options.numSlots,2); // (as Create in the main menu)
 			}

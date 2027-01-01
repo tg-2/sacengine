@@ -55,6 +55,7 @@ struct CampaignRules{
 	bool warlords=false; // the Warlord bot plays the enemy wizards
 	bool lobby=false; // a lobby opens before every mission
 	bool multiplayer=false; // other players can join this lobby and play the other wizards of the map (see campaignSlots)
+	bool server=false; // the lobby is a game on the dedicated server (Internet mode, see SacScene.openInternetCampaign)
 }
 
 final class CampaignSession{

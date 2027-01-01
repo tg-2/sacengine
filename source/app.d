@@ -798,8 +798,10 @@ int run(string[] args){
 	}
 	import internet: InternetSession,ServerLogin;
 	import replay: ReplaySender;
+	import campaign: CampaignSession;
 	ReplaySender!B replaySender;
-	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init){ // (server: with a ticket for one of its games)
+	// server: with a ticket for one of its games, mission: this player hosts the next mission of this campaign there
+	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init,CampaignSession mission=null){
 		import dagonBackend: MainMenuJoinStatus;
 		if(joiningLobby||lobby) return false;
 		activeOptions=&options;
@@ -807,6 +809,7 @@ int run(string[] args){
 		options.joinIP=address.length?address:broadcast;
 		auto joining=joiningLobby=makeLobby!B(options);
 		joining.serverLogin=server;
+		joining.campaign=mission;
 		B.setMainMenuJoinStatus(options.joinIP==broadcast?MainMenuJoinStatus.finding:MainMenuJoinStatus.joining);
 		B.addLogicCallback((){
 			if(joiningLobby!is joining) return false; // (aborted)
@@ -856,21 +859,25 @@ int run(string[] args){
 		campaignOptions.numSlots=1;
 		campaignOptions.slot=0; // (the player of the scenario, see sids.singlePlayerSide)
 		campaignOptions.sides=null;
-		import campaign: CampaignSession, CampaignRules, MissionResult, finishedWizard, campaignFileName;
+		import campaign: CampaignRules, MissionResult, finishedWizard, campaignFileName;
 		import wiz: SavedWiz, loadWiz, displayName;
 		CampaignSession campaign=null; // the campaign that is being played
 		string campaignMap=null; // the mission that starts next
-		bool startCampaignMission(){
+		void setCampaignMission(){
 			campaignOptions.map=campaignMap;
 			campaignMap=null;
 			campaignOptions.gameMode=GameMode.scenario;
 			// (a lobby before every mission: the player of the campaign hosts it if others can join, it has a slot for each wizard of the map)
 			campaignOptions.lobby=options.lobby||campaign.rules.lobby;
-			campaignOptions.host=campaign.rules.lobby&&campaign.rules.multiplayer;
+			campaignOptions.host=campaign.rules.lobby&&campaign.rules.multiplayer&&!campaign.rules.server;
+			campaignOptions.joinIP=""; // (set by joinFromMainMenu)
 			campaignOptions.numSlots=1;
 			campaignOptions.slot=0;
 			campaignOptions.name=displayName(campaign.saved.wiz.name);
 			writeln("campaign: ",campaign.name,", wizard ",campaignOptions.name,", level ",campaign.saved.wiz.campaignLevel,", map ",campaignOptions.map,campaign.rules.warlords?", Warlord bot":"");
+		}
+		bool startCampaignMission(){
+			setCampaignMission();
 			auto campaignLobby=makeLobby!B(campaignOptions);
 			campaignLobby.campaign=campaign;
 			beginLobby(campaignLobby,campaignOptions);
@@ -928,7 +935,7 @@ int run(string[] args){
 					return false;
 				}
 				if(!campaignMap) campaign=null; // (already completed)
-				return !!campaignMap&&startCampaignMission();
+				return !!campaignMap&&(rules.server||startCampaignMission()); // (on the server: see joinInternetGame)
 			},
 			startCampaignMission: &startCampaignMission,
 			campaignActive: ()=>!!campaign,
@@ -971,6 +978,8 @@ int run(string[] args){
 			},
 			cancelJoin: (){
 				abortJoining(multiplayerOptions);
+				campaign=null; // (its next mission was about to be opened on the server)
+				campaignMap=null;
 				if(!lobby) return;
 				// already joined, but the lobby is not shown yet (e.g. the map is on its way): leave it, otherwise this player stays in the
 				// lobby of the others and cannot join another one
@@ -988,11 +997,16 @@ int run(string[] args){
 			}:null,
 			joinInternetGame: (InternetSession session){
 				if(joiningLobby||lobby) return false;
+				auto login=session.login;
+				login.ticket=session.takeTicket();
+				if(campaignMap){ // (the game was created for the next mission of the campaign)
+					setCampaignMission();
+					campaignOptions.name=session.nickname; // (the wizard keeps its name, see initCampaignGame)
+					return joinFromMainMenu(login.host,campaignOptions,login,campaign);
+				}
 				setMultiplayerConnection(false);
 				multiplayerOptions.name=session.nickname;
 				if(!options.host) multiplayerOptions.numSlots=2; // (if this player hosts the game, as --host)
-				auto login=session.login;
-				login.ticket=session.takeTicket();
 				return joinFromMainMenu(login.host,multiplayerOptions,login);
 			},
 			// the game of this player for the list of the server
@@ -1023,7 +1037,12 @@ int run(string[] args){
 					recordingSaved=true;
 				}
 				if(lobby&&lobby.network) lobby.network.shutdown();
-				if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
+				if(lobby&&lobby.data.campaign){ // (its map and settings are not for other games)
+					if(!campaign){
+						activeOptions.map="";
+						activeOptions.mapHash=0;
+					}
+				}else if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
 					lobby.data.settings.persist(*activeOptions);
 					if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
 				}
