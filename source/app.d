@@ -9,7 +9,7 @@ import bots.shiny:SideType;
 import state:randomSpells,defaultSpells;
 import recording_:loadRecording,Recording;
 import savegame:SaveInfo;
-import lobby:Lobby,LobbyState,parseTeamSizes,numTeamPlayers;
+import lobby:Lobby,LobbyState,Continuation,parseTeamSizes,numTeamPlayers;
 import wadmanager,util;
 import dlib.math;
 import std.string, std.array, std.range, std.algorithm, std.stdio;
@@ -778,6 +778,7 @@ int run(string[] args){
 	}
 	Options* activeOptions=&options;
 	string savedGameMode=null; // (the current game is a saved game that was loaded: its SaveInfo.mode)
+	Continuation!B continuation=null; // (main menu: the next multiplayer game continues the recording whose replay was left with "Play From Here")
 	void beginLobby(Lobby!B newLobby,ref Options options){
 		activeOptions=&options;
 		savedGameMode=null;
@@ -801,6 +802,7 @@ int run(string[] args){
 			}
 			import loading: loadingStatus;
 			if(newLobby.network) newLobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
+			if(finished) newLobby.continuation=continuation=null; // (the game has started)
 			return !finished;
 		});
 		B.setRestartGame(()=>lobby.canRestart()||lobby.campaignHasLobby,(){ // (campaign with a lobby: see campaignRepeat)
@@ -808,9 +810,11 @@ int run(string[] args){
 			lobby.restart(options,nextRecordingFilename());
 		});
 	}
-	void startLobby(ref Options options){ // (from the command line or from the main menu)
+	void startLobby(ref Options options,Continuation!B continuation=null){ // (from the command line or from the main menu)
 		// loadGame!B(options);
-		beginLobby(makeLobby!B(options),options); // connects (incl. zerotier and --delay-start) and loads from the main loop
+		auto newLobby=makeLobby!B(options);
+		newLobby.continuation=continuation;
+		beginLobby(newLobby,options); // connects (incl. zerotier and --delay-start) and loads from the main loop
 	}
 	// main menu, TCP/IP: Join first only connects (form Gjoi, can be aborted), the lobby is set up once connected
 	Lobby!B joiningLobby=null;
@@ -832,7 +836,7 @@ int run(string[] args){
 	JoinOptions beforeJoin; // (options for the next game, if the joined one is a mission of a campaign)
 	ReplaySender!B replaySender;
 	// server: with a ticket for one of its games, mission: this player hosts the next mission of this campaign there
-	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init,CampaignSession mission=null){
+	bool joinFromMainMenu(string address,ref Options options,ServerLogin server=ServerLogin.init,CampaignSession mission=null,Continuation!B continuation=null){
 		import dagonBackend: MainMenuJoinStatus;
 		if(joiningLobby||lobby) return false;
 		activeOptions=&options;
@@ -843,6 +847,7 @@ int run(string[] args){
 		joining.serverLogin=server;
 		joining.campaign=mission;
 		joining.onReturnToCampaign=(CampaignSession session){ campaign=session; };
+		joining.continuation=continuation; // (used if this player creates the game on the server)
 		B.setMainMenuJoinStatus(options.joinIP==broadcast?MainMenuJoinStatus.finding:MainMenuJoinStatus.joining);
 		B.addLogicCallback((){
 			if(joiningLobby!is joining) return false; // (aborted)
@@ -886,7 +891,7 @@ int run(string[] args){
 				activeOptions.sides=beforeJoin.sides;
 				activeOptions.settings=beforeJoin.settings;
 			}
-		}else if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
+		}else if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)&&!lobby.data.continued){
 			lobby.data.settings.persist(*activeOptions);
 			if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
 		}
@@ -959,12 +964,24 @@ int run(string[] args){
 		},
 	};
 	B.setSaveActions(saveActions);
-	if(mainMenu){
+	if(mainMenu||options.playbackFilename.length){ // (a replay can lead to the main menu, see continueReplay)
 		// TODO: sort options out better?
-		Options tutorialOptions=options;
-		Options scenarioOptions=options;
-		Options multiplayerOptions=options;
+		Options menuOptions=options; // (a replay from the command line is over when the main menu opens)
+		menuOptions.playbackFilename="";
+		menuOptions.continueFrame=int.min;
+		if(!mainMenu) menuOptions.map=""; // (see finalizeSettings)
+		Options tutorialOptions=menuOptions;
+		Options scenarioOptions=menuOptions;
+		Options multiplayerOptions=menuOptions;
 		multiplayerOptions.lobby=true;
+		// a game that continues a recording gets its map etc. from there, the next game has the settings from before again
+		Options continuedOptions;
+		Options* nextMultiplayerOptions(){
+			if(!continuation) return &multiplayerOptions;
+			continuedOptions=multiplayerOptions;
+			continuedOptions.quickContinue=true; // (the state of the replay is used)
+			return &continuedOptions;
+		}
 		// multiplayerOptions is used for all games of the menu: without this, Join after Create hosted another game, and Local or
 		// Create after Join could still use the address (as Lobby.tryConnect does what these two options say)
 		string multiplayerName=options.name;
@@ -984,7 +1001,7 @@ int run(string[] args){
 			multiplayerOptions.randomGod=(lobbyRandomGod||options.randomGod)&&!multiplayerOptions.customSpellbook.length;
 			multiplayerOptions.spellbook=multiplayerOptions.customSpellbook.length?multiplayerOptions.customSpellbook:options.spellbook;
 		}
-		Options campaignOptions=options;
+		Options campaignOptions=menuOptions;
 		campaignOptions.host=false;
 		campaignOptions.numSlots=1;
 		campaignOptions.slot=0; // (the player of the scenario, see sids.singlePlayerSide)
@@ -1010,7 +1027,7 @@ int run(string[] args){
 			beginLobby(campaignLobby,campaignOptions);
 			return true;
 		}
-		Options replayOptions=options;
+		Options replayOptions=menuOptions;
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
@@ -1099,13 +1116,13 @@ int run(string[] args){
 				setMultiplayerConnection(options.host); // (with --host=0 as host that accepts observers)
 				multiplayerOptions.lobby=true; // (a local game stops in the lobby, computer players can be added)
 				multiplayerOptions.numSlots=max(multiplayerOptions.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
-				startLobby(multiplayerOptions);
+				startLobby(*nextMultiplayerOptions(),continuation);
 				return true;
 			},
 			hostGame: (){
 				if(!multiplayerOptions.host) multiplayerOptions.numSlots=2; // (as --host)
 				setMultiplayerConnection(true);
-				startLobby(multiplayerOptions);
+				startLobby(*nextMultiplayerOptions(),continuation);
 				return true;
 			},
 			joinGame: (string address){
@@ -1125,6 +1142,14 @@ int run(string[] args){
 				B.setLobbyNetwork(null,-1);
 				B.setRestartGame(null,null);
 			},
+			// "Play From Here" in the game menu of a replay (also if it was started from the command line): the main menu opens, and the
+			// multiplayer game that is created next continues the recording from the frame that the replay has reached
+			canContinueReplay: ()=>lobby&&lobby.playback&&Continuation!B.possible(B.state),
+			continueReplay: (){
+				continuation=new Continuation!B(lobby.playback,B.state);
+				mainMenu=true;
+			},
+			cancelContinuation: (){ continuation=null; },
 			// Internet: a dedicated server (see internet.d), its games are joined (and hosted) through it
 			connectInternet: options.server.length?(){
 				import secure: KeyPair;
@@ -1144,7 +1169,7 @@ int run(string[] args){
 				setMultiplayerConnection(false);
 				multiplayerOptions.name=session.nickname;
 				if(!options.host) multiplayerOptions.numSlots=2; // (if this player hosts the game, as --host)
-				return joinFromMainMenu(login.host,multiplayerOptions,login);
+				return joinFromMainMenu(login.host,*nextMultiplayerOptions(),login,null,continuation);
 			},
 			// the game of this player for the list of the server
 			reportInternetGame: (InternetSession session){
@@ -1167,8 +1192,9 @@ int run(string[] args){
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
 			leaveGame: &discardGame,
 		};
-		B.openMainMenu(actions);
-		if(options.campaignWizard.length){
+		if(mainMenu) B.openMainMenu(actions);
+		else B.setReplayMenuActions(actions);
+		if(mainMenu&&options.campaignWizard.length){
 			SavedWiz saved;
 			try saved=loadWiz(options.campaignWizard);
 			catch(Exception e){
@@ -1177,9 +1203,11 @@ int run(string[] args){
 			}
 			B.startCampaign(saved);
 		}
-	}else if(!options.noMap||options.host||options.joinIP!=""){
-		startLobby(options);
-	}else B.scene.fpview.active=true;
+	}
+	if(!mainMenu){
+		if(!options.noMap||options.host||options.joinIP!="") startLobby(options);
+		else B.scene.fpview.active=true;
+	}
 
 	if(auto r=applyLateSettings!B(args,options)) return r;
 
