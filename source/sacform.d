@@ -917,8 +917,10 @@ final class SacForm(B){
 	// picture with the number of a lobby slot ("\x01non": there is none, the number is drawn as text)
 	static char[4] lobbySlotNumber(int slot){
 		char[4] tag="1lsl";
-		tag[0]=cast(char)('1'+slot);
-		if(slot<0||slot>=9||!SacFormPicture!B.get(tag)) tag="\x01non";
+		if(slot>=0 && slot<9) tag[0]=cast(char)('1'+slot);
+		else if(slot>=9 && slot<32) tag[0]=cast(char)('A'+slot-9);
+		else tag="\x01non";
+		if(tag!="\x01non" && !SacFormPicture!B.get(tag)) tag="\x01non";
 		return tag;
 	}
 	private static SacForm!B[int] lobbyForms;
