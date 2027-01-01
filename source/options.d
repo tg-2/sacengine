@@ -218,6 +218,7 @@ struct Options{
 	int logCore=0;
 	string playbackFilename="";
 	string continueFilename="";
+	bool anySlot=false; // lobby of a continued game: everyone may take any slot, not only the one of this player in the recording (--any-slot)
 	int continueFrame=int.min;
 	bool quickContinue=true;
 	// settings file
@@ -244,6 +245,7 @@ struct Settings{
 	string name="";
 	bool observer=false;
 	bool observerChat=true;
+	string publicKey=""; // (network games) identifies the player, see secure.identityProof: the host only keeps it if the player has the secret key
 	bool serverReplays=true; // whether a dedicated server may save the recordings of games in which this player plays
 	bool observerMinimap=false;
 	int slot=-1;

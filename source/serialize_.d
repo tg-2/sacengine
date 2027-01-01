@@ -1322,6 +1322,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Rec
 
 void serialize(alias sink,B)(Recording!B.Desynch desynch){ serializeStruct!sink(desynch); }
 
+void serialize(alias sink)(RecordedPlayer player){ serializeStruct!sink(player); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==RecordedPlayer)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(Recording!B recording)in{
 	assert(recording.finalized);
 }do{
@@ -1345,6 +1348,7 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	import playerview: PlayerViews;
 	auto views=recording.views?recording.views:new PlayerViews();
 	views.write((scope ubyte[] part){ sink(part); });
+	serialize!sink(recording.players);
 }
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
@@ -1415,6 +1419,7 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		recording.views=new PlayerViews();
 		recording.views.read(data);
 	}
+	if(data.length) deserialize(recording.players,ObjectState!B.init,data);
 }
 
 

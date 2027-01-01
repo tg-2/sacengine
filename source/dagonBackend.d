@@ -1638,6 +1638,13 @@ final class SacScene: Scene{
 	}
 	void openGameSettingsForm(){
 		if(gameSettingsFormOpen||!lobbyView.data||!lobbyView.isHost) return;
+		if(lobbyView.data.continued){ // (all other settings are part of the game already)
+			auto action=LobbyAction(LobbyActionType.setSettings);
+			action.settings=lobbyView.data.settings;
+			action.settings.anySlot=!action.settings.anySlot;
+			lobbyAction(action);
+			return;
+		}
 		gameSettings=lobbyView.data.settings;
 		selectCurrentGameSettingsMap();
 		forms~=internet?sacFormInstance(SacForm!DagonBackend.internetGameSettings()):sacFormInstance!DagonBackend("magc");
@@ -1880,7 +1887,8 @@ final class SacScene: Scene{
 				bool human=lobbySlot.type==LobbySlotType.human, computer=lobbySlot.type==LobbySlotType.computer;
 				static char[4] numbered(string tag,int i){ char[4] r=tag[0..4]; r[0]=cast(char)('1'+i); return r; }
 				// (continued game: whose wizard nobody has taken yet, darker than the players)
-				bool absent=data.continued&&slot<data.gameSlots&&!human&&!computer&&lobbySlot.name.length;
+				const(char)[] original=data.continued&&slot<data.originalNames.length&&!data.locked(slot)?data.originalNames[slot].data:"";
+				bool absent=!human&&!computer&&original.length;
 				element.visible=used;
 				switch(element.id){
 					case "munp": // (observer slots are not numbered, slots without an altar have a lock)
@@ -1899,7 +1907,7 @@ final class SacScene: Scene{
 					case "eman":
 						element.visible=human||computer||absent;
 						element.enabled=!absent;
-						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?translated("Anonymous"):computer?translated("Computer"):"";
+						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?translated("Anonymous"):computer?translated("Computer"):original;
 						if(human&&lobbySlot.download!=-1){ // (getting the map: how much has arrived)
 							import std.format: sformat;
 							char[128] buffer;
@@ -1912,7 +1920,8 @@ final class SacScene: Scene{
 							try name=sformat(buffer[],"%s (Warlord)",name[0..min($,100)]);
 							catch(Exception e){}
 							setText(element,name);
-						}else setText(element,name);
+						}else if(human&&original.length&&data.originalPlayers[slot]!=lobbySlot.player) setText(element,translated("%s (was %s)",name,original)); // (see LobbySettings.anySlot)
+						else setText(element,name);
 						break;
 					case "_dog":
 						element.visible=human||computer||absent&&!data.locked(slot);
@@ -1925,7 +1934,13 @@ final class SacScene: Scene{
 			}
 			switch(element.id){
 				case "trts": element.enabled=lobbyView.isHost&&lobbyView.canStart; break; // start (host)
-				case "tesg": element.enabled=lobbyView.isHost&&!data.campaign&&!data.continued; break; // game settings (host; those of a campaign or a continued game are fixed)
+				case "tesg": // game settings (host; those of a campaign or a continued game are fixed, there it switches LobbySettings.anySlot)
+					element.enabled=lobbyView.isHost&&!data.campaign;
+					if(data.continued){
+						setText(element,translated(data.settings.anySlot?"Any slot: on":"Any slot: off"));
+						element.mouseoverText=translated("If this is on, everyone may take any slot. Otherwise only the players of the recording get their own slots.");
+					}
+					break;
 				default: break;
 			}
 		}

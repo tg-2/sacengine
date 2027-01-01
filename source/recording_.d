@@ -5,6 +5,12 @@
 import sacmap, state, util, serialize_, playerview;
 import std.exception, std.stdio, std.algorithm;
 
+// who has played in a slot
+struct RecordedPlayer{
+	string name;
+	string publicKey; // (network games: the host has checked that the player has the secret key, see secure.identityProof)
+}
+
 class Recording(B){
 	string mapName;
 	SacMap!B map;
@@ -32,6 +38,12 @@ class Recording(B){
 	}
 	// camera and mouse of the players, for the replay only (see playerview.d; null: none)
 	PlayerViews views;
+	RecordedPlayer[] players; // (by slot)
+	void setPlayer(size_t slot,string name,string publicKey){
+		if(players.length<=slot) players.length=slot+1;
+		auto player=RecordedPlayer(name,publicKey);
+		if(players[slot]!=player) players[slot]=player;
+	}
 	void finalize(ref Array!(Array!(Command!B)) commands){
 		if(finalized) return;
 		this.commands=commands;
