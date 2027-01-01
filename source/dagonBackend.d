@@ -1495,6 +1495,11 @@ final class SacScene: Scene{
 			putNumber(value);
 			put(unit);
 		}
+		if(data.continued){
+			auto seconds=data.continuedFrame/updateFPS;
+			import std.format: format;
+			line(translated("Continues at %s (frame %s)",format("%d:%02d",seconds/60,seconds%60),data.continuedFrame));
+		}
 		with(data.settings){
 			final switch(gameMode){
 				case GameMode.scenario: line(gameModeLabel(gameMode)); break;
@@ -1976,6 +1981,8 @@ final class SacScene: Scene{
 				const(LobbySlot)* lobbySlot=used?&data.slots[slot]:&emptyLobbySlot;
 				bool human=lobbySlot.type==LobbySlotType.human, computer=lobbySlot.type==LobbySlotType.computer;
 				static char[4] numbered(string tag,int i){ char[4] r=tag[0..4]; r[0]=cast(char)('1'+i); return r; }
+				// (continued game: whose wizard nobody has taken yet, darker than the players)
+				bool absent=data.continued&&slot<data.gameSlots&&!human&&!computer&&lobbySlot.name.length;
 				element.visible=used;
 				switch(element.id){
 					case "munp": // (observer slots are not numbered, slots without an altar have a lock)
@@ -1983,7 +1990,7 @@ final class SacScene: Scene{
 						break;
 					case "epyt": element.picture=human?"vlpl":computer?"alpl":lobbySlot.type==LobbySlotType.closed?"clsl":"olsl"; break; // (type: human, computer, closed, open)
 					case "maet":
-						element.visible=human||computer;
+						element.visible=human||computer||absent;
 						auto team=lobbySlot.team;
 						element.picture=0<=team&&team<3?numbered("1mtl",team):"xmtl";
 						break;
@@ -1992,8 +1999,8 @@ final class SacScene: Scene{
 						element.picture=computer||lobbySlot.ready?"uhtl":"dhtl";
 						break;
 					case "eman":
-						element.visible=human||computer;
-						element.enabled=true;
+						element.visible=human||computer||absent;
+						element.enabled=!absent;
 						const(char)[] name=lobbySlot.name.length?lobbySlot.name.data:human?translated("Anonymous"):computer?translated("Computer"):"";
 						if(human&&lobbySlot.download!=-1){ // (getting the map: how much has arrived)
 							import std.format: sformat;
@@ -2010,8 +2017,9 @@ final class SacScene: Scene{
 						}else setText(element,name);
 						break;
 					case "_dog":
-						element.visible=human||computer;
-						setText(element,human||computer?lobbyGodName(*lobbySlot):"");
+						element.visible=human||computer||absent&&!data.locked(slot);
+						element.enabled=!absent;
+						setText(element,element.visible?lobbyGodName(*lobbySlot):"");
 						break;
 					default: break;
 				}
@@ -2019,7 +2027,7 @@ final class SacScene: Scene{
 			}
 			switch(element.id){
 				case "trts": element.enabled=lobbyView.isHost&&lobbyView.canStart; break; // start (host)
-				case "tesg": element.enabled=lobbyView.isHost&&!data.campaign; break; // game settings (host; those of a campaign are fixed)
+				case "tesg": element.enabled=lobbyView.isHost&&!data.campaign&&!data.continued; break; // game settings (host; those of a campaign or a continued game are fixed)
 				default: break;
 			}
 		}
@@ -2045,13 +2053,10 @@ final class SacScene: Scene{
 				found=true;
 				break;
 			}
-			if(!found&&state&&slot<state.gameInit.slots.length){ // bots are ready
-				auto wizardIndex=state.gameInit.slots[slot].wizardIndex;
-				if(state.gameInit.slots[slot].sideType!=SideType.human&&0<=wizardIndex&&wizardIndex<state.gameInit.wizards.length){
-					row.name=state.gameInit.wizards[wizardIndex].name;
-					row.progress=1.0f;
-				}else if(state.gameInit.slots[slot].sideType!=SideType.human&&state.gameInit.slots[slot].mapSide!=-1){ // (wizard of a campaign map)
-					row.name=getShownSideName(state.gameInit.slots[slot].mapSide,state.current);
+			if(!found&&state&&slot<state.slots.length){ // bots are ready (a bot can also play for a player of the recording that is continued)
+				auto side=state.slots[slot].controlledSide;
+				if(0<=side&&side<32&&state.current.sideType(side)!=SideType.human){
+					row.name=getShownSideName(side,state.current);
 					row.progress=1.0f;
 				}
 			}
