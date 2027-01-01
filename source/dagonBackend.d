@@ -7305,6 +7305,7 @@ final class SacScene: Scene{
 				controller.updateMenuPause(gameMenuPauses());
 				updateSpeechHistory(dt);
 				frameprof.markLogic("misc");
+				if(controller.replay&&controller.replay.lag) controller.replay.lag.watch(watchedSlot());
 				controller.run(); // (the simulation steps and the network)
 				updateAfterReplayJump();
 				frameprof.markLogic("run");

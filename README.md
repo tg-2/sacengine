@@ -51,6 +51,8 @@ Replays
 
 The buttons and the position on the bar can also be used with the mouse. Going back is fast, going forward to a part that was not shown yet has to simulate the game up to there.
 
+`--replay-lag` shows the game as the player who is watched saw it, with the network lag: the commands of the others take effect only when they arrived at this player. This is recorded for players with `--share-lag`, and not shown while playing backwards.
+
 Web browsers
 -----------
 

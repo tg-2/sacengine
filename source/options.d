@@ -193,6 +193,7 @@ struct Options{
 	bool testRenderDelay=false;
 	bool advertiseGame=true;
 	bool shareView=false; // send the movements of the camera and the mouse of this player to the others, for observers and recordings (see playerview.d)
+	bool shareLag=false; // send when the commands of the others arrived at this player to the others, for recordings (see lagreplay.d and replayLag)
 	bool relay=false; // run as the relay of network games (--relay, see relay.d): the players connect to it, the first one hosts the game
 	bool dumpTraffic=false;
 	bool dumpNetworkStatus=false;
@@ -220,6 +221,7 @@ struct Options{
 	int logCore=0;
 	string playbackFilename="";
 	bool replayBar=true; // position, speed and buttons of a replay on the screen (H hides and shows them, see replaycontrol.d)
+	bool replayLag=false; // replays show the game as the player who is watched saw it, with the commands of the others arriving late (see lagreplay.d)
 	string continueFilename="";
 	int continueFrame=int.min;
 	bool slotGiven=false; // --slot: a continued local game does not look for the slot by the name of the player

@@ -6,7 +6,7 @@ import std.stdio, std.algorithm, std.exception;
 import std.datetime.stopwatch, std.conv;
 import core.time;
 import util: Array;
-import state, network, recording_, playerview, replaycontrol;
+import state, network, recording_, playerview, replaycontrol, lagreplay;
 import maplanguage: SpeechDurations, localizedSpeechDurations;
 import bots.shiny: SideType,isBot;
 import frameprof;
@@ -90,7 +90,11 @@ final class Controller(B){
 		this.playback=playback;
 		if(playback&&playback.views) views=playback.views;
 		else views=new PlayerViews();
-		if(recording) recording.views=views; // (saved with the recording)
+		arrivals=new CommandArrivals();
+		if(recording){ // (saved with the recording)
+			recording.views=views;
+			recording.arrivals=arrivals;
+		}
 		if(playback&&!network) replay=new ReplayControl!B(state,playback);
 	}
 
@@ -278,6 +282,49 @@ final class Controller(B){
 		viewDelays[slot].received(frame,samples[$-1].frame);
 		return true;
 	}
+	// when the commands of the others arrived at each player (see lagreplay.d): not part of the game state
+	CommandArrivals arrivals;
+	bool shareLag=false; // (--share-lag)
+	private size_t numSentArrivals=0, numShownArrivals=0;
+	private int nextArrivalsFrame=0;
+	void setArrivals(CommandArrivals arrivals){ // (the game is continued from a recording)
+		this.arrivals=arrivals;
+		numSentArrivals=numShownArrivals=arrivals.arrivals(controlledSlot).length;
+		if(recording) recording.arrivals=arrivals;
+	}
+	private bool recordsArrivals(){ return shareLag&&network&&controlledSlot!=-1&&network.players[network.me].isControllingState; }
+	private void addArrival(int frame,ref Command!B command){
+		if(recordsArrivals) arrivals.add(controlledSlot,CommandArrival(frame,command.side,command.id,currentFrame));
+	}
+	private enum maxArrivalsInPacket=256;
+	private void shareArrivals(){ // (after the current frame was simulated)
+		if(!recordsArrivals) return;
+		arrivals.shown(controlledSlot,numShownArrivals,state.currentFrame); // (the timer may have reached the next frame since they arrived)
+		numShownArrivals=arrivals.arrivals(controlledSlot).length;
+		auto frame=currentFrame;
+		if(nextArrivalsFrame-arrivalPacketInterval<=frame&&frame<nextArrivalsFrame) return; // (the game can go back to an earlier frame)
+		nextArrivalsFrame=frame+arrivalPacketInterval;
+		auto unsent=arrivals.arrivals(controlledSlot)[numSentArrivals..numShownArrivals];
+		unsent=unsent[0..min(maxArrivalsInPacket,$)];
+		if(!unsent.length) return;
+		numSentArrivals+=unsent.length;
+		Array!ubyte data;
+		data.length=int.sizeof+unsent.length*CommandArrival.sizeof;
+		data.data[0..int.sizeof]=(*cast(ubyte[int.sizeof]*)&controlledSlot)[];
+		data.data[int.sizeof..$]=cast(const(ubyte)[])unsent;
+		network.broadcast(Packet.commandArrivals(data.length),data.data);
+	}
+	// (as receiveViews)
+	bool receiveArrivals(scope ubyte[] data,int expectedSlot){
+		if(data.length<=int.sizeof||(data.length-int.sizeof)%CommandArrival.sizeof) return false;
+		int slot=*cast(int*)data.ptr;
+		auto received=cast(CommandArrival[])data[int.sizeof..$];
+		if(slot<0||slot>=state.slots.length||expectedSlot!=-1&&slot!=expectedSlot||received.length>maxArrivalsInPacket) return false;
+		if(slot==controlledSlot&&network.players[network.me].isControllingState) return true; // (own arrivals)
+		foreach(ref arrival;received) arrivals.add(slot,arrival);
+		return true;
+	}
+
 	// what the player in this slot sees at the moment, for observers. returns whether it is known
 	bool getView(int slot,out InterpolatedView view){
 		if(playback) return views.get(slot,state.currentFrame,view);
@@ -336,6 +383,7 @@ final class Controller(B){
 		assert(state.committedFrame<=frame,text(state.committedFrame," ",frame," ",command));
 	}do{
 		state.addCommand(frame,command);
+		addArrival(frame,command);
 		if(recording) recording.addExternalCommand(frame,command);
 		if(network && command.type==CommandType.surrender)
 			updateNetworkOnSurrender(command.side);
@@ -744,6 +792,7 @@ final class Controller(B){
 		frameprof.reportCatchUp(state.currentFrame,numSteps,fpSw.peek);
 		frameprof.markLogic("steps"); // (in a network game each step also copies the whole state, see StateHistory.stepAt)
 		if(network){
+			shareArrivals();
 			playAudio=false;
 			updateCommitted(1+2*numSteps);
 			frameprof.markLogic("commit");

@@ -1418,6 +1418,10 @@ class Lobby(B){
 				controller.views=toContinue.views;
 				if(recording) recording.views=controller.views;
 			}
+			if(toContinue.arrivals){
+				toContinue.arrivals.truncate(options.continueFrame);
+				controller.setArrivals(toContinue.arrivals);
+			}
 		}
 		if(continuedGameLoaded){
 			if(network){
@@ -2747,7 +2751,11 @@ class Lobby(B){
 	}do{
 		if(!controller) controller=new Controller!B(hasSlot?slot:-1,gameState,network,recording,playback);
 		if(hasSlot) controller.setControlledSlot(slot);
-		if(controller.replay) controller.replay.useStoredStates=options.quickContinue;
+		controller.shareLag=options.shareLag;
+		if(controller.replay){
+			controller.replay.useStoredStates=options.quickContinue;
+			if(options.replayLag) controller.replay.enableLag();
+		}
 		B.setState(controller.state);
 		B.setController(controller);
 	}

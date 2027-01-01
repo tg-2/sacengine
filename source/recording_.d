@@ -2,7 +2,7 @@
 // distributed under the terms of the gplv3 license
 // https://www.gnu.org/licenses/gpl-3.0.txt
 
-import sacmap, state, util, serialize_, playerview;
+import sacmap, state, util, serialize_, playerview, lagreplay;
 import std.exception, std.stdio, std.algorithm;
 
 class Recording(B){
@@ -32,6 +32,8 @@ class Recording(B){
 	}
 	// camera and mouse of the players, for the replay only (see playerview.d; null: none)
 	PlayerViews views;
+	// when the commands arrived at each player, for replays with lag only (see lagreplay.d; null: not known)
+	CommandArrivals arrivals;
 	void finalize(ref Array!(Array!(Command!B)) commands){
 		if(finalized) return;
 		this.commands=commands;
