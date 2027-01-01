@@ -33,6 +33,7 @@ import internet: InternetSession,ServerGame;
 import hotkeys_;
 import wiz: SavedWiz;
 import campaign: CampaignRules, MissionResult;
+import commandhistory: CommandHistory, commandHistoryFile;
 import playerview: InterpolatedView,PlayerView,ViewAnchor,ViewMouse;
 
 // actions of the main menu, provided by the application (app.d)
@@ -207,6 +208,7 @@ final class SacScene: Scene{
 		savedOptions=options;
 		appliedTextFolder=options.textFolder;
 		appliedVoiceFolder=options.voiceFolder;
+		if(options.persistCommandHistory) commandHistory.persist(commandHistoryFile);
 		if(options.volume!=0.0f) initializeAudio();
 	}
 	FirstPersonView2 fpview;
@@ -820,9 +822,98 @@ final class SacScene: Scene{
 			formIndex=mouse.target.formIndex;
 		}else if(forms.length!=1&&!(mainMenuOpen||keyboardDialogOpen)) return; // TODO?
 		if(d!=' ') form.focusType(.form.ElementType.entrybox);
-		if(activeElement.type==.form.ElementType.entrybox){
-			activeElement.enterDchar!DagonBackend(d);
-			resetTextCursor();
+		if(d.among('r','R')&&commandEntry(form)!=-1&&options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) return; // (Ctrl+R)
+		if(activeElement.type==.form.ElementType.entrybox) enterFormText(form,d);
+	}
+	void enterFormText(ref SacFormState!DagonBackend form,dchar d){ // (into the active entry box)
+		if(commandSearchActive(form)){
+			commandHistory.enterDchar(d);
+			updateCommandSearchText(form);
+		}else form.activeElement.enterDchar!DagonBackend(d);
+		resetTextCursor();
+	}
+
+	// chat boxes in which commands can be entered (lobby, Internet, game): Up and Down go through the commands that were entered
+	// before, Ctrl+R searches them as a shell does: typing changes what is searched, Ctrl+R finds the next older command, Return
+	// sends the command that was found, Escape goes back to the text before the search, other keys edit the command that was found
+	CommandHistory commandHistory;
+	char[4] commandHistoryForm=0; // form with the chat box that is open, 0: none
+	static int commandEntry(ref SacFormState!DagonBackend form){ // index of the chat box, -1: none
+		if(!form.sacForm.tag.among("ybol","YPSG")&&!form.sacForm.isChatForm) return -1;
+		foreach(i,ref element;form.elements.data)
+			if(element.type==.form.ElementType.entrybox&&element.id.among("txtc","thci")) return to!int(i);
+		return -1;
+	}
+	bool commandSearchActive(ref SacFormState!DagonBackend form){
+		return commandHistory.searching&&form.activeIndex==commandEntry(form);
+	}
+	void updateCommandHistory(){ // (each frame)
+		char[4] tag=0;
+		if(mouse.menuMode&&forms.length&&commandEntry(forms[0])!=-1) tag=forms[0].sacForm.tag;
+		if(tag==commandHistoryForm) return;
+		commandHistoryForm=tag;
+		commandHistory.reset();
+	}
+	void updateCommandSearchText(ref SacFormState!DagonBackend form){
+		auto index=commandEntry(form);
+		if(index==-1) return;
+		auto element=&form.elements[index];
+		element.searchText=null;
+		element.searchCursor=0;
+		if(!commandHistory.searching) return;
+		import sacfont: getTextWidth;
+		import std.utf: stride;
+		auto font=formSacFont!DagonBackend(FormFont.standard);
+		auto failed=commandHistory.query.length&&!commandHistory.found;
+		auto before=text(translated(failed?"not found":"search")," \"",commandHistory.query);
+		while(font.getTextWidth(before)>element.textInputWidth) before=before[stride(before)..$]; // (the cursor stays visible)
+		element.searchCursor=to!int(before.length);
+		element.searchText=shortenedFormText(text(before,"\": ",commandHistory.foundCommand),element.textInputWidth);
+		element.searchCursor=min(element.searchCursor,to!int(element.searchText.length));
+	}
+	void finishCommandSearch(ref SacFormState!DagonBackend form){ // puts the command that was found into the chat box
+		auto index=commandEntry(form);
+		if(!commandHistory.searching||index==-1) return;
+		string command;
+		if(commandHistory.finishSearch(form.elements[index].textInput.data,command)) setEntryText(form.elements[index],command);
+		updateCommandSearchText(form);
+	}
+	void setEntryText(ref ElementState element,scope const(char)[] text){ // (as if it was typed)
+		setElementText(element,"");
+		foreach(dchar d;text) element.enterDchar!DagonBackend(d);
+		resetTextCursor();
+	}
+	void commandHistoryControl(ref SacFormState!DagonBackend form){
+		auto index=commandEntry(form);
+		if(index==-1) return;
+		if(ctrlPressed()&&!eventManager.keyPressed[KEY_RALT]){ // (AltGr can be Ctrl and right Alt)
+			foreach(_;0..keyDown[KEY_R]){
+				form.activeIndex=index;
+				commandHistory.searchOlder();
+				updateCommandSearchText(form);
+				resetTextCursor();
+			}
+		}
+		if(commandSearchActive(form)){
+			foreach(_;0..keyDown[KEY_BACKSPACE]) commandHistory.deleteDchar();
+			if(keyDown[KEY_ESCAPE]) commandHistory.searching=false;
+			if(keyDown[KEY_BACKSPACE]||keyDown[KEY_ESCAPE]){
+				updateCommandSearchText(form);
+				resetTextCursor();
+			}
+			keyDown[KEY_BACKSPACE]=keyDown[KEY_ESCAPE]=0;
+			if(!commandHistory.found) keyDown[KEY_RETURN]=0; // (nothing to send)
+			if(only(KEY_RETURN,KEY_TAB,KEY_LEFT,KEY_RIGHT,KEY_UP,KEY_DOWN,KEY_DELETE).any!(key=>keyDown[key]!=0)) finishCommandSearch(form);
+		}
+		ref element(){ return form.elements[index]; }
+		string command;
+		foreach(_;0..keyDown[KEY_UP]) if(commandHistory.previous(element.textInput.data,command)){
+			form.activeIndex=index;
+			setEntryText(element,command);
+		}
+		foreach(_;0..keyDown[KEY_DOWN]) if(commandHistory.next(command)){
+			form.activeIndex=index;
+			setEntryText(element,command);
 		}
 	}
 	override void onKeyDown(int key){ keyDown[key]+=1; }
@@ -3814,6 +3905,7 @@ final class SacScene: Scene{
 				switch(id){
 					case "dnes": // Send
 						auto line=internetEntry("txtc",true);
+						commandHistory.add(line);
 						if(line.length) internet.say(line);
 						break;
 					case "pshw": // Whisper (to the player who is chosen in the list)
@@ -4501,6 +4593,7 @@ final class SacScene: Scene{
 			mouseButtonUp[]=0;
 			return;
 		}
+		updateCommandHistory();
 		deferClicksOnMovedMouse();
 		surrenderHotkeyPressed=!keyboardCaptureOpen&&surrenderHotkeyControl(); // (before the game menu, also while it is open)
 		bool captured=triggerControl(dt);
@@ -4633,6 +4726,7 @@ final class SacScene: Scene{
 			auto mbUp=mouseButtonUp[MB_LEFT]+mouseButtonUp[MB_MIDDLE]+mouseButtonUp[MB_RIGHT];
 			bool scrollbarPressed=false;
 			if(mbDown!=0){
+				finishCommandSearch(form);
 				form.activeIndex=mouse.target.elementIndex;
 				resetTextCursor();
 				if(chatScreenOpen(formIndex)&&isLobbyScrolled(element.id)&&mouseButtonDown[MB_LEFT])
@@ -4681,13 +4775,12 @@ final class SacScene: Scene{
 					import core.stdc.string: strlen;
 					auto view=normalize!NFKC(str[0..strlen(str)]); // TODO: would be better without GC leak
 					form.focusType(.form.ElementType.entrybox);
-					if(activeElement.type==.form.ElementType.entrybox){
-						foreach(dchar d;view) activeElement.enterDchar!DagonBackend(d);
-						resetTextCursor();
-					}
+					if(activeElement.type==.form.ElementType.entrybox)
+						foreach(dchar d;view) enterFormText(form,d);
 				}
 			}
 		}
+		if(formIndex+1==forms.length) commandHistoryControl(form); // (otherwise the keys are for the form over it, e.g. the map list)
 		foreach(_;0..keyDown[KEY_TAB]){ form.tabActive(); resetTextCursor(); }
 		foreach(_;0..keyDown[KEY_SPACE]){
 			if(activeElement.activate()){
@@ -4700,6 +4793,7 @@ final class SacScene: Scene{
 			foreach(ref element;form.elements.data){
 				if(element.type!=.form.ElementType.entrybox||element.id!="txtc") continue;
 				if(element.textInput.length){
+					commandHistory.add(element.textInput.data);
 					if(lobbyAction(LobbyAction(LobbyActionType.chat,-1,util.Array!char(element.textInput.data))))
 						playMenuActionSound(); // (as the original: click sound when a message is sent)
 					element.textInput.length=0;
@@ -4760,8 +4854,10 @@ final class SacScene: Scene{
 					auto defaultIndex=form.defaultIndex;
 					enforce(0<=defaultIndex&&defaultIndex<form.elements.length);
 					enforce(form.elements[defaultIndex].id=="thci");
-					if(form.elements[defaultIndex].textInput.length!=0)
+					if(form.elements[defaultIndex].textInput.length!=0){
+						commandHistory.add(form.elements[defaultIndex].textInput.data);
 						sendChatMessage(form.elements[defaultIndex].textInput.data[]);
+					}
 					forms.length=0;
 					disableMenu();
 				}else if(activeElement.id=="lcnc"){
@@ -8911,6 +9007,8 @@ void preserveLobbyFormState(ref SacFormState!DagonBackend target,ref const(SacFo
 			target.elements[j].textCursor=e.textCursor;
 			target.elements[j].textStart=e.textStart;
 			target.elements[j].textEnd=e.textEnd;
+			target.elements[j].searchText=e.searchText;
+			target.elements[j].searchCursor=e.searchCursor;
 		}
 	}
 	if(source.activeIndex>=0&&cast(size_t)source.activeIndex<sourceToTarget.length){

@@ -6411,8 +6411,13 @@ struct Renderer(B){
 				// starting 1 above the text (vertically centered in the 16 units high entry box)
 				auto font=fonts[FormFont.standard];
 				auto start=element.textStart, cursor=element.textCursor;
-				if(cursor<start||cursor>element.textInput.length) return;
-				auto textWidth=font.getTextWidth(element.textInput.data[start..cursor]);
+				const(char)[] text=element.textInput.data;
+				if(element.searchText.length){
+					start=0, cursor=element.searchCursor;
+					text=element.searchText;
+				}
+				if(cursor<start||cursor>text.length) return;
+				auto textWidth=font.getTextWidth(text[start..cursor]);
 				auto cursorTop=(16-font.lineHeight)/2, cursorHeight=font.lineHeight; // (fnwt: 2 and 11, the text starts at 3)
 				auto x=offset.x+(sacElement.offset.x+20+textWidth)*scale.x;
 				auto y=offset.y+(sacElement.offset.y+cursorTop)*scale.y;
@@ -6508,6 +6513,7 @@ struct Renderer(B){
 				if(sacElement.type==ElementType.entrybox){
 					auto font=fonts[FormFont.standard];
 					const(char)[] text=elements[elementIndex].textInput.data[elements[elementIndex].textStart..elements[elementIndex].textEnd];
+					if(elements[elementIndex].searchText.length) text=elements[elementIndex].searchText;
 					formText(font,text,Vector2f(sacElement.offset.x+20,sacElement.offset.y+3.0f),color,offset,scale,screenOffset,screenScale,info,rc);
 				}
 				B.colorHUDMaterialBackend.bind(null,rc);

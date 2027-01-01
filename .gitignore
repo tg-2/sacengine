@@ -19,7 +19,10 @@ SacEngine-*
 SacEnginePi*
 SacEngineA*
 SacEngine.*.txt
+
 settings.txt
+hotkeys.txt
+command-history.txt
 
 # ignore sacserver files
 

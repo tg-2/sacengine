@@ -181,6 +181,10 @@ Choose a map first (/map name). = Zuerst eine Karte auswählen (/map Name).
 Not ready yet: %s = Noch nicht bereit: %s
 Some players are still connecting or downloading the map. = Einige Spieler stellen noch die Verbindung her oder laden die Karte herunter.
 
+# search for an earlier command in the chat boxes (Ctrl+R), followed by what is searched and the command
+search = Suche
+not found = nicht gefunden
+
 # lobby: answers to commands (the commands and their options, e.g. on, off, skirmish, are not translated)
 Commands: /ready, /observe, /me text, /kick name, /whisper name text. = Befehle: /ready, /observe, /me Text, /kick Name, /whisper Name Text.
 /report name reason (to the moderators of a dedicated server). = /report Name Grund (an die Moderatoren eines dedizierten Servers).

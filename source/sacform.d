@@ -1080,6 +1080,8 @@ struct ElementState{
 	int textCursor;
 	int textStart=0;
 	int textEnd=0;
+	string searchText=null; // entrybox: shown instead of textInput (search for a command, see CommandHistory)
+	int searchCursor=0; // (position of the text cursor in searchText)
 	float progress=0.0f; // progressbar, in [0,1]
 	float knobPosition=0.0f; // slider, textbox with a scrollbar: position of the knob, in [0,1] (0: left, top)
 	int knobSteps=0; // slider: number of steps between 0 and 1 that the knob snaps to (0: none)
