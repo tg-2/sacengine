@@ -107,6 +107,7 @@ struct Options{
 	float windowScrollYFactor=1.0f;
 	// bool mouseWheelZoom=true; // TODO
 	bool debugHotkeys=false;
+	bool persistCommandHistory=false; // the commands that are entered in chat boxes are appended to a file and available again after a restart (--persist-command-history, see commandhistory.d)
 	// player-specific settings
 	God god;
 	Settings settings;
