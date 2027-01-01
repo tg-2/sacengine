@@ -18,7 +18,7 @@ module replaycontrol;
 import std.algorithm, std.math, std.range: assumeSorted;
 import core.time;
 import util: Array;
-import state, recording_;
+import state, recording_, lagreplay;
 
 static immutable float[] replaySpeeds=[0.25f,0.5f,1.0f,2.0f,4.0f,8.0f];
 enum normalReplaySpeed=2; // (index)
@@ -40,6 +40,25 @@ final class ReplayControl(B){
 		this.lastFrame=cast(int)playback.commands.length; // (the last commands have been applied)
 		position=currentFrame;
 		simulated(gameState.current); // (the start of the game, if the replay does not start there)
+	}
+
+	// --replay-lag: what the player who is watched saw (see lagreplay.d). It takes the place of the state of the replay only between
+	// the updates, nothing is simulated or copied from it. (not while playing backwards, where each frame would have to be simulated
+	// from an earlier one)
+	LagReplay!B lag;
+	void enableLag(){ if(!lag) lag=new LagReplay!B(this,gameState,playback.arrivals); }
+	private ObjectState!B hidden; // the state of the replay while another one is shown
+	private void showLag(){
+		if(!lag||seeking||backwards_&&!paused_) return;
+		if(auto seen=lag.seenInsteadOf(gameState.current)){
+			hidden=gameState.current;
+			gameState.states.history[0].state=seen;
+		}
+	}
+	private void hideLag(){
+		if(!hidden) return;
+		gameState.states.history[0].state=hidden;
+		hidden=null;
 	}
 
 	@property int currentFrame(){ return gameState.currentFrame; }
@@ -78,6 +97,7 @@ final class ReplayControl(B){
 	void seek(int frame){
 		frame=max(0,min(frame,lastFrame));
 		if(frame==targetFrame) return;
+		hideLag();
 		numJumps++;
 		seekTarget=frame;
 		auto i=keyFrameBefore(frame);
@@ -110,6 +130,8 @@ final class ReplayControl(B){
 		auto dt=running?min(now-lastTime,maxTimeStep):Duration.zero;
 		otherTime=max(Duration.zero,min(dt-workTime,maxTimeStep));
 		scope(exit) workTime=MonoTime.currTime-now;
+		hideLag();
+		scope(exit) showLag();
 		lastTime=now;
 		running=active;
 		if(!active) return;
@@ -167,6 +189,7 @@ final class ReplayControl(B){
 			reportedFrame=currentFrame;
 			playback.report(gameState);
 		}
+		if(lag&&!seeking) lag.reached(gameState.current);
 		simulated(gameState.current);
 	}
 	private void stepState(ObjectState!B state){ // (a copy)
@@ -176,6 +199,22 @@ final class ReplayControl(B){
 		auto commands=gameState.commands.data;
 		state.update(state.frame<commands.length?commands[state.frame].data:[]);
 		simulated(state);
+	}
+	// for states that are not (or not yet) part of the replay
+	private bool noVoices=false;
+	void stepCopy(ObjectState!B state,scope Command!B[] commands){
+		silent=noVoices=true;
+		scope(exit) silent=noVoices=false;
+		state.update(commands);
+	}
+	// makes state a state of the replay that is not after this frame, as close as possible (returns whether there is one)
+	bool copyBefore(int frame,ref ObjectState!B state){
+		auto i=keyFrameBefore(frame);
+		if(state&&state.frame<=frame&&(i==-1||keyFrames[i].frame<=state.frame)) return true;
+		if(i==-1) return false;
+		if(state) state.copyFrom(keyFrames[i]);
+		else state=copyOf(keyFrames[i]);
+		return true;
 	}
 	private void show(ObjectState!B state){
 		with(gameState.states){
@@ -190,7 +229,7 @@ final class ReplayControl(B){
 
 	// copies that are not used at the moment
 	private Array!(ObjectState!B) unused;
-	private ObjectState!B copyOf(ObjectState!B state){
+	ObjectState!B copyOf(ObjectState!B state){
 		ObjectState!B copy;
 		if(unused.length){
 			copy=unused[$-1];
@@ -398,6 +437,7 @@ final class ReplayControl(B){
 	}
 	private Array!Voice voices_; // (sorted by frame)
 	void addVoice(int side,char[4] sound){
+		if(noVoices) return;
 		auto voice=Voice(steppedFrame,side,sound);
 		auto i=voices_.length;
 		while(i&&voices_[i-1].frame>voice.frame) i--;

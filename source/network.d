@@ -187,6 +187,7 @@ enum PacketType{
 	restartGame, // all players want to play the game again: it starts anew from this game initialization
 	// host query
 	gameRestarted, // the player has received restartGame: what follows belongs to the new game
+	commandArrivals, // when the commands of the others arrived at a player (see lagreplay.d)
 }
 
 enum arrayLengthLimit=4096;
@@ -197,7 +198,7 @@ PacketPurpose purposeFromType(PacketType type){
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage,restartGame: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction,gameRestarted: return hostQuery;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost,serverMessage: return peerToPeer; // (not forwarded)
-		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress,playerView,restartVote: return broadcast;
+		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress,playerView,restartVote,commandArrivals: return broadcast;
 	}
 }
 
@@ -221,7 +222,7 @@ bool isHeaderType(PacketType type){
 		case lobbyState,lobbyMessage,lobbyAction: return true;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
 		case relayData,relayToHost,serverMessage: return true;
-		case playerView: return true;
+		case playerView,commandArrivals: return true;
 		case restartVote: return false;
 		case restartGame: return true;
 		case gameRestarted: return false;
@@ -320,6 +321,7 @@ struct Packet{
 			case restartVote: return text("Packet.restartVote(",player,")");
 			case restartGame: return text("Packet.restartGame(",rawDataSize,"...)");
 			case gameRestarted: return "Packet.gameRestarted()";
+			case commandArrivals: return text("Packet.commandArrivals(",rawDataSize,"...)");
 		}
 	}
 	int size=0;
@@ -697,6 +699,13 @@ struct Packet{
 	static Packet playerView(ulong rawDataSize){
 		Packet p;
 		p.type=PacketType.playerView;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet commandArrivals(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.commandArrivals;
 		p.rawDataSize=rawDataSize;
 		p.size=memberSize!(type,rawDataSize);
 		return p;
@@ -3246,13 +3255,14 @@ final class Network(B){
 				import std.math: isNaN;
 				players[p.player].loadingProgress=isNaN(p.loadingProgress)?0.0f:clamp(p.loadingProgress,0.0f,1.0f);
 				return true;
-			case PacketType.playerView:
+			case PacketType.playerView,PacketType.commandArrivals:
 				if(!controller) return false;
 				if(isHost){
 					if(!players[sender].isControllingState) return false; // (e.g. sent before the player knew about its defeat)
 				}else if(sender!=host) return false;
-				if(controller.receiveViews(rawData,isHost?players[sender].slot:-1)) return true;
-				report!true(sender,"sent an invalid view");
+				auto senderSlot=isHost?players[sender].slot:-1;
+				if(p.type==PacketType.playerView?controller.receiveViews(rawData,senderSlot):controller.receiveArrivals(rawData,senderSlot)) return true;
+				report!true(sender,p.type==PacketType.playerView?"sent an invalid view":"sent invalid arrivals of commands");
 				return false;
 			case PacketType.restartVote:
 				if(p.player<0||p.player>=players.length||!sender.among(host,p.player)||isHost&&!players[p.player].votesOnRestart){

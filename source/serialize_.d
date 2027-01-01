@@ -1348,6 +1348,9 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	bool hasStart=!!recording.start;
 	serialize!sink(hasStart);
 	if(hasStart) serialize!sink(recording.start);
+	import lagreplay: CommandArrivals;
+	auto arrivals=recording.arrivals?recording.arrivals:new CommandArrivals();
+	arrivals.write((scope ubyte[] part){ sink(part); });
 }
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
@@ -1422,6 +1425,11 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		bool hasStart;
 		deserialize(hasStart,ObjectState!B.init,data);
 		if(hasStart) recording.start=deserializeObjectState!B(map,sides,proximity,pathFinder,triggers,data);
+	}
+	if(data.length){
+		import lagreplay: CommandArrivals;
+		recording.arrivals=new CommandArrivals();
+		recording.arrivals.read(data);
 	}
 }
 

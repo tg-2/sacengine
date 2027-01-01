@@ -8,7 +8,7 @@
 // A part of commands replaces everything from its first frame on (the new host may have committed less frames than the previous one),
 // a part of views as well.
 
-import state, recording_, serialize_, internet, lobby, util, playerview;
+import state, recording_, serialize_, internet, lobby, util, playerview, lagreplay;
 import std.exception, std.stdio, std.algorithm, std.conv;
 import core.time;
 
@@ -16,6 +16,7 @@ enum PartType: uint{
 	start, // map name, crc32 of the map, GameInit
 	commands, // first frame, commands of each frame
 	views, // first frame, what the players saw (see PlayerViews.write)
+	arrivals, // when the commands arrived at each player, the next ones (see CommandArrivals.write; another host sends all again)
 	// (others are ignored)
 }
 
@@ -34,15 +35,17 @@ private void putPart(ref Array!ubyte data,PartType type,scope const(ubyte)[] par
 struct ReplaySender(B){
 	enum delay=10.seconds, delayBehind=1.seconds;
 	enum maxFrames=3600; // (in one part)
+	enum maxArrivals=2048; // (in one part, for each player)
 	enum viewLatency=60; // (frames) views may arrive later than the commands of the same frames, so they are sent later
 	private bool requested=false, active=false;
 	private int number, nextFrame;
 	private bool needsHeader;
 	private MonoTime next;
+	private Array!size_t numArrivals; // (by slot: already sent)
 
 	// to be called each frame while the player hosts a running game of the server. wanted: the host wants a recording and nobody
 	// has declined (only asked at the start of the game). If the game is recorded, the server also asks every new host to continue
-	void step(InternetSession session,GameState!B state,PlayerViews views,int hostSince,bool wanted){
+	void step(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals,int hostSince,bool wanted){
 		if(!session.online) return;
 		if(!requested){
 			requested=true;
@@ -54,20 +57,21 @@ struct ReplaySender(B){
 			number=session.replayNumber;
 			nextFrame=min(session.replayFrame,hostSince==0?session.replayFrame:hostSince);
 			needsHeader=session.replayFrame==0;
+			numArrivals.length=0;
 			next=MonoTime.currTime;
 		}
 		if(!active||MonoTime.currTime<next) return;
-		auto complete=sendPart(session,state,views);
+		auto complete=sendPart(session,state,views,arrivals);
 		next=MonoTime.currTime+(complete?delay:delayBehind);
 	}
 	// the player leaves the game: what is missing until now
-	void finish(InternetSession session,GameState!B state,PlayerViews views){
+	void finish(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals){
 		if(!active||!session.online||!state||!state.committed) return;
-		foreach(_;0..10) if(sendPart(session,state,views)) break;
+		foreach(_;0..10) if(sendPart(session,state,views,arrivals)) break;
 		active=false;
 	}
 	// returns whether nothing is left to send
-	private bool sendPart(InternetSession session,GameState!B state,PlayerViews views){
+	private bool sendPart(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals){
 		auto committed=min(state.committedFrame,to!int(state.commands.length)); // (no more commands for the frames before it)
 		if(nextFrame>=committed) return true;
 		for(auto end=min(nextFrame+maxFrames,committed);;end=nextFrame+(end-nextFrame)/2){
@@ -93,9 +97,18 @@ struct ReplaySender(B){
 				views.write(&putViews,firstView,max(0,end-viewLatency));
 				putPart(data,PartType.views,viewData.data);
 			}
+			if(arrivals&&arrivals.numSlots){
+				Array!ubyte arrivalData;
+				arrivals.write((scope ubyte[] part){ arrivalData~=part; },numArrivals.data,maxArrivals);
+				putPart(data,PartType.arrivals,arrivalData.data);
+			}
 			if(data.length>maxReplayPart&&numFrames>1) continue; // (many commands: fewer frames)
 			session.sendReplay(number,nextFrame,end,data.data);
 			needsHeader=false;
+			if(arrivals&&arrivals.numSlots){
+				numArrivals.length=arrivals.numSlots;
+				foreach(slot,ref num;numArrivals.data) num=min(num+maxArrivals,arrivals.arrivals(to!int(slot)).length);
+			}
 			nextFrame=end;
 			return nextFrame>=committed;
 		}
@@ -170,6 +183,10 @@ Recording!B loadStreamedRecording(B)(ubyte[] data,string filename){
 				if(!recording.views) recording.views=new PlayerViews();
 				recording.views.truncate(first);
 				recording.views.read(content);
+				break;
+			case PartType.arrivals:
+				if(!recording.arrivals) recording.arrivals=new CommandArrivals();
+				recording.arrivals.read(content);
 				break;
 		}
 	}
