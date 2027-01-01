@@ -267,6 +267,7 @@ int applySettings(string[] args,ref Options options){
 			options.serverReplays=false;
 		}else if(opt.startsWith("--slot=")){
 			options.slot=to!int(opt["--slot=".length..$]);
+			options.slotGiven=true;
 		}else if(opt.startsWith("--team=")){
 			options.team=to!int(opt["--team=".length..$]);
 		}else if(opt.startsWith("--name=")){

@@ -219,6 +219,7 @@ struct Options{
 	string playbackFilename="";
 	string continueFilename="";
 	int continueFrame=int.min;
+	bool slotGiven=false; // --slot: a continued local game does not look for the slot by the name of the player
 	bool quickContinue=true;
 	// settings file
 	string settingsFile="settings.txt"; // (--settings-file: its settings come before those of the command line)

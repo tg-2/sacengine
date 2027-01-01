@@ -1111,6 +1111,21 @@ class Lobby(B){
 		proximity=toContinue.proximity;
 		pathFinder=toContinue.pathFinder;
 		triggers=toContinue.triggers;
+		bool isPlayer(int i){
+			auto numSlots=toContinue.gameInit.slots.length;
+			if(!(0<=i&&i<numSlots)) return false;
+			final switch(toContinue.gameInit.slots[i].sideType) with(SideType){
+				case neutral: return false;
+				case human: return true;
+				case shinyBot,warlordBot: return false;
+			}
+		}
+		string playerName(int i){
+			auto wizardIndex=toContinue.gameInit.slots[i].wizardIndex;
+			if(0<=wizardIndex&&wizardIndex<toContinue.gameInit.wizards.length)
+				return toContinue.gameInit.wizards[wizardIndex].name;
+			return null;
+		}
 		if(network){
 			assert(state==LobbyState.connected);
 			static struct SlotData{
@@ -1118,26 +1133,25 @@ class Lobby(B){
 				string name;
 				int committedFrame;
 			}
-			bool isPlayer(int i){
-				auto numSlots=toContinue.gameInit.slots.length;
-				if(!(0<=i&&i<=numSlots)) return false;
-				final switch(toContinue.gameInit.slots[i].sideType) with(SideType){
-					case neutral: return false;
-					case human: return true;
-					case shinyBot,warlordBot: return false;
-				}
-			}
-			SlotData toSlotData(int i){
-				auto wizardIndex=toContinue.gameInit.slots[i].wizardIndex;
-				string name=null;
-				if(0<=wizardIndex&&wizardIndex<toContinue.gameInit.wizards.length)
-					name=toContinue.gameInit.wizards[wizardIndex].name;
-				return SlotData(i,name,frame);
-			}
+			SlotData toSlotData(int i){ return SlotData(i,playerName(i),frame); }
 			assert(network.players.length==1);
 			network.players[network.me].committedFrame=frame;
 			network.initSlots(iota(options.numSlots).filter!isPlayer.map!toSlotData.array);
-		}else assert(state==LobbyState.offline);
+		}else{
+			assert(state==LobbyState.offline);
+			if(slot!=-1&&!options.slotGiven){ // (as in a network game, see Network.initSlots)
+				bool isOwn(int i){
+					if(!isPlayer(i)) return false;
+					auto info=&toContinue.gameInit.slots[i];
+					if(info.wizardIndex==-1&&info.mapSide==-1) return false; // (no wizard in this slot)
+					auto name=playerName(i);
+					return (name.length?name:info.mapName)==options.name;
+				}
+				auto own=iota(options.numSlots).filter!isOwn;
+				if(!own.empty) slot=own.front;
+				else writeln("continue: no player '",options.name,"' in the recording, using slot ",slot," (see --name and --slot)");
+			}
+		}
 		options.mapHash=map.crc32;
 	}
 
