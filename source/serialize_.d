@@ -1345,6 +1345,9 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	import playerview: PlayerViews;
 	auto views=recording.views?recording.views:new PlayerViews();
 	views.write((scope ubyte[] part){ sink(part); });
+	import lagreplay: CommandArrivals;
+	auto arrivals=recording.arrivals?recording.arrivals:new CommandArrivals();
+	arrivals.write((scope ubyte[] part){ sink(part); });
 }
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
@@ -1414,6 +1417,11 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		import playerview: PlayerViews;
 		recording.views=new PlayerViews();
 		recording.views.read(data);
+	}
+	if(data.length){
+		import lagreplay: CommandArrivals;
+		recording.arrivals=new CommandArrivals();
+		recording.arrivals.read(data);
 	}
 }
 

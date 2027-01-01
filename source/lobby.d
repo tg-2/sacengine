@@ -1,6 +1,6 @@
 import translation: translated;
 import options:GameMode,Options,Settings,randomGod;
-import sids, sacmap, state, controller, network, recording_;
+import sids, sacmap, state, controller, network, recording_, lagreplay;
 import ntts:God,NTTs,parseNTTs;
 import bots.shiny:SideType,isBot;
 import util;
@@ -1079,7 +1079,7 @@ class Lobby(B){
 		pathFinder=playback.pathFinder;
 		triggers=playback.triggers;
 		options.mapHash=map.crc32;
-		enum supportRollback=false;
+		auto supportRollback=options.replayLag; // (see LagReplay)
 		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,supportRollback);
 		gameState.commands=playback.commands;
 		if(gameState.commands.length<frame+1) gameState.commands.length=frame+1;
@@ -1365,6 +1365,10 @@ class Lobby(B){
 				controller.views=toContinue.views;
 				if(recording) recording.views=controller.views;
 			}
+			if(toContinue.arrivals){
+				toContinue.arrivals.truncate(options.continueFrame);
+				controller.setArrivals(toContinue.arrivals);
+			}
 		}
 		if(toContinue||playback&&options.continueFrame){
 			playAudio=false;
@@ -1385,7 +1389,7 @@ class Lobby(B){
 				}else writeln("continue: replay does not contain a suitable key frame state, resimulating...");
 			}
 			bool afterStep(){
-				recording.report(gameState);
+				recording.report(gameState,gameState.committed);
 				if(gameState.current.frame%1000==0){
 					writeln("continue: simulated ",gameState.current.frame," of ",options.continueFrame," frames");
 				}
@@ -2645,6 +2649,7 @@ class Lobby(B){
 	}do{
 		if(!controller) controller=new Controller!B(hasSlot?slot:-1,gameState,network,recording,playback);
 		if(hasSlot) controller.setControlledSlot(slot);
+		controller.shareArrivals=options.shareView;
 		B.setState(controller.state);
 		B.setController(controller);
 	}
@@ -2693,6 +2698,7 @@ class Lobby(B){
 		if(network && network.isHost) network.addSynch(gameState.committed.frame,gameState.committed.hash);
 		if(recording) recording.stepCommitted(gameState.committed);
 		initController(options);
+		if(playback&&!network&&options.replayLag) controller.lagReplay=new LagReplay!B(gameState,playback.arrivals);
 		controller.start();
 		if(toContinue) controller.updateSpeechDurations(); // (it can have been played in another language)
 		if(options.focusOnStart) B.grabFocus();
