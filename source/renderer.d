@@ -24,6 +24,7 @@ import trig_state: genericTriggerText, triggerResourceFilename, triggerSpeechEmo
 import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor, TrigEmotion, Trigger, TrigActorGod, TrigSpeechWithTextAction, TrigSpeechGodSaysTextWithSampleAction;
 import util;
 import menutunnel: MenuTunnel;
+import replaylist: replaysFormTag;
 import ritualvisuals, animatedeadvisuals;
 import smk;
 import core.time: MonoTime;
@@ -294,6 +295,10 @@ struct RenderInfo(B){
 	FormList savedGames; // saved games (forms sgam and lgam, element list)
 	Array!char savedGameInfo; // (textbox desc)
 	B.Texture savedGamePicture=null; // (picture thmb, null: none)
+	FormList replays; // recorded games (Load Game, Replays: element list)
+	Array!char replayInfo; // (the chosen one: textbox desc)
+	int replayInfoScroll=0, replayInfoScrollMax=0; // (limited and set by the renderer)
+	string replayMapFilename=null; // (preview of its map)
 	Array!char savedWizardInfo; // (form rost, textbox cinf)
 	int savedWizardInfoScroll=0, savedWizardInfoScrollMax=0; // (limited and set by the renderer)
 	char[4] wizardPreview=0; // wizard shown in the canvas swiz of the forms rost and newc (0: none)
@@ -307,6 +312,7 @@ struct RenderInfo(B){
 			case "tsor": return &savedWizards;
 			case "pmcc": return &campaigns;
 			case "mags","magl": return &savedGames;
+			case replaysFormTag: return &replays;
 			default: return null;
 		}
 	}
@@ -6616,6 +6622,7 @@ struct Renderer(B){
 					if(sacElement.type==ElementType.picture&&elements[elementIndex].picture!="\0\0\0\0"){
 						auto tag=elements[elementIndex].picture;
 						auto picture=tag=="SAVE"?info.savedGamePicture:tag=="PREV"?SacFormPicture!B.mapPreview(info.lobbyMapFilename): // (map of the lobby, map chosen in the game settings)
+							tag=="PRVR"?SacFormPicture!B.mapPreview(info.replayMapFilename): // (map of the chosen replay)
 							tag=="PRVS"?SacFormPicture!B.mapPreview(info.formList(sacForm.tag)?info.formList(sacForm.tag).selected:null):SacFormPicture!B.get(tag);
 						if(picture)
 							texture=picture;
@@ -6784,6 +6791,7 @@ struct Renderer(B){
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
 		if(sacForm.tag=="tsor") renderTextBoxLines(sacForm,"fnic",info.savedWizardInfo.data,info,rc,&info.savedWizardInfoScroll,&info.savedWizardInfoScrollMax); // saved wizard
 		if(sacForm.tag.among("mags","magl")) renderTextBoxLines(sacForm,"csed",info.savedGameInfo.data,info,rc); // saved game
+		if(sacForm.tag==replaysFormTag) renderTextBoxLines(sacForm,"csed",info.replayInfo.data,info,rc,&info.replayInfoScroll,&info.replayInfoScrollMax); // the chosen replay
 		if(sacForm.tag=="tsor"||sacForm.tag=="cwen") renderWizardPreview(sacForm,info,rc);
 		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives

@@ -28,6 +28,7 @@ import buildingportal : BuildingPortalBackend;
 import weatherbackend : WeatherBackend;
 import engineoptions;
 import campaignoptions;
+import replaylist;
 import flashlimiter : FlashLimiter;
 import internet: InternetSession,ServerGame;
 import hotkeys_;
@@ -52,6 +53,7 @@ struct MainMenuActions{
 	bool delegate(int choice,string filename) campaignNext; // looks for the next mission, false: end of the campaign
 	bool delegate() campaignHasLobby; // the mission was started from a lobby
 	bool delegate() campaignRepeat; // after a defeat: the same mission is next
+	bool delegate(string filename) playReplay; // Load Game, Replays: a recorded game, returns whether it starts
 	// multiplayer: the lobby (without a map), returns whether it starts
 	bool delegate() startLocalGame; // local game (computer players)
 	bool delegate() hostGame; // TCP/IP: create a game
@@ -1730,6 +1732,7 @@ final class SacScene: Scene{
 		if(scenarioFormOpen) scenarioMapClicked(map);
 		else if(rosterFormOpen) rosterWizardClicked(map);
 		else if(saveFormOpen||loadFormOpen) savedGameClicked(map);
+		else if(replaysFormOpen) replayClicked(map);
 	}
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
 		auto list=openFormList;
@@ -2214,6 +2217,7 @@ final class SacScene: Scene{
 			return;
 		}
 		if(campaignElementClicked(form,id)) return;
+		if(replayElementClicked(form,id)) return;
 		switch(id){
 			case "teni": connectInternet(); break; // Internet
 			case "pmcs": // campaign
@@ -2345,6 +2349,10 @@ final class SacScene: Scene{
 		auto target=mainMenuReturnTo;
 		if(target=="p1_g") openScenarioForm(true);
 		else if(target=="YPSG") returnToInternet();
+		else if(target==replaysFormTag){
+			openLoadForm();
+			openReplaysForm(true);
+		}
 		else if(target!="ltit") openMainMenuDialog(target,true);
 	}
 	// a game started from the main menu could not be started (e.g. hosting: the port is already in use): as leaveGame,
@@ -4175,7 +4183,7 @@ final class SacScene: Scene{
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
-	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen||saveFormOpen||loadFormOpen; }
+	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen||saveFormOpen||loadFormOpen||replaysFormOpen; }
 
 	// saved wizards of a campaign (Sacrifice.exe: form rost 0x4a5020, new and edit: form newc 0x4a4a90, delete: form delc 0x4a4fc0,
 	// custom campaigns: form ccmp 0x4a5550), or for multiplayer games ("Skirmish") and scenarios ("Scenario"): every game mode of the
@@ -4746,6 +4754,7 @@ final class SacScene: Scene{
 		foreach(i,ref element;forms[$-1].elements.data){
 			if(element.id=="tsil") forms[$-1].activeIndex=to!int(i);
 			if(element.id=="bmht") element.picture="SAVE";
+			if(element.id==replaysFormTag) element.enabled=mainMenuOpen&&mainMenuActions.playReplay;
 		}
 		listSavedGames(0);
 	}
@@ -4869,6 +4878,7 @@ final class SacScene: Scene{
 					case "magd": if(info.savedGames.selected.length) openSaveDialog("?led"); break;
 					case "mags": saveEnteredGame(); break;
 					case "magl","eman": if(form=="magl") loadSelectedGame(); break;
+					case replaysFormTag: if(mainMenuOpen) openReplaysForm(); break;
 					default: break;
 				}
 				break;
@@ -5058,6 +5068,186 @@ final class SacScene: Scene{
 		}
 	}
 
+	// recorded games (see replaylist.d): opened with a button of Load Game, in the main menu
+	bool recordGames(){ return options.recordGames; }
+	bool replaysFormOpen(){ return mainMenuOpen&&forms.length==3&&forms[2].sacForm.tag==replaysFormTag; }
+	ReplayFile[] replayFiles; // (same order as info.replays)
+	int replayShown=-2; // (selection for which the information was read)
+	bool replayPlayable=false; // (the chosen one)
+	string lastReplay=null;
+	int lastClickedReplay=-1;
+	MonoTime lastClickedReplayTime;
+	void openReplaysForm(bool back=false){ // (over Load Game; back: after a replay, it is chosen again)
+		replayStarting=false;
+		forms~=sacFormInstance!DagonBackend(replaysFormTag);
+		formsReplaced();
+		foreach(i,ref element;forms[$-1].elements.data){
+			if(element.id=="tsil") forms[$-1].activeIndex=to!int(i); // (the arrow keys choose a replay right away, return plays it)
+			if(element.id=="pam_") element.picture="PRVR";
+			if(element.id==recordGamesId) element.checked=options.recordGames;
+		}
+		info.replays=typeof(info.replays).init;
+		listReplays(0);
+		Vector2f position,size;
+		if(back&&Renderer!DagonBackend.gameSettingsMapBox(forms[$-1].sacForm,position,size)) foreach(i,path;info.replays.entries){
+			if(path!=lastReplay) continue;
+			info.replays.selection=to!int(i);
+			info.replays.scroll=to!int(i)-Renderer!DagonBackend.lobbyConfigurationRows(size)/2; // (limited by the renderer)
+		}
+		lastClickedReplay=-1;
+		updateReplaysForm();
+	}
+	void listReplays(int selection){
+		replayFiles=findReplays(options);
+		auto list=&info.replays;
+		list.entries=null;
+		string[] names;
+		foreach(ref file;replayFiles){
+			list.entries~=file.path;
+			names~=file.name;
+		}
+		setFormListLines(*list,names);
+		list.selection=min(selection,to!int(replayFiles.length)-1);
+		replayShown=-2;
+	}
+	string recordingError; // (shown next to the list)
+	void recordGamesChanged(){ // (counts from the next game)
+		recordingError=null;
+		foreach(ref element;forms[2].elements.data) if(element.id==recordGamesId){
+			if(element.checked&&!createRecordingFolder(options.recordingFolder)){
+				element.checked=false;
+				recordingError=translated("The folder %s cannot be created.",recordingFolderPath(options.recordingFolder));
+			}
+			options.recordGames=element.checked;
+		}
+		replayShown=-2; // (the text can change)
+		saveUserSettings();
+	}
+	void closeReplaysForm(){
+		recordingError=null;
+		replayFiles=null;
+		info.replayMapFilename=null;
+		forms.length=2; // (back to Load Game)
+		formsReplaced();
+	}
+	void showReplayInfo(){
+		auto selection=info.replays.selection;
+		if(replayShown==selection) return;
+		replayShown=selection;
+		info.replayInfo.length=0;
+		info.replayInfoScroll=0;
+		info.replayMapFilename=null;
+		replayPlayable=false;
+		void line(scope const(char)[] text){
+			if(info.replayInfo.length) info.replayInfo~='\n';
+			foreach(char c;text) info.replayInfo~=c;
+		}
+		if(recordingError.length) line(recordingError);
+		bool chosen=0<=selection&&selection<replayFiles.length;
+		if(chosen){
+			import std.path: baseName, stripExtension;
+			import std.array: replace;
+			import std.format: format;
+			auto file=&replayFiles[selection];
+			auto replay=readReplayInfo!DagonBackend(file.path);
+			replayPlayable=!replay.error.length;
+			info.replayMapFilename=replay.mapFile;
+			if(replay.mapName.length) line(replay.mapName.replace("\\","/").baseName.stripExtension);
+			if(replay.error.length) line(replay.error);
+			auto time=file.modified.toLocalTime;
+			line(format!"%04d-%02d-%02d %02d:%02d"(time.year,cast(int)time.month,time.day,time.hour,time.minute));
+			if(replay.hasDetails){
+				auto seconds=replay.numFrames/updateFPS;
+				line(translated("Duration: %s",format!"%d:%02d"(seconds/60,seconds%60)));
+				foreach(player;replay.players) line(player);
+			}
+			if(replay.hasDetails&&replay.commit!=options.commit)
+				line(translated("Recorded with another version of the game (%s), it may not play correctly.",shortCommit(replay.commit)));
+		}else if(!recordingError.length) line(translated(options.recordGames?"No replays found.":"No replays found. Turn on Record games to save a replay of every game you play."));
+		foreach(ref element;forms[2].elements.data){
+			if(element.id==replayPlayId) element.enabled=replayPlayable;
+			if(element.id==replayDeleteId) element.enabled=chosen;
+		}
+	}
+	// (each frame while the list of the replays is open) returns whether the chosen replay was started (return key on the list)
+	bool updateReplaysForm(){
+		if(!replaysFormOpen) return false;
+		showReplayInfo();
+		if(keyDown[KEY_RETURN]&&forms[2].activeElement.id=="tsil"){
+			keyDown[KEY_RETURN]=0;
+			if(replayPlayable){
+				playFormSound(FormSound.click);
+				playChosenReplay();
+				return true;
+			}
+		}
+		updateGameSettingsMapScrollbar();
+		foreach(ref element;forms[2].elements.data) if(element.id=="csed"){
+			element.knobSteps=max(1,info.replayInfoScrollMax);
+			element.knobPosition=info.replayInfoScrollMax?float(info.replayInfoScroll)/info.replayInfoScrollMax:0.0f;
+		}
+		return false;
+	}
+	void replayClicked(int index){ // (as scenarioMapClicked)
+		import core.time: msecs;
+		auto now=MonoTime.currTime;
+		bool doubleClick=index==lastClickedReplay&&now-lastClickedReplayTime<500.msecs;
+		lastClickedReplay=doubleClick?-1:index;
+		lastClickedReplayTime=now;
+		if(!doubleClick) return;
+		showReplayInfo();
+		if(!replayPlayable) return;
+		playFormSound(FormSound.click);
+		playChosenReplay();
+	}
+	void playChosenReplay(){
+		auto path=info.replays.selected;
+		if(!mainMenuActions.playReplay||!path.length||!replayPlayable) return;
+		lastReplay=path;
+		replayStarting=true;
+		mainMenuReturnTo=replaysFormTag;
+		auto actions=mainMenuActions;
+		closeMainMenu();
+		if(!actions.playReplay(path)){
+			openMainMenu(actions,true);
+			openMainMenuReturnScreen();
+		}
+	}
+	bool replayStarting=false; // (from the menu: starts with the view of the first player, as with the key 1, and not somewhere on the map)
+	void watchFirstPlayer(){
+		replayStarting=false;
+		int slot=state.canonicalSlotOrder(0);
+		int wizard=0<=slot&&slot<state.slots.length?state.slots[slot].wizard:0;
+		if(!wizard||!state.current.isValidTarget(wizard,TargetType.creature)) return;
+		renderSide=state.slots[slot].controlledSide;
+		focusCamera(wizard);
+	}
+	bool replayElementClicked(char[4] form,char[4] id){ // returns whether the form belongs to the replays
+		switch(form){
+			case replaysFormTag:
+				if(id==replayPlayId) playChosenReplay();
+				else if(id==replayDeleteId){
+					if(!info.replays.selected.length) return true;
+					forms~=sacFormInstance!DagonBackend(replayDeleteFormTag);
+					formsReplaced();
+				}else if(id==recordGamesId) recordGamesChanged();
+				else if(id=="lcnc") closeReplaysForm();
+				return true;
+			case replayDeleteFormTag:
+				if(!id.among("__ko","lcnc")) return true;
+				forms.length=forms.length-1; // (back to the list)
+				formsReplaced();
+				if(id!="__ko") return true;
+				auto path=info.replays.selected;
+				import std.file: remove;
+				try if(path.length) remove(path);
+				catch(Exception e) stderr.writeln("error deleting ",path,": ",e.msg);
+				listReplays(info.replays.selection);
+				return true;
+			default: return false;
+		}
+	}
+
 	// mouse buttons over the menus in a frame in which the mouse moved: the form element under the mouse is found when the forms
 	// are drawn, which has not happened at the new position yet, so the buttons are handled one frame later (otherwise a quick
 	// move and click, e.g. at a low frame rate, hits the element under the previous position and the click is lost)
@@ -5143,10 +5333,13 @@ final class SacScene: Scene{
 					if(id=="TOOB"||id=="TNOD") closeLobbyBootForm();
 				}
 				break;
-			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","bpse","cled","pmcc",campaignOptionsFormTag: // main menu
+			case "ltit","ylp1","magq","ylpm","ipct","magj","iojG","p1_g","ncSG","YPSG","magG","fniG","vdab","tcjr","tsor","cwen","bpse","cled","pmcc",campaignOptionsFormTag,replaysFormTag,replayDeleteFormTag: // main menu
 				if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="fnic"){ // (saved wizard: scrollbar)
 					import std.math: round;
 					info.savedWizardInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.savedWizardInfoScrollMax);
+				}else if(elementIndex<forms[formIndex].elements.length&&forms[formIndex].elements[elementIndex].id=="csed"){ // (replay: scrollbar)
+					import std.math: round;
+					if(replaysFormOpen) info.replayInfoScroll=cast(int)round(forms[formIndex].elements[elementIndex].knobPosition*info.replayInfoScrollMax);
 				}else if(elementIndex<forms[formIndex].elements.length&&Renderer!DagonBackend.isListElement(forms[formIndex].elements[elementIndex].id)){ // (lists: scrollbar)
 					scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
 				}else if(elementIndex<forms[formIndex].elements.length&&keyboardElementScrolled(formIndex,elementIndex)){ // (Internet: lists)
@@ -5203,6 +5396,7 @@ final class SacScene: Scene{
 		if(updateScenarioForm()) return; // (scenario started, the menu is closed)
 		if(updateCampaignForms()) return; // (as well)
 		if(updateSaveForms()) return; // (a game is loaded or saved)
+		if(updateReplaysForm()) return; // (as well)
 		if(audioDeviceFormOpen){
 			updateGameSettingsMapScrollbar();
 			if(keyDown[KEY_RETURN]&&Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)){ // (as OK)
@@ -5252,6 +5446,7 @@ final class SacScene: Scene{
 				scrollLobbyText(element.id,lobbyWheelRows*eventManager.mouseWheelY);
 			if(mapListFormOpen&&formIndex+1==forms.length&&element.type==.form.ElementType.textbox&&Renderer!DagonBackend.isListElement(element.id))
 				openFormList.scroll-=lobbyWheelRows*eventManager.mouseWheelY;
+			if(replaysFormOpen&&formIndex==2&&element.id=="csed") info.replayInfoScroll-=lobbyWheelRows*eventManager.mouseWheelY;
 			if(auto list=keyboardList(formIndex,element.id))
 				list.scroll=min(max(list.scroll-lobbyWheelRows*eventManager.mouseWheelY,0),list.scrollMax);
 			if(mbUp!=0&&!scrollbarPressed&&!skipRelease){
@@ -7424,7 +7619,7 @@ final class SacScene: Scene{
 		if(!captured) replayControl();
 		if(!mouse.menuMode&&!captured){
 			if(observing) observerControl(dt);
-			if(options.debugHotkeys&&state&&controller&&!controller.network&&options.playbackFilename=="") stateTestControl();
+			if(options.debugHotkeys&&state&&controller&&!controller.network&&!controller.playback) stateTestControl();
 		}
 		control(dt);
 		frameprof.markLogic("control");
@@ -7439,6 +7634,7 @@ final class SacScene: Scene{
 		startMapTheme();
 		if(state){
 			if(controller&&controller.hasStarted){
+				if(replayStarting) watchFirstPlayer();
 				controller.updateMenuPause(gameMenuPauses());
 				updateSpeechHistory(dt);
 				frameprof.markLogic("misc");
