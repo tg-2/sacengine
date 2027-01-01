@@ -198,6 +198,17 @@ struct LobbySettings{
 		mapCreatures=mapSouls=true;
 		customSpellbooks=false;
 	}
+	// the settings that are not part of the state of the game: the host can also change them if the game is continued
+	void changeLobby(ref const LobbySettings settings){
+		observers=settings.observers;
+		observerChat=settings.observerChat;
+		saveReplay=settings.saveReplay;
+	}
+	bool sameGame(ref const LobbySettings settings)const{ // (only those are different)
+		LobbySettings result=this;
+		result.changeLobby(settings);
+		return result==settings;
+	}
 	// the settings of a game that is continued from a recording, so that the lobby shows them
 	void continueGame(B)(ref GameInit!B gameInit){
 		level=minLevel=maxLevel=souls=-1; // (every wizard has its own)
@@ -416,7 +427,8 @@ struct LobbyData{
 		}
 		if(continued){ // (the recording gives the map, teams, gods and settings)
 			switch(action.type) with(LobbyActionType){
-				case nextGod,nextTeam,setSettings,setTeams,setMap: return false;
+				case setSettings: if(!settings.sameGame(action.settings)) return false; break;
+				case nextGod,nextTeam,setTeams,setMap: return false;
 				case nextSlotType: if(locked(action.slot)) return false; break;
 				case takeSlot: // (also observers take the wizard of a computer player)
 					if(own==-1||action.slot<0||action.slot>=slots.length||action.slot==own||locked(action.slot)) return false;
@@ -527,7 +539,10 @@ struct LobbyData{
 					case human: break;
 				}
 				break;
-			case setSettings: settings=settings.changedTo(action.settings); break;
+			case setSettings:
+				if(continued) settings.changeLobby(action.settings); // (see allowed)
+				else settings=settings.changedTo(action.settings);
+				break;
 			case shuffle: // (slots of the game that are not closed and have an altar, the teams stay with the slots: they are usually given by the map)
 				import std.random: uniform;
 				Array!int shuffled;
@@ -980,6 +995,30 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	return gameInit;
 }
 
+// "Play From Here" in the menu of a replay: the next game that this player creates (local, TCP/IP, LAN or Internet) continues the recording
+// from the state that the replay shows, however it got there
+final class Continuation(B){
+	Recording!B recording;
+	int frame;
+	static bool possible(GameState!B gameState){ // (somebody can still play)
+		if(!gameState||gameState.current.trig.missionEnded) return false;
+		auto state=gameState.current;
+		foreach(ref slot;gameState.slots.data){
+			auto side=slot.controlledSide;
+			if(!(0<=side&&side<32)||state.isDefeated(side)||state.isVictorious(side)) continue;
+			if(state.isValidTarget(slot.wizard,TargetType.creature)) return true;
+		}
+		return false;
+	}
+	this(Recording!B recording,GameState!B gameState){
+		this.recording=recording;
+		frame=gameState.current.frame;
+		auto state=new ObjectState!B(recording.map,recording.sides,recording.proximity,recording.pathFinder,recording.triggers);
+		state.copyFrom(gameState.current);
+		recording.core~=state; // (key frame, so that nothing is simulated again, see Lobby.simulateRecording)
+	}
+}
+
 enum LobbyState{
 	empty,
 	initialized,
@@ -1009,6 +1048,7 @@ class Lobby(B){
 	bool isHost(){ return !network||network.isHost; }
 	Recording!B playback=null;
 	Recording!B toContinue=null;
+	Continuation!B continuation=null; // (only used if this player hosts the game, on a server this is not known before it is connected)
 
 	SacMap!B map;
 	ubyte[] mapData;
@@ -1127,7 +1167,7 @@ class Lobby(B){
 		gameState.initMap();
 	}
 
-	bool canContinue(){ return state.among(LobbyState.offline, LobbyState.connected) && isHost && !toContinue && !playback; }
+	bool canContinue(){ return state.among(LobbyState.offline, LobbyState.connected, LobbyState.synched) && isHost && !toContinue && !playback; }
 	void continueGame(Recording!B recording,int frame,ref Options options)in{
 		assert(canContinue);
 	}do{
@@ -1145,7 +1185,10 @@ class Lobby(B){
 			options.continueFrame=frame;
 		}
 		options.map=toContinue.map.path; // (the file that was found for the map of the recording)
-		if(network) network.hostSettings=options.settings;
+		if(network){
+			if(continuation) network.updateSetting!"map"(options.map); // (on a server the name can be different from the options)
+			else network.hostSettings=options.settings;
+		}
 		options.numSlots=to!int(toContinue.gameInit.slots.length);
 		map=toContinue.map;
 		sides=toContinue.sides;
@@ -1153,6 +1196,11 @@ class Lobby(B){
 		pathFinder=toContinue.pathFinder;
 		triggers=toContinue.triggers;
 		options.mapHash=map.crc32;
+	}
+
+	private void continueReplay(ref Options options){
+		options.continueFrame=continuation.frame;
+		continueGame(continuation.recording,continuation.frame,options);
 	}
 
 	bool trySynch(){
@@ -1444,6 +1492,7 @@ class Lobby(B){
 					return false;
 				if(network.hostingOnRelay) // (the joined address was a relay, see Network.joinedRelay)
 					options.numSlots=max(options.numSlots,2); // (as Create in the main menu)
+				if(continuation&&isHost) continueReplay(options);
 			}
 			//writeln(2);
 			if(isHost) updateSettings(options);
@@ -1455,6 +1504,7 @@ class Lobby(B){
 				}
 			}
 		}
+		else if(continuation&&!toContinue) continueReplay(options);
 		//writeln(3);
 		if(!playback&&(!toContinue||lobbyShown(options))&&state.among(LobbyState.offline,LobbyState.readyToLoad,LobbyState.waitingForClients))
 			return waitForGameStart(options);
@@ -1573,6 +1623,11 @@ class Lobby(B){
 				options.numSlots=data.gameSlots;
 				options.observerChat=data.settings.observerChat;
 				network.lobbyState.length=0; // (sent again)
+				bool continued=data.continued&&!toContinue; // (only the previous host had the recording: a new game on the same map)
+				if(continued){
+					data.continuedFrame=-1;
+					foreach(ref slot;data.slots.data) if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) slot=LobbySlot.init;
+				}
 				import std.path: baseName;
 				hashMap(options);
 				auto name=options.map.replace("\\","/").baseName, lobbyMap=data.map.data.replace("\\","/").baseName;
@@ -1580,7 +1635,9 @@ class Lobby(B){
 				else{
 					network.mapData.length=mapData.length;
 					network.mapData.data[]=mapData[];
+					if(continued) updateGameSlots(options);
 				}
+				if(continued) say("The recording is gone with the previous host: this will be a new game.");
 			}
 			return;
 		}
@@ -1733,6 +1790,11 @@ class Lobby(B){
 		}
 		updateContinuedSlots();
 		updatePlayers(options);
+		if(!network){ // (nobody else can join)
+			foreach(i,ref seat;continuedSeats)
+				if(seat.available&&data.slots[i].type==LobbySlotType.open) data.slots[i].type=LobbySlotType.computer;
+			updateContinuedSlots();
+		}
 		lobbyInitialized=true;
 	}
 	void updateContinuedSlots(){ // (the wizards stay in their slots, whoever plays them)
@@ -1781,6 +1843,11 @@ class Lobby(B){
 			auto type=slot.type==LobbySlotType.computer?slot.botType:human||previous.isBot?SideType.human:previous;
 			if(type!=previous) add(Command!B(side,type),int.max);
 			if((human||slot.type==LobbySlotType.computer)&&slot.name.length&&slot.name.data!=continuedSeats[i].name) add(Command!B(side,slot.name.data),int.max-1);
+			if(human&&type==previous){ // (the keys that the player of the recording held down)
+				auto wizard=gameState.slots[i].wizard;
+				add(Command!B(CommandType.stopMoving,side,wizard,wizard,Target.init,float.init),int.max-3);
+				add(Command!B(CommandType.stopTurning,side,wizard,wizard,Target.init,float.init),int.max-2);
+			}
 		}
 		publish();
 		auto own=data.slotOf(me);
@@ -2745,7 +2812,7 @@ class Lobby(B){
 
 	// "Restart" in the defeat form of the original (lose, games without network): a new game from the same game initialization.
 	// The recording of the game that ended is saved, the new game is recorded into nextRecordingFilename (if any).
-	bool canRestart(){ return state==LobbyState.readyToStart&&!network&&!playback&&gameState&&controller; }
+	bool canRestart(){ return state==LobbyState.readyToStart&&!network&&!playback&&!data.continued&&gameState&&controller; }
 	void restart(ref Options options,string nextRecordingFilename)in{
 		assert(canRestart());
 	}do{

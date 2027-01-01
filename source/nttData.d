@@ -602,6 +602,8 @@ private void addOwnFormTexts(){
 	void add(char[4] tag,string text){ if(tag !in formTexts) (cast(string[char[4]])formTexts)[tag]=translated(text); }
 	add("lpeR","Save replay"); // (SacForm.internetGameSettings)
 	add("hpeR","The server saves a replay, if all players agree");
+	add("yalp","Play From Here"); // (SacForm.replayMenu)
+	add("hyal","Plays on from this point of the replay, alone or with others");
 	add("?rbk","Reset all key bindings to the default?");
 }
 
