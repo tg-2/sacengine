@@ -10,3 +10,6 @@
 [submodule "libzt"]
 	path = libzt
 	url = https://github.com/zerotier/libzt
+[submodule "freetype"]
+	path = freetype
+	url = https://github.com/freetype/freetype

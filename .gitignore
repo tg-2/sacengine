@@ -63,7 +63,6 @@ replays
 ldc2*
 android-ndk-r21e
 wasi-sdk-34.0-*
-freetype
 
 # windows pdb files
 *.pdb
