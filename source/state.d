@@ -15253,21 +15253,23 @@ bool isValidGuardTarget(B)(int targetId,ObjectState!B state){
 	return state.isValidTarget(targetId)&&state.objectById!(.isValidGuardTarget)(targetId,state);
 }
 
+Vector3f shotOffset(B)(ref MovingObject!B object,bool isAbility){
+	return object.sacObject.firstShotPosition(object.scale,object.shootAnimation(isAbility));
+}
 // where the shot starts if the creature stands at the given position and faces the target (it turns before it shoots)
-Vector3f shotStart(B)(ref MovingObject!B object,bool isAbility,Vector3f position,Vector3f targetPosition){
-	auto loc=object.sacObject.firstShotPosition(object.scale,object.shootAnimation(isAbility));
+Vector3f shotStart(B)(ref MovingObject!B object,Vector3f loc,Vector3f position,Vector3f targetPosition){ // loc: see shotOffset
 	auto direction=targetPosition.xy-position.xy;
 	auto facing=atan2(-direction.x,direction.y);
 	if(isNaN(facing)) facing=object.creatureState.facing;
 	return position+rotate(facingQuaternion(facing),loc);
 }
-bool hasClearShotFrom(B)(ref MovingObject!B object,bool isAbility,Vector3f position,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
+bool hasClearShotFrom(B)(ref MovingObject!B object,Vector3f shotOffset,Vector3f position,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
 	// TODO: use hasHitboxLineOfSightTo for this, with projectile hitbox
 	auto offset=target.type==TargetType.terrain?Vector3f(0.0f,0.0f,0.2f):Vector3f(0.0f,0.0f,-0.2f);
-	return state.hasLineOfSightTo(object.shotStart(isAbility,position,targetPosition)+offset,targetPosition+offset,object.id,target.id);
+	return state.hasLineOfSightTo(object.shotStart(shotOffset,position,targetPosition)+offset,targetPosition+offset,object.id,target.id);
 }
 bool hasClearShot(B)(ref MovingObject!B object,bool isAbility,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
-	return object.hasClearShotFrom(isAbility,object.position,targetPosition,target,state);
+	return object.hasClearShotFrom(object.shotOffset(isAbility),object.position,targetPosition,target,state);
 	/+auto adjustedTarget=targetPosition;
 	adjustedTarget.z=targetPosition.z-4.0f;
 	if(state.isOnGround(adjustedTarget)) adjustedTarget.z=max(adjustedTarget.z,state.getGroundHeight(adjustedTarget)+0.2f);
@@ -15320,9 +15322,10 @@ Vector3f predictShotTargetPosition(B)(ref MovingObject!B object,SacSpell!B range
 }
 
 // can the target be shot from there? (position: of the feet)
-private bool isShotSpot(B)(ref MovingObject!B object,bool isAbility,float range,Vector3f position,Vector3f predicted,OrderTarget target,ObjectState!B state){
+// (center, hitbox and shotOffset are those of the creature where it is now. they are the same for all positions)
+private bool isShotSpot(B)(ref MovingObject!B object,Vector3f center,Vector3f[2] hitbox,Vector3f shotOffset,float range,Vector3f position,Vector3f predicted,OrderTarget target,ObjectState!B state){
 	enum margin=2.0f; // the creature does not stop exactly at the spot
-	auto targetPosition=object.getShotTargetPosition(target,object.center+(position-object.position),state);
+	auto targetPosition=object.getShotTargetPosition(target,center+(position-object.position),state);
 	if(!((position-targetPosition).lengthsqr<=max(0.0f,range-margin)^^2)) return false;
 	if(object.isGuardian){ // a guardian that is too far from its building drops its target
 		auto buildingPosition=object.guardianBuildingPosition(state);
@@ -15332,9 +15335,8 @@ private bool isShotSpot(B)(ref MovingObject!B object,bool isAbility,float range,
 		if(entry.isObstacle&&entry.id!=id) *occupied=true;
 	}
 	bool occupied=false;
-	auto hitbox=moveBox(object.hitbox,position-object.position+Vector3f(0.0f,0.0f,0.5f));
-	state.proximity.collide!check(hitbox,object.id,&occupied);
-	return !occupied&&object.hasClearShotFrom(isAbility,position,predicted,target,state);
+	state.proximity.collide!check(moveBox(hitbox,position-object.position+Vector3f(0.0f,0.0f,0.5f)),object.id,&occupied);
+	return !occupied&&object.hasClearShotFrom(shotOffset,position,predicted,target,state);
 }
 // The creature is in range of the target but something is in the way: go to the closest place from where it can be shot.
 // returns false if there is no such place or if it is not known yet.
@@ -15346,9 +15348,11 @@ private bool goToShotSpot(B)(ref MovingObject!B object,bool isAbility,bool inRan
 	if(state.frontOfAIQueue(object.side,object.id)){
 		bool isFlying=object.creatureState.movement==CreatureMovement.flying;
 		auto flyingHeight=isFlying?max(object.position.z-state.getHeight(object.position),object.creatureStats.flyingHeight):0.0f;
+		auto center=object.center, shotOffset=object.shotOffset(isAbility);
+		auto hitbox=object.hitbox;
 		bool isSpot(Vector3f position){
 			position.z=state.getHeight(position)+flyingHeight;
-			return object.isShotSpot(isAbility,range,position,predicted,target,state);
+			return object.isShotSpot(center,hitbox,shotOffset,range,position,predicted,target,state);
 		}
 		if(spot.active&&!isSpot(spot.position)) spot.active=false; // the target or something else has moved
 		if(!spot.active&&inRange&&spot.nextSearch<=state.frame){
