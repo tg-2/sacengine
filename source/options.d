@@ -222,6 +222,7 @@ struct Options{
 	bool replayBar=true; // position, speed and buttons of a replay on the screen (H hides and shows them, see replaycontrol.d)
 	string continueFilename="";
 	int continueFrame=int.min;
+	bool slotGiven=false; // --slot: a continued local game does not look for the slot by the name of the player
 	bool quickContinue=true;
 	// settings file
 	string settingsFile="settings.txt"; // (--settings-file: its settings come before those of the command line)
