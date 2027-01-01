@@ -968,6 +968,7 @@ class Lobby(B){
 	bool isHost(){ return !network||network.isHost; }
 	Recording!B playback=null;
 	Recording!B toContinue=null;
+	ObjectState!B startState=null; // (see Recording.start)
 
 	SacMap!B map;
 	ubyte[] mapData;
@@ -1070,6 +1071,8 @@ class Lobby(B){
 			frame=max(0,to!int(recording.commands.length)+frame);
 			options.continueFrame=frame;
 		}
+		if(recording.start&&frame<recording.start.frame) options.continueFrame=frame=recording.start.frame;
+		startState=recording.start;
 		playback=recording;
 		enforce(isScpFilename(playback.mapName)||playback.mapName.endsWith(".HMAP"));
 		options.map=playback.mapName;
@@ -1092,11 +1095,14 @@ class Lobby(B){
 		assert(canContinue);
 	}do{
 		toContinue=recording;
+		startState=recording.start;
+		if(startState&&toContinue.commands.length<=startState.frame) toContinue.commands.length=startState.frame+1;
 		if(frame!=-1){
 			if(frame<0){
 				frame=max(0,to!int(toContinue.commands.length)+frame);
 				options.continueFrame=frame;
 			}
+			if(startState&&frame<startState.frame) options.continueFrame=frame=startState.frame;
 			toContinue.commands.length=frame;
 			toContinue.commands~=Array!(Command!B)();
 		}else{
@@ -1353,6 +1359,7 @@ class Lobby(B){
 		if((!playback||network)&&options.recordingFilename.length){
 			if(!recording) recording=new Recording!B(options.map,map,sides,proximity,pathFinder,triggers);
 			recording.gameInit=gameInit;
+			recording.start=startState;
 			recording.logCore=options.logCore;
 			if(options.quickContinue) recording.logCore=max(recording.logCore,1);
 		}
@@ -1385,9 +1392,9 @@ class Lobby(B){
 			playAudio=false;
 			auto recording=toContinue?toContinue:playback;
 			assert(!!recording);
-			if(options.quickContinue&&options.continueFrame>0){
-				ObjectState!B bestState=null;
-				foreach(state;recording.core.data[]){
+			if(options.quickContinue&&options.continueFrame>0||startState){
+				ObjectState!B bestState=startState;
+				if(options.quickContinue) foreach(state;recording.core.data[]){
 					if(state.frame>options.continueFrame) continue;
 					if(!bestState||bestState.frame<state.frame){
 						bestState=state;
@@ -2679,6 +2686,7 @@ class Lobby(B){
 			recording=null;
 		}
 		options.recordingFilename=nextRecordingFilename;
+		startState=null;
 		if(campaign) campaign.restartMission();
 		updateSpeechDurations(); // (the language can have been changed)
 		gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)

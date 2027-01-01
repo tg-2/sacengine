@@ -35,6 +35,7 @@ import wiz: SavedWiz;
 import campaign: CampaignRules, MissionResult;
 import commandhistory: CommandHistory, commandHistoryFile;
 import playerview: InterpolatedView,PlayerView,ViewAnchor,ViewMouse;
+import savegame: SaveInfo;
 
 // actions of the main menu, provided by the application (app.d)
 struct MainMenuActions{
@@ -61,6 +62,14 @@ struct MainMenuActions{
 	void delegate(InternetSession session) reportInternetGame; // (each frame during a game)
 	void delegate(InternetSession session) leaveInternetGame; // (before leaveGame)
 	void delegate() leaveGame; // back to the main menu: the application discards the game or lobby (saving its recording)
+}
+// Save Game and Load Game (see savegame.d), provided by the application, also for games from the command line
+struct SaveActions{
+	bool delegate() canSave; // (whether the current game can be saved now)
+	bool delegate(string filename,ubyte[] thumbnail) save; // returns whether the game was saved
+	bool delegate(ref SaveInfo info) canLoad; // (a saved game that can be read)
+	void delegate() discardGame; // (the current one, as MainMenuActions.leaveGame)
+	bool delegate(string filename,ref SaveInfo info) load; // returns whether the game starts
 }
 // main menu, form Gjoi: progress of joining a game (the lobby is shown once joined)
 enum MainMenuJoinStatus{
@@ -446,6 +455,7 @@ final class SacScene: Scene{
 	override void renderEntities2D(RenderingContext* rc){
 		scope(exit) frameprof.markRender("hud");
 		super.renderEntities2D(rc);
+		if(thumbnailRequested) takeThumbnail();
 		updateMouse();
 		info.fps=eventManager.fps;
 		info.textCursorVisible=textCursorVisible;
@@ -455,7 +465,7 @@ final class SacScene: Scene{
 		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen)||startBlackout(); // (also while waiting for the game start)
 		info.startFade=startFade;
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
-		info.topFormModal=mainMenuOpen||keyboardDialogOpen; // (also the keyboard's dialogs in the game)
+		info.topFormModal=dialogOpen; // (also the keyboard's dialogs in the game)
 		info.screenFade=screenFade;
 		updateReplayBar();
 		info.loadingProgress=loadingStatus.progress;
@@ -820,13 +830,13 @@ final class SacScene: Scene{
 		if(triggerInputCaptured()) return;
 		if(!mouse.menuMode) return;
 		if(keyboardCaptureOpen) return; // (the key itself is taken, see menuControl)
-		auto formIndex=mainMenuOpen||keyboardDialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
+		auto formIndex=dialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		if(!formTargetValid()) mouse.target=Target.init;
-		if(mouse.target.type==TargetType.formElement&&(!(mainMenuOpen||keyboardDialogOpen)||mouse.target.formIndex==forms.length-1)){
+		if(mouse.target.type==TargetType.formElement&&(!dialogOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
-		}else if(forms.length!=1&&!(mainMenuOpen||keyboardDialogOpen)) return; // TODO?
+		}else if(forms.length!=1&&!dialogOpen) return; // TODO?
 		if(d!=' ') form.focusType(.form.ElementType.entrybox);
 		if(d.among('r','R')&&commandEntry(form)!=-1&&options.hotkeys.capsIsCtrl&&eventManager.keyPressed[KEY_CAPSLOCK]) return; // (Ctrl+R)
 		if(activeElement.type==.form.ElementType.entrybox) enterFormText(form,d);
@@ -1712,6 +1722,7 @@ final class SacScene: Scene{
 		list.selection=map;
 		if(scenarioFormOpen) scenarioMapClicked(map);
 		else if(rosterFormOpen) rosterWizardClicked(map);
+		else if(saveFormOpen||loadFormOpen) savedGameClicked(map);
 	}
 	void updateGameSettingsMapScrollbar(){ // (knob from the scroll)
 		auto list=openFormList;
@@ -2097,7 +2108,7 @@ final class SacScene: Scene{
 		auto form=sacFormInstance!DagonBackend("ltit");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
+				case "magl": element.enabled=!!saveActions.load; break; // load game
 				case "srev": // version: the original shows "v0678.05.21", here the commit (about as wide)
 					setElementText(element,options.commit[0..min($,11)]);
 					break;
@@ -2235,6 +2246,7 @@ final class SacScene: Scene{
 				if(internetFormOpen) showInternetChat();
 				else openMainMenuReturnScreen();
 				break;
+			case "magl": openLoadForm(); break; // load game
 			case "tiuq": openMainMenuDialog("magq"); break; // exit (asks first)
 			case "stpo": openOptionsScreen(); break; // options
 			case "necs": openRosterForm("Scenario",RosterMode.scenario); break; // the wizard, then the scenario screen (0x49f550)
@@ -2264,6 +2276,12 @@ final class SacScene: Scene{
 	bool leaveGamePending=false;
 	void leaveGame(){ leaveGamePending=true; } // (at the start of the next update, when the game is no longer in use)
 	void leaveGameNow(){
+		if(pendingLoad.length){
+			loadGameNow();
+			return;
+		}
+		bool loadFailed=loadingSavedGame&&startFailedPending&&startFailedStatus==MainMenuJoinStatus.startFailed;
+		loadingSavedGame=false;
 		if(!mainMenuActions.leaveGame){
 			DagonBackend.app.exit();
 			return;
@@ -2305,7 +2323,7 @@ final class SacScene: Scene{
 			startFailedPending=false;
 			setMainMenuJoinStatus(startFailedStatus,startFailedDetail);
 			startFailedDetail=null;
-			openMainMenuDialog("iojG");
+			openMainMenuDialog(loadFailed?"rrel":"iojG");
 		}
 	}
 	// the screen of the main menu that started the game (mainMenuReturnTo), over the start screen
@@ -2409,6 +2427,8 @@ final class SacScene: Scene{
 		screenFade=info.screenFade=0.0f;
 		setListenerGain(1.0f);
 		hostQuitFormOpen=droppedFormOpen=false;
+		pendingSave=null;
+		thumbnailRequested=false;
 		lobbyFormOpen=false;
 		lobbyFormSlots=-1;
 		lobbyBootSlot=lobbyBootPlayer=-1;
@@ -2456,14 +2476,15 @@ final class SacScene: Scene{
 	// game menu of the original (form gmnu, Sacrifice.exe 0x4508f5), opened with escape. Surrender and Exit share a place:
 	// players of a network game surrender (asked first, form surr; then the defeat form leaves the game), otherwise Exit
 	// leaves the game (see leaveGame); Mission Objectives (form mobj), Speech History (form hist) and Options (form igop) replace it,
-	// Resume in the first two goes back to the game, OK in Options back to this menu; saving and loading are not supported yet
+	// Resume in the first two goes back to the game, OK in Options back to this menu; Save Game and Load Game: see openSaveForm
 	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
 		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
 		auto form=sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "mags","magl": element.enabled=false; break; // TODO
+				case "mags": element.enabled=canSaveGame(); break;
+				case "magl": element.enabled=canLoadGame(); break;
 				case "rrus": element.visible=element.enabled=surrender; break;
 				case "tixe": element.visible=element.enabled=!surrender; break;
 				default: break;
@@ -2532,6 +2553,8 @@ final class SacScene: Scene{
 				disableMenu();
 				openGameMenu(true);
 				break;
+			case "mags": openSaveForm(); break;
+			case "magl": openLoadForm(); break;
 			case "jbov": openMissionObjectives(); break;
 			case "stpo": openGameOptions(); break;
 			case "tsih": openSpeechHistory(); break;
@@ -2560,7 +2583,7 @@ final class SacScene: Scene{
 	bool gameMenuPauses(){
 		if(!state||!controller||endFormOpen||!forms.length) return false;
 		if(triggerQuestionPauses()) return true;
-		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","poki","rrus",gameEngineOptionsFormTag);
+		return !!forms[0].sacForm.tag.among("unmg","jbom","tsih","pogi","oggi","poki","rrus",gameEngineOptionsFormTag,"mags","magl","grps","rrel","dhon");
 	}
 
 	// Options (Sacrifice.exe options table 0x4c8db8, handlers 0x40cd40, 0x40e820, 0x40eb10), in the game (forms igop and iggo) and in
@@ -3206,6 +3229,7 @@ final class SacScene: Scene{
 	CommandKeys[] keyboardCommandRows; // (lines of Command Bindings)
 	CommandKeys[] keyboardCategoryRows; // (lines of the commands of a category)
 	@property bool keyboardCaptureOpen(){ return forms.length&&forms[$-1].sacForm.tag=="tcbk"; }
+	@property bool dialogOpen(){ return mainMenuOpen||keyboardDialogOpen||saveDialogOpen; } // (only the last form reacts to the mouse and the keyboard)
 	@property bool keyboardDialogOpen(){ return forms.length>1&&!!forms[$-1].sacForm.tag.among("tcbk","dnbn","?rbk")&&!mainMenuOpen; }
 	static immutable BindableCategory[] keyboardCategories=[BindableCategory.orders,BindableCategory.miscellaneous,
 		BindableCategory.formations,BindableCategory.taunts,BindableCategory.creationSpells,BindableCategory.spells,
@@ -4023,7 +4047,7 @@ final class SacScene: Scene{
 	// scenario screen of the original (form g_1p, Sacrifice.exe 0x4a5427, instead of titl): the scenarios (maps/Scenario) and information
 	// about the chosen one; Start (or a double click on the list) starts it right away, Cancel returns to the single player dialog
 	bool scenarioFormOpen(){ return mainMenuOpen&&forms.length==1&&forms[0].sacForm.tag=="p1_g"; }
-	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen; }
+	bool mapListFormOpen(){ return gameSettingsFormOpen||scenarioFormOpen||audioDeviceFormOpen||rosterFormOpen||campaignListFormOpen||saveFormOpen||loadFormOpen; }
 
 	// saved wizards of a campaign (Sacrifice.exe: form rost 0x4a5020, new and edit: form newc 0x4a4a90, delete: form delc 0x4a4fc0,
 	// custom campaigns: form ccmp 0x4a5550), or for multiplayer games ("Skirmish") and scenarios ("Scenario"): every game mode of the
@@ -4470,6 +4494,330 @@ final class SacScene: Scene{
 			if(mouseButtonUp[MB_LEFT]) wizardPreviewDragging=false;
 		}
 	}
+	// Save Game and Load Game (forms sgam and lgam, Sacrifice.exe 0x4a5ba0 and 0x4a5e70): the list of the saved games, the picture and
+	// the description of the chosen one, and its name (Save: an entry box, for a new saved game the picture is the current screen).
+	// Questions: overwrite? (sav?), delete? (del?); errors: lerr, nohd; while the game is saved: sprg. Loading has the loading screen.
+	// Quick Save and Quick Load (hotkeys): without the lists, always the same name. Network games cannot be saved or loaded, as in the original
+	SaveActions saveActions;
+	static import savegame;
+	string lastSaveName=null; // (suggested when this form is opened again)
+	SaveInfo savedGameInfo; // (of the chosen saved game)
+	savegame.SaveStatus savedGameStatus;
+	int savedGameShown=int.min; // (selection to which the above belong)
+	string pendingSave=null; // (file, saved once the form sprg was shown)
+	int pendingSaveFrames=0;
+	string pendingLoad=null; // (file, loaded as soon as the current game was discarded, see leaveGameNow)
+	SaveInfo pendingLoadInfo;
+	bool loadingSavedGame=false; // (the current game, until it has started)
+	bool saveFormOpen(){ return forms.length&&forms[$-1].sacForm.tag=="mags"; }
+	bool loadFormOpen(){ return forms.length&&forms[$-1].sacForm.tag=="magl"; }
+	@property bool saveDialogOpen(){ return !mainMenuOpen&&forms.length>1&&!!forms[$-1].sacForm.tag.among("magl","?vas","?led","rrel","dhon","grps"); } // (over another form in the game)
+	bool canSaveGame(){ return saveActions.canSave&&saveActions.canSave(); }
+	bool canLoadGame(){ return saveActions.load&&(!controller||!controller.network); }
+
+	import dlib.image: SuperImage;
+	SuperImage savedGameImage=null;
+	bool thumbnailRequested=false;
+	ubyte[] screenThumbnail; // (of the game that is saved, without its interface)
+	private void showSavedGamePicture(const(ubyte)[] rgb){ // (empty: black)
+		enum size=savegame.thumbnailSize;
+		if(!savedGameImage){
+			import dlib.image;
+			savedGameImage=new Image!(PixelFormat.RGBA8)(size,size);
+		}
+		auto data=savedGameImage.data;
+		foreach(i;0..size*size){
+			foreach(c;0..3) data[4*i+c]=rgb.length?rgb[3*i+c]:0;
+			data[4*i+3]=255;
+		}
+		if(!info.savedGamePicture) info.savedGamePicture=DagonBackend.makeInterfaceTexture(savedGameImage,false);
+		else DagonBackend.updateTexture(info.savedGamePicture,true);
+	}
+	// (called after the world has been drawn and before the interface is)
+	void takeThumbnail(){
+		thumbnailRequested=false;
+		enum size=savegame.thumbnailSize;
+		GLint[4] viewport;
+		glGetIntegerv(GL_VIEWPORT,viewport.ptr);
+		int left=max(viewport[0],0), bottom=max(viewport[1],0); // (with --scale, the image can be larger than the window)
+		int width=min(viewport[0]+viewport[2],cast(int)eventManager.windowWidth)-left, height=min(viewport[1]+viewport[3],cast(int)eventManager.windowHeight)-bottom;
+		if(width<size||height<size) return;
+		util.Array!ubyte buffer;
+		buffer.length=4*size_t(width)*height;
+		auto pixels=buffer.data;
+		glBindBuffer(GL_PIXEL_PACK_BUFFER,0); // (see startGBufferInformationDownload)
+		glPixelStorei(GL_PACK_ALIGNMENT,1);
+		glReadPixels(left,bottom,width,height,GL_RGBA,GL_UNSIGNED_BYTE,pixels.ptr);
+		screenThumbnail=new ubyte[](3*size*size);
+		foreach(y;0..size) foreach(x;0..size){ // (average of the pixels that belong to this one; the first row read is the one at the bottom)
+			uint[3] sum;
+			uint count=0;
+			foreach(sy;y*height/size..(y+1)*height/size) foreach(sx;x*width/size..(x+1)*width/size){
+				auto pixel=pixels[4*((height-1-sy)*size_t(width)+sx)..$];
+				foreach(c;0..3) sum[c]+=pixel[c];
+				count++;
+			}
+			foreach(c;0..3) screenThumbnail[3*(y*size+x)+c]=cast(ubyte)(sum[c]/count);
+		}
+		savedGameShown=int.min;
+	}
+
+	private void listSavedGames(int selection){
+		import std.algorithm: map;
+		import std.array: array;
+		auto list=&info.savedGames;
+		list.entries=savegame.savedGames(!saveFormOpen); // (the ones of the original can only be loaded)
+		setFormListLines(*list,list.entries.map!(entry=>savegame.saveTitle(entry)).array);
+		list.selection=min(selection,to!int(list.entries.length)-1);
+		list.scroll=max(0,list.selection); // (limited by the renderer)
+		savedGameShown=int.min;
+	}
+	void openSaveForm(){
+		if(!canSaveGame()) return;
+		rememberMenuFocus();
+		forms.length=0;
+		auto form=sacFormInstance!DagonBackend("mags");
+		foreach(i,ref element;form.elements.data){
+			if(element.id=="eman"){
+				form.activeIndex=to!int(i);
+				setElementText(element,lastSaveName);
+			}
+			if(element.id=="bmht") element.picture="SAVE";
+		}
+		forms~=.move(form);
+		formsReplaced();
+		screenThumbnail=null;
+		thumbnailRequested=true;
+		listSavedGames(-1);
+	}
+	void openLoadForm(){
+		if(!canLoadGame()) return;
+		if(mainMenuOpen) openMainMenuDialog("magl");
+		else{
+			rememberMenuFocus();
+			if(!endFormOpen) forms.length=0;
+			forms~=sacFormInstance!DagonBackend("magl");
+			formsReplaced();
+		}
+		foreach(i,ref element;forms[$-1].elements.data){
+			if(element.id=="tsil") forms[$-1].activeIndex=to!int(i);
+			if(element.id=="bmht") element.picture="SAVE";
+		}
+		listSavedGames(0);
+	}
+	private void closeSaveDialog(){ // (the last form)
+		forms.length=forms.length-1;
+		formsReplaced();
+		if(!forms.length) disableMenu();
+	}
+	private void openSaveDialog(char[4] tag){
+		forms~=sacFormInstance!DagonBackend(tag);
+		formsReplaced();
+		enableMenu();
+	}
+	private void closeSaveForm(){ // (Cancel)
+		if(mainMenuOpen) closeMainMenuDialog();
+		else if(endFormOpen) closeSaveDialog();
+		else{
+			closeGameMenu();
+			openGameMenu(true);
+		}
+	}
+	private string enteredSaveName(){ // (null: none, or it cannot be used)
+		if(saveFormOpen) foreach(ref element;forms[$-1].elements.data) if(element.id=="eman") return savegame.validSaveName(element.textInput.data);
+		return null;
+	}
+	private void showSavedGameInfo(){
+		info.savedGameInfo.length=0;
+		auto filename=info.savedGames.selected;
+		if(!filename.length){
+			showSavedGamePicture(saveFormOpen?screenThumbnail:null);
+			return;
+		}
+		savedGameStatus=savegame.readSaveInfo(filename,savedGameInfo);
+		showSavedGamePicture(savedGameInfo.thumbnail);
+		void line(scope const(char)[] text){
+			if(!text.length) return;
+			if(info.savedGameInfo.length) info.savedGameInfo~='\n';
+			foreach(char c;text) info.savedGameInfo~=c;
+		}
+		if(savedGameStatus==savegame.SaveStatus.invalid){
+			line(formTexts.get("fvni","Invalid File Format."));
+			return;
+		}
+		import std.path: baseName, stripExtension;
+		import std.datetime: SysTime;
+		import std.format: format;
+		import std.array: replace;
+		line(savedGameInfo.wizard);
+		line(savedGameInfo.mode);
+		line(savedGameInfo.map.replace("\\","/").baseName.stripExtension);
+		if(savedGameInfo.time){
+			auto time=SysTime.fromUnixTime(savedGameInfo.time);
+			line(format("%04d-%02d-%02d %02d:%02d",time.year,cast(int)time.month,time.day,time.hour,time.minute));
+		}
+		if(savedGameStatus==savegame.SaveStatus.otherVersion) line(translated("Saved with another version."));
+		else if(!saveFormOpen&&!saveActions.canLoad(savedGameInfo)) line(translated("Can only be loaded from the main menu."));
+	}
+	private bool selectedGameLoadable(){
+		return info.savedGames.selected.length&&savedGameStatus==savegame.SaveStatus.ok&&saveActions.canLoad(savedGameInfo);
+	}
+	int lastClickedSavedGame=-1;
+	MonoTime lastClickedSavedGameTime;
+	void savedGameClicked(int index){ // (as scenarioMapClicked; Save: the double click asks whether to overwrite it)
+		import core.time: msecs;
+		auto now=MonoTime.currTime;
+		bool doubleClick=index==lastClickedSavedGame&&now-lastClickedSavedGameTime<500.msecs;
+		lastClickedSavedGame=doubleClick?-1:index;
+		lastClickedSavedGameTime=now;
+		if(!doubleClick) return;
+		updateSaveForm();
+		playFormSound(FormSound.click);
+		if(saveFormOpen) saveEnteredGame();
+		else loadSelectedGame();
+	}
+	private void updateSaveForm(){ // (the form that is open, after changes of the selection or the name)
+		auto list=&info.savedGames;
+		if(savedGameShown!=list.selection){
+			savedGameShown=list.selection;
+			showSavedGameInfo();
+			if(list.selection!=-1)
+				foreach(ref element;forms[$-1].elements.data) if(element.id=="eman") setElementText(element,savegame.saveTitle(list.selected));
+		}else if(saveFormOpen&&list.selection!=-1&&enteredSaveName()!=savegame.saveTitle(list.selected)){ // (another name was entered)
+			savedGameShown=list.selection=-1;
+			showSavedGameInfo();
+		}
+		auto name=enteredSaveName();
+		foreach(ref element;forms[$-1].elements.data){
+			switch(element.id){
+				case "magd": element.enabled=list.selection!=-1; break;
+				case "mags": element.enabled=name.length!=0; break;
+				case "magl": element.enabled=selectedGameLoadable(); break;
+				case "eman":
+					if(!loadFormOpen) break;
+					element.enabled=selectedGameLoadable();
+					if(list.selection==-1) setElementText(element," ");
+					break;
+				default: break;
+			}
+		}
+		updateGameSettingsMapScrollbar();
+	}
+	// (each frame while a form is open) returns whether the forms were closed or changed
+	bool updateSaveForms(){
+		if(pendingSave.length||pendingLoad.length) return true;
+		if(!saveFormOpen&&!loadFormOpen) return false;
+		updateSaveForm();
+		if(keyDown[KEY_RETURN]&&forms[$-1].activeElement.id.among("tsil","eman")){
+			keyDown[KEY_RETURN]=0;
+			playFormSound(FormSound.click);
+			if(saveFormOpen) saveEnteredGame();
+			else loadSelectedGame();
+			return true;
+		}
+		return false;
+	}
+	void saveElementClicked(char[4] form,char[4] id){
+		switch(form){
+			case "mags","magl":
+				switch(id){
+					case "lcnc": closeSaveForm(); break;
+					case "magd": if(info.savedGames.selected.length) openSaveDialog("?led"); break;
+					case "mags": saveEnteredGame(); break;
+					case "magl","eman": if(form=="magl") loadSelectedGame(); break;
+					default: break;
+				}
+				break;
+			case "?vas":
+				closeSaveDialog();
+				if(id=="__ko") if(auto name=enteredSaveName()) startSaving(savegame.saveFilename(name));
+				break;
+			case "?led":
+				closeSaveDialog();
+				if(id!="__ko"||!info.savedGames.selected.length) break;
+				try savegame.deleteSave(info.savedGames.selected);
+				catch(Exception e) stderr.writeln("error deleting ",info.savedGames.selected,": ",e.msg);
+				listSavedGames(info.savedGames.selection);
+				break;
+			default: closeSaveDialog(); break; // (error)
+		}
+	}
+	void saveEnteredGame(){
+		import std.file: exists;
+		auto name=enteredSaveName();
+		if(!name.length) return;
+		auto filename=savegame.saveFilename(name);
+		if(exists(filename)) openSaveDialog("?vas");
+		else startSaving(filename);
+	}
+	private void startSaving(string filename){ // (while the form is shown)
+		pendingSave=filename;
+		pendingSaveFrames=0;
+		forms~=sacFormInstance!DagonBackend("grps");
+		formsReplaced();
+	}
+	void updateSaveGame(){
+		if(!pendingSave.length||pendingSaveFrames++<2||thumbnailRequested) return;
+		auto filename=pendingSave;
+		pendingSave=null;
+		if(!canSaveGame()){ // (the game has ended meanwhile)
+			if(!endFormOpen) closeGameMenu();
+			return;
+		}
+		if(saveActions.save(filename,screenThumbnail)){
+			if(forms[0].sacForm.tag=="mags") lastSaveName=savegame.saveTitle(filename);
+			closeGameMenu(); // (back to the game, as in the original)
+		}else{
+			closeSaveDialog();
+			openSaveDialog("dhon");
+		}
+	}
+	void loadSelectedGame(){
+		updateSaveForm();
+		if(selectedGameLoadable()) startLoading(info.savedGames.selected,savedGameInfo);
+		else if(info.savedGames.selected.length) openSaveDialog("rrel");
+	}
+	private void startLoading(string filename,ref SaveInfo loadInfo){
+		pendingLoad=filename;
+		pendingLoadInfo=loadInfo;
+		if(mainMenuOpen) closeMainMenu();
+		leaveGame(); // (see leaveGameNow)
+	}
+	private void loadGameNow(){
+		auto filename=pendingLoad, loadInfo=pendingLoadInfo;
+		pendingLoad=null;
+		pendingLoadInfo=SaveInfo.init;
+		saveActions.discardGame();
+		resetGame();
+		if(audio){
+			audio.stopTheme();
+			audio.switchTheme(Theme.none);
+		}
+		mainMenuReturnTo="ltit";
+		loadingSavedGame=true;
+		if(saveActions.load(filename,loadInfo)) return;
+		if(!mainMenuActions.leaveGame){
+			DagonBackend.app.exit();
+			return;
+		}
+		openMainMenu(mainMenuActions,true);
+		openMainMenuDialog("rrel");
+	}
+	void quickSave(){
+		if(forms.length||mouse.menuMode||pendingSave.length||!canSaveGame()) return;
+		screenThumbnail=null;
+		thumbnailRequested=true;
+		startSaving(savegame.saveFilename(savegame.quickSaveName));
+	}
+	void quickLoad(){
+		if(forms.length||mouse.menuMode||pendingSave.length||pendingLoad.length||!canLoadGame()) return;
+		auto filename=savegame.quickSaveFilename();
+		if(!filename.length) return;
+		SaveInfo loadInfo;
+		auto status=savegame.readSaveInfo(filename,loadInfo);
+		if(status==savegame.SaveStatus.ok&&saveActions.canLoad(loadInfo)) startLoading(filename,loadInfo);
+		else openSaveDialog("rrel");
+	}
 	string scenarioMapInfoFilename="\0"; // (the information shown is about this map)
 	int scenarioLastClickedMap=-1;
 	MonoTime scenarioLastClickTime;
@@ -4663,6 +5011,11 @@ final class SacScene: Scene{
 				}else if(elementIndex<forms[formIndex].elements.length)
 					mainMenuElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
 				break;
+			case "mags","magl","?vas","?led","rrel","dhon": // save game, load game and their dialogs
+				if(elementIndex>=forms[formIndex].elements.length) break;
+				if(Renderer!DagonBackend.isListElement(forms[formIndex].elements[elementIndex].id)) scrollFormList(forms[formIndex].elements[elementIndex].knobPosition);
+				else saveElementClicked(forms[formIndex].sacForm.tag,forms[formIndex].elements[elementIndex].id);
+				break;
 			case "stpo","tlfd","fvrp","evrp",resolutionFormTag: // Options in the main menu, defaults?, choose the OpenAL device, it could not be used, resolutions
 				if(elementIndex<forms[formIndex].elements.length) optionsScreenChanged(forms[formIndex].sacForm.tag,formIndex,elementIndex);
 				break;
@@ -4705,6 +5058,7 @@ final class SacScene: Scene{
 		gameSettingsMapsControl(dt);
 		if(updateScenarioForm()) return; // (scenario started, the menu is closed)
 		if(updateCampaignForms()) return; // (as well)
+		if(updateSaveForms()) return; // (a game is loaded or saved)
 		if(audioDeviceFormOpen){
 			updateGameSettingsMapScrollbar();
 			if(keyDown[KEY_RETURN]&&Renderer!DagonBackend.isListElement(forms[$-1].activeElement.id)){ // (as OK)
@@ -4716,7 +5070,7 @@ final class SacScene: Scene{
 		}
 		if(keyboardCaptureControl()) return;
 		updateKeyboardScrollbars();
-		auto formIndex=mainMenuOpen||keyboardDialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
+		auto formIndex=dialogOpen?to!int(forms.length)-1:0; // (main menu: the dialog over titl, if any)
 		ref form(){ return forms[formIndex]; }
 		ref activeElement(){ return form.activeElement; }
 		mouse.target=renderer.formTarget; // (found by the last drawing of the forms; the cursor update may be a frame older, see deferClicksOnMovedMouse)
@@ -4724,7 +5078,7 @@ final class SacScene: Scene{
 		auto anyUp=mouseButtonUp[MB_LEFT]+mouseButtonUp[MB_MIDDLE]+mouseButtonUp[MB_RIGHT];
 		bool skipRelease=lobbyPressHandled&&anyUp!=0; // (the release of a press that was already handled)
 		if(anyUp!=0) lobbyPressHandled=false;
-		if(mouse.target.type==TargetType.formElement&&(!(mainMenuOpen||keyboardDialogOpen)||mouse.target.formIndex==forms.length-1)){
+		if(mouse.target.type==TargetType.formElement&&(!dialogOpen||mouse.target.formIndex==forms.length-1)){
 			formIndex=mouse.target.formIndex;
 			auto elementIndex=mouse.target.elementIndex;
 			ref element(){ return form.elements[elementIndex]; }
@@ -4767,7 +5121,7 @@ final class SacScene: Scene{
 					}
 				}
 			}
-		}else if(forms.length!=1&&!(mainMenuOpen||keyboardDialogOpen)) return; // TODO?
+		}else if(forms.length!=1&&!dialogOpen) return; // TODO?
 		import hotkeys_;
 		Modifiers modifiers;
 		if(ctrlPressed()) modifiers|=Modifiers.ctrl;
@@ -5324,7 +5678,9 @@ final class SacScene: Scene{
 				case openStructureSpells:
 					switchSpellbookTab(SpellType.structure);
 					break;
-				case quickSave,quickLoad,pause,changeCamera: unsupported(); break;
+				case quickSave: this.quickSave(); break;
+				case quickLoad: this.quickLoad(); break;
+				case pause,changeCamera: unsupported(); break;
 				case sendChatMessage:
 					if(parameter){
 						playMenuActionSound();
@@ -6717,7 +7073,7 @@ final class SacScene: Scene{
 		auto form=victory?sacFormInstance(SacForm!DagonBackend.victory(network)):sacFormInstance!DagonBackend(network?"nsol":"esol");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
-				case "magl": element.enabled=false; break; // load game: sacengine has no saved games
+				case "magl": element.enabled=canLoadGame(); break; // load game
 				case "mmus": element.enabled=false; break; // summary: TODO (form summ, Sacrifice.exe 0x470f80)
 				case "ttsr": element.enabled=canRestartGame&&canRestartGame(); break;
 				default: break;
@@ -6746,6 +7102,7 @@ final class SacScene: Scene{
 				else endFormAction=id;
 				break;
 			case "ttsr": endFormAction=id; break;
+			case "magl": openLoadForm(); break;
 			case "vsbo": observeAfterDefeat(); break;
 			case "lcnc": closeEndForm(); break; // resume (after a victory)
 			default: break;
@@ -6872,6 +7229,7 @@ final class SacScene: Scene{
 		frameprof.beginLogicFrame();
 		updateInternet();
 		updateLan();
+		updateSaveGame();
 		if(leaveGamePending){
 			leaveGamePending=false;
 			leaveGameNow();
@@ -7552,6 +7910,7 @@ static:
 		scene.restartGameCallback=restart;
 	}
 	void showLobbyClosed(LobbyClosed reason){ scene.showLobbyClosed(reason); }
+	void setSaveActions(SaveActions actions){ scene.saveActions=actions; }
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
 	void startCampaign(SavedWiz saved){ scene.startCampaign(saved); } // (from the main menu, closes it)

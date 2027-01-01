@@ -1488,6 +1488,7 @@ struct Trigger{
 	uint sides;
 	TrigCondition[] conditions;
 	TrigAction[] actions;
+	uint[] actionOffsets; // (where the data of each action starts, as in the saved games of the original, see sac.d)
 
 	string toString(){
 		string r;
@@ -2944,8 +2945,12 @@ Trigger parseTrigger(ref ubyte[] data){
 	while(conds.length) conditions~=parseTrigCondition(conds);
 	auto cmds=data.eat(numCmd);
 	TrigAction[] actions;
-	while(cmds.length) actions~=parseTrigAction(cmds);
-	return Trigger(flags,sides,conditions,actions);
+	uint[] actionOffsets;
+	while(cmds.length){
+		actionOffsets~=cast(uint)(numCmd-cmds.length);
+		actions~=parseTrigAction(cmds);
+	}
+	return Trigger(flags,sides,conditions,actions,actionOffsets);
 }
 
 struct MissionObjective{

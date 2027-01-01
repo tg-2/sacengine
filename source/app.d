@@ -7,7 +7,8 @@ import dagonBackend;
 import ntts:God;
 import bots.shiny:SideType;
 import state:randomSpells,defaultSpells;
-import recording_:loadRecording;
+import recording_:loadRecording,Recording;
+import savegame:SaveInfo;
 import lobby:Lobby,LobbyState,parseTeamSizes,numTeamPlayers;
 import wadmanager,util;
 import dlib.math;
@@ -31,6 +32,15 @@ Lobby!B makeLobby(B)(ref Options options)out(lobby){
 	return lobby;
 }
 
+// a recording or a saved game (also of the original)
+Recording!B loadRecordingOrSave(B)(string filename){
+	import savegame: isOriginalSave;
+	if(!isOriginalSave(filename)) return loadRecording!B(filename);
+	import sac: loadSac;
+	SaveInfo info;
+	return loadSac!B(filename,info);
+}
+
 // returns false if not connected yet, does not block
 bool connectLobby(B)(Lobby!B lobby,ref Options options)in{
 	assert(lobby.state==LobbyState.initialized);
@@ -39,11 +49,11 @@ bool connectLobby(B)(Lobby!B lobby,ref Options options)in{
 		return false;
 	assert(lobby.state.among(LobbyState.offline,LobbyState.connected));
 	if(lobby.canPlayRecording&&options.playbackFilename.length){
-		auto recording=loadRecording!B(options.playbackFilename);
+		auto recording=loadRecordingOrSave!B(options.playbackFilename);
 		lobby.initializePlayback(recording,options.continueFrame,options);
 	}
 	if(lobby.canContinue&&options.continueFilename.length){
-		auto recording=loadRecording!B(options.continueFilename);
+		auto recording=loadRecordingOrSave!B(options.continueFilename);
 		lobby.continueGame(recording,options.continueFrame,options);
 	}
 	return true;
@@ -755,8 +765,10 @@ int run(string[] args){
 		return null;
 	}
 	Options* activeOptions=&options;
+	string savedGameMode=null; // (the current game is a saved game that was loaded: its SaveInfo.mode)
 	void beginLobby(Lobby!B newLobby,ref Options options){
 		activeOptions=&options;
+		savedGameMode=null;
 		lobby=newLobby;
 		if(recordingSaved){
 			recordingSaved=false;
@@ -829,6 +841,92 @@ int run(string[] args){
 		});
 		return true;
 	}
+	import campaign: CampaignSession, CampaignRules, MissionResult, finishedWizard, campaignFileName;
+	CampaignSession campaign=null; // the campaign that is being played
+	string campaignMap=null; // the mission that starts next
+	// the current game or lobby is left (back to the main menu, or another game is loaded)
+	void discardGame(){
+		abortJoining(*activeOptions);
+		if(B.controller&&B.controller.recording){
+			B.controller.recording.finalize(B.state.commands);
+			writeln("saving recording to '",activeOptions.recordingFilename,"'");
+			B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
+			recordingSaved=true;
+		}
+		if(lobby&&lobby.network) lobby.network.shutdown();
+		if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
+			lobby.data.settings.persist(*activeOptions);
+			if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
+		}
+		lobby=null;
+		if(!campaignMap) campaign=null; // (otherwise the next mission follows)
+		B.setRestartGame(null,null);
+		import core.memory: GC;
+		GC.collect();
+	}
+	// Save Game and Load Game: games without a network, see savegame.d
+	import savegame: initStateFormat;
+	import dagonBackend: SaveActions;
+	initStateFormat!B();
+	Options savedGameOptions=options;
+	SaveActions saveActions={
+		canSave: (){
+			if(!lobby||lobby.state!=LobbyState.readyToStart||lobby.network||lobby.playback) return false;
+			if(!B.state||!B.controller||!B.controller.hasStarted||B.controller.controlledSlot==-1) return false;
+			return !B.state.current.isDefeated(B.controller.controlledSide);
+		},
+		save: (string filename,ubyte[] thumbnail){
+			import savegame: SavedCampaign, saveGame;
+			import state: getSideName;
+			try{
+				SaveInfo info;
+				auto state=B.state.committed;
+				info.wizard=getSideName(B.controller.controlledSide,state);
+				info.map=state.map.path;
+				if(campaign) info.mode=campaign.name;
+				else if(savedGameMode.length) info.mode=savedGameMode;
+				else if(state.settings.gameMode!=GameMode.scenario) info.mode="Skirmish";
+				else{
+					import std.path: dirName, baseName;
+					info.mode=info.map.replace("\\","/").dirName.baseName.toLower=="tutorial"?"Tutorial":"Scenario";
+				}
+				info.slot=B.controller.controlledSlot;
+				info.thumbnail=thumbnail;
+				if(campaign) info.campaign=new SavedCampaign(campaign);
+				saveGame!B(filename,B.state,lobby.startState,B.controller.views,info);
+				writeln("game saved to '",filename,"'");
+			}catch(Exception e){
+				stderr.writeln("error writing ",filename,": ",e.msg);
+				return false;
+			}
+			return true;
+		},
+		canLoad: (ref SaveInfo info)=>mainMenu||!info.campaign, // (a game from the command line has no campaign, nothing could follow the mission)
+		discardGame: &discardGame,
+		load: (string filename,ref SaveInfo info){
+			try if(info.campaign) campaign=info.campaign.session();
+			catch(Exception e){
+				stderr.writeln("failed to load the game: ",e.msg);
+				return false;
+			}
+			savedGameOptions.continueFilename=filename;
+			savedGameOptions.continueFrame=-1;
+			savedGameOptions.playbackFilename="";
+			savedGameOptions.quickContinue=true;
+			savedGameOptions.slot=info.slot;
+			savedGameOptions.observer=false;
+			savedGameOptions.host=false;
+			savedGameOptions.joinIP="";
+			savedGameOptions.lobby=false;
+			savedGameOptions.gameMode=info.mode=="Skirmish"?GameMode.skirmish:GameMode.scenario;
+			auto savedLobby=makeLobby!B(savedGameOptions);
+			savedLobby.campaign=campaign;
+			beginLobby(savedLobby,savedGameOptions);
+			savedGameMode=info.mode;
+			return true;
+		},
+	};
+	B.setSaveActions(saveActions);
 	if(mainMenu){
 		// TODO: sort options out better?
 		Options tutorialOptions=options;
@@ -859,10 +957,7 @@ int run(string[] args){
 		campaignOptions.numSlots=1;
 		campaignOptions.slot=0; // (the player of the scenario, see sids.singlePlayerSide)
 		campaignOptions.sides=null;
-		import campaign: CampaignSession, CampaignRules, MissionResult, finishedWizard, campaignFileName;
 		import wiz: SavedWiz, loadWiz, displayName;
-		CampaignSession campaign=null; // the campaign that is being played
-		string campaignMap=null; // the mission that starts next
 		bool startCampaignMission(){
 			campaignOptions.map=campaignMap;
 			campaignMap=null;
@@ -1017,25 +1112,7 @@ int run(string[] args){
 				replaySender=ReplaySender!B.init;
 			},
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded
-			leaveGame: (){
-				abortJoining(multiplayerOptions);
-				if(B.controller&&B.controller.recording){
-					B.controller.recording.finalize(B.state.commands);
-					writeln("saving recording to '",activeOptions.recordingFilename,"'");
-					B.controller.recording.save(activeOptions.recordingFilename,activeOptions.compressRecording);
-					recordingSaved=true;
-				}
-				if(lobby&&lobby.network) lobby.network.shutdown();
-				if(lobby&&(lobby.lobbyInitialized||lobby.data.slots.length)){
-					lobby.data.settings.persist(*activeOptions);
-					if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
-				}
-				lobby=null;
-				if(!campaignMap) campaign=null; // (otherwise the next mission follows)
-				B.setRestartGame(null,null);
-				import core.memory: GC;
-				GC.collect();
-			},
+			leaveGame: &discardGame,
 		};
 		B.openMainMenu(actions);
 		if(options.campaignWizard.length){
