@@ -213,7 +213,8 @@ struct Options{
 	string recordingFilename="";
 	string campaignWizard=""; // saved wizard (.wiz) whose campaign is continued at the start
 	string[] testCampaign; // gods to choose in the ethereal realm: every campaign mission is won by itself
-	string recordingFolder="";
+	bool recordGames=false; // every game is recorded in recordingFolder (also a checkbox of the list of the replays)
+	string recordingFolder="replays"; // folder[:tag], --record-folder= also sets recordGames
 	bool compressRecording=true;
 	int logCore=0;
 	string playbackFilename="";
@@ -292,8 +293,9 @@ enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advi
                     "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","fadeWidgets","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];
-// settings of the Campaign Options (saved in the same way, but Defaults in the Options does not change them)
+// settings of the Campaign Options and of the list of the replays (saved in the same way, but Defaults in the Options does not change them)
 enum campaignSettings=["customCampaignWarlords","customCampaignLobby","customCampaignMultiplayer"];
+enum replaySettings=["recordGames"];
 
 // language (saved in the same way, Defaults in the Options does not change it)
 enum languageSettings=["textFolder","voiceFolder"];
@@ -370,7 +372,7 @@ string settingLine(string member)(ref const Options options){
 // the user settings that differ from those in previous
 string[] changedUserSettingLines(ref const Options options,ref const Options previous){
 	string[] result;
-	static foreach(member;userSettings~campaignSettings~languageSettings)
+	static foreach(member;userSettings~campaignSettings~replaySettings~languageSettings)
 		if(__traits(getMember,options,member)!=__traits(getMember,previous,member))
 			result~=settingLine!member(options);
 	return result~changedResolutionLines(options,previous);

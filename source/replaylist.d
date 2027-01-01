@@ -18,6 +18,7 @@ import std.conv: to;
 
 enum char[4] replaysFormTag="~rpl"; // (opened by the button with the same id in the form "magl", Load Game)
 enum char[4] replayPlayId="~rpp", replayDeleteId="~rpd"; // (its buttons, Cancel: "lcnc")
+enum char[4] recordGamesId="~rpr"; // (its checkbox, --record-games)
 enum char[4] replayDeleteFormTag="~rpq"; // ("Delete this replay?", as del? of the original)
 
 struct ReplayFile{
@@ -26,11 +27,44 @@ struct ReplayFile{
 	SysTime modified;
 }
 
-// folder in --record-folder=folder[:tag]
-string recordingFolderPath(string recordingFolder){
+// --record-folder=folder[:tag], the colon after a drive (C:\replays, C:/replays:tag) belongs to the folder
+string recordingFolderPath(string recordingFolder){ return recordingFolder[0..recordingFolderEnd(recordingFolder)]; }
+string recordingTag(string recordingFolder){
+	auto end=recordingFolderEnd(recordingFolder);
+	return end<recordingFolder.length?recordingFolder[end+1..$]:null;
+}
+private size_t recordingFolderEnd(string recordingFolder){
+	import std.ascii: isAlpha;
 	import std.string: indexOf;
-	auto index=recordingFolder.indexOf(':');
-	return index==-1?recordingFolder:recordingFolder[0..index];
+	size_t start=0;
+	if(recordingFolder.length>=3&&recordingFolder[0].isAlpha&&recordingFolder[1]==':'&&(recordingFolder[2]=='\\'||recordingFolder[2]=='/')) start=2;
+	auto index=recordingFolder[start..$].indexOf(':');
+	return index==-1?recordingFolder.length:start+index;
+}
+unittest{
+	static void check(string recordingFolder,string path,string tag){
+		assert(recordingFolderPath(recordingFolder)==path&&recordingTag(recordingFolder)==tag);
+	}
+	check("replays","replays","");
+	check("replays:tag","replays","tag");
+	check("r:tag","r","tag");
+	check("C:\\replays","C:\\replays","");
+	check("C:\\replays:tag","C:\\replays","tag");
+	check("d:/","d:/","");
+	check("/home/user/replays:tag","/home/user/replays","tag");
+	check("","","");
+}
+
+// returns whether the folder is there and games can be recorded
+bool createRecordingFolder(string recordingFolder){
+	import std.file: mkdirRecurse;
+	import std.stdio: stderr;
+	try mkdirRecurse(recordingFolderPath(recordingFolder));
+	catch(Exception e){
+		stderr.writeln("error: games cannot be recorded in '",recordingFolderPath(recordingFolder),"': ",e.msg);
+		return false;
+	}
+	return true;
 }
 
 // all recordings in the folders where the settings put them, the most recent one first
@@ -250,14 +284,17 @@ void addReplayTexts(){
 	addText(replayDeleteId,"Delete");
 	addMouseoverText(replayDeleteId,"Delete the chosen replay");
 	addText(replayDeleteFormTag,"Delete this replay?");
+	addText(recordGamesId,"Record games");
+	addMouseoverText(recordGamesId,"Saves a replay of every game you play (--record-games)");
 }
 
-private enum replaysWidth=512, replaysListWidth=240, replaysRight=264, replaysRightWidth=208, replaysTextHeight=296, replaysButtonTop=312,
+private enum replaysWidth=512, replaysListWidth=240, replaysRight=264, replaysRightWidth=208, replaysTextHeight=296, replaysCheckboxTop=312,
+	replaysButtonTop=336,
 	belowLastButton=72, buttonPitch=24; // (distances as in the original's forms)
 
 // adds the forms, and the button to the form of the original (after initNTTData has loaded the forms of the WADs)
 void addReplayForms(){
-	if("magl" !in forms||"magc" !in forms||"?led" !in forms) return; // (no menus)
+	if("magl" !in forms||"magc" !in forms||"?led" !in forms||"tpoc" !in forms) return; // (no menus)
 	// the list as in Load Game, next to it the map and what is known about the game
 	auto list=findElement("magl","tsil");
 	list.text="\0\0\0\0";
@@ -273,6 +310,11 @@ void addReplayForms(){
 	description.top=map.top+map.height+8;
 	description.width=replaysRightWidth;
 	description.height=list.top+list.height-description.top;
+	auto record=findElement("tpoc","xcsw"); // (Other Options: Window Scroll X)
+	record.id=record.text=record.mouseover=recordGamesId;
+	record.left=list.left;
+	record.top=replaysCheckboxTop;
+	record.width=replaysListWidth;
 	auto cancel=findElement("magl","lcnc");
 	auto delete_=findElement("magl","magd");
 	delete_.id=delete_.text=delete_.mouseover=replayDeleteId;
@@ -288,7 +330,7 @@ void addReplayForms(){
 	header.height=replaysButtonTop+belowLastButton;
 	header.default_=replayPlayId;
 	header.escape="lcnc";
-	addForm(replaysFormTag,header,[list,map,description,cancel,delete_,play]);
+	addForm(replaysFormTag,header,[list,map,description,record,cancel,delete_,play]);
 	// the question before a replay is deleted
 	auto question=forms["?led"];
 	auto questionElements=question.elements.dup;

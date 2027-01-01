@@ -112,7 +112,11 @@ The map is missing. = Die Karte fehlt.
 This replay cannot be read. = Diese Aufzeichnung kann nicht gelesen werden.
 Recorded with another version of the game (%s), it may not play correctly. = Mit einer anderen Version des Spiels aufgezeichnet (%s), sie wird eventuell nicht richtig wiedergegeben.
 This replay is from another version of the game (%s) and cannot be played. = Diese Aufzeichnung stammt aus einer anderen Version des Spiels (%s) und kann nicht abgespielt werden.
-No replays found. Games are recorded with --record-folder=replays in the settings. = Keine Aufzeichnungen gefunden. Partien werden mit --record-folder=replays in den Einstellungen aufgezeichnet.
+Record games = Partien aufzeichnen
+Saves a replay of every game you play (--record-games) = Speichert eine Aufzeichnung jeder Partie, die Sie spielen (--record-games)
+No replays found. = Keine Aufzeichnungen gefunden.
+No replays found. Turn on Record games to save a replay of every game you play. = Keine Aufzeichnungen gefunden. Mit "Partien aufzeichnen" wird eine Aufzeichnung jeder Partie gespeichert, die Sie spielen.
+The folder %s cannot be created. = Der Ordner %s kann nicht erstellt werden.
 
 # Keyboard options: commands that the original has no name for (a number follows after #)
 Quick Save = Schnellspeichern

@@ -4493,6 +4493,7 @@ final class SacScene: Scene{
 		info.loadGameInfo.length=0;
 		foreach(char c;translated("Games cannot be saved yet, but there are replays of recorded games.")) info.loadGameInfo~=c;
 	}
+	bool recordGames(){ return options.recordGames; }
 	bool replaysFormOpen(){ return mainMenuOpen&&forms.length==3&&forms[2].sacForm.tag==replaysFormTag; }
 	ReplayFile[] replayFiles; // (same order as info.replays)
 	int replayShown=-2; // (selection for which the information was read)
@@ -4507,6 +4508,7 @@ final class SacScene: Scene{
 		foreach(i,ref element;forms[$-1].elements.data){
 			if(element.id=="tsil") forms[$-1].activeIndex=to!int(i); // (the arrow keys choose a replay right away, return plays it)
 			if(element.id=="pam_") element.picture="PRVR";
+			if(element.id==recordGamesId) element.checked=options.recordGames;
 		}
 		info.replays=typeof(info.replays).init;
 		listReplays(0);
@@ -4532,7 +4534,21 @@ final class SacScene: Scene{
 		list.selection=min(selection,to!int(replayFiles.length)-1);
 		replayShown=-2;
 	}
+	string recordingError; // (shown next to the list)
+	void recordGamesChanged(){ // (counts from the next game)
+		recordingError=null;
+		foreach(ref element;forms[2].elements.data) if(element.id==recordGamesId){
+			if(element.checked&&!createRecordingFolder(options.recordingFolder)){
+				element.checked=false;
+				recordingError=translated("The folder %s cannot be created.",recordingFolderPath(options.recordingFolder));
+			}
+			options.recordGames=element.checked;
+		}
+		replayShown=-2; // (the text can change)
+		saveUserSettings();
+	}
 	void closeReplaysForm(){
+		recordingError=null;
 		replayFiles=null;
 		info.replayMapFilename=null;
 		forms.length=2; // (back to Load Game)
@@ -4550,6 +4566,7 @@ final class SacScene: Scene{
 			if(info.replayInfo.length) info.replayInfo~='\n';
 			foreach(char c;text) info.replayInfo~=c;
 		}
+		if(recordingError.length) line(recordingError);
 		bool chosen=0<=selection&&selection<replayFiles.length;
 		if(chosen){
 			import std.path: baseName, stripExtension;
@@ -4570,7 +4587,7 @@ final class SacScene: Scene{
 			}
 			if(replay.hasDetails&&replay.commit!=options.commit)
 				line(translated("Recorded with another version of the game (%s), it may not play correctly.",shortCommit(replay.commit)));
-		}else line(translated("No replays found. Games are recorded with --record-folder=replays in the settings."));
+		}else if(!recordingError.length) line(translated(options.recordGames?"No replays found.":"No replays found. Turn on Record games to save a replay of every game you play."));
 		foreach(ref element;forms[2].elements.data){
 			if(element.id==replayPlayId) element.enabled=replayPlayable;
 			if(element.id==replayDeleteId) element.enabled=chosen;
@@ -4641,7 +4658,8 @@ final class SacScene: Scene{
 					if(!info.replays.selected.length) return true;
 					forms~=sacFormInstance!DagonBackend(replayDeleteFormTag);
 					formsReplaced();
-				}else if(id=="lcnc") closeReplaysForm();
+				}else if(id==recordGamesId) recordGamesChanged();
+				else if(id=="lcnc") closeReplaysForm();
 				return true;
 			case replayDeleteFormTag:
 				if(!id.among("__ko","lcnc")) return true;

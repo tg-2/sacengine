@@ -227,9 +227,9 @@ int applySettings(string[] args,ref Options options){
 		}else if(opt.startsWith("--record=")){
 			options.recordingFilename=opt["--record=".length..$];
 		}else if(opt.startsWith("--record-folder=")){
-			options.recordingFolder=opt["--record-folder=".length..$];
-			import std.file:mkdirRecurse;
-			mkdirRecurse(options.recordingFolder);
+			auto folder=opt["--record-folder=".length..$];
+			options.recordGames=folder.length!=0;
+			if(folder.length) options.recordingFolder=folder;
 		}else if(opt.startsWith("--play=")){
 			options.playbackFilename=opt["--play=".length..$];
 			if(options.continueFrame==int.min) options.continueFrame=0;
@@ -692,6 +692,11 @@ int run(string[] args){
 			baseSettingsFiles~=file;
 			settingsFile=file=next; // (also if it does not exist yet: then it is made when settings are saved)
 		}
+		// switched off in the menu: also if --record-folder= comes after it in the files (but not if it is on the command line)
+		foreach_reverse(setting;fileSettings) if(setting=="--record-games"||setting=="--no-record-games"){
+			if(setting=="--no-record-games") fileSettings~=setting;
+			break;
+		}
 		args=chain(args[0..1],fileSettings,args[1..$]).array;
 	}
 	redirect();
@@ -745,16 +750,18 @@ int run(string[] args){
 	}
 	Lobby!B lobby=null;
 	// every game is recorded into its own file, also after "Restart" and for each game started from the main menu:
-	// --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name.rcp, name-2.rcp, name-3.rcp, ...
-	if(options.recordingFolder.length&&options.recordingFilename.length)
-		stderr.writeln("warning: used both --record=... and --record-folder=... options.");
-	auto firstRecordingFilename=options.recordingFilename, recordingFolder=options.recordingFolder;
+	// --record-games, --record-folder: a new [tag-]date-time.rcp, --record=name.rcp: name.rcp, name-2.rcp, name-3.rcp, ...
+	if(options.recordGames&&options.recordingFilename.length)
+		stderr.writeln("warning: --record-games and --record-folder=... are not used with --record=...");
+	auto firstRecordingFilename=options.recordingFilename;
 	int numGames=1;
 	bool recordingSaved=false; // (main menu: the next game needs a new recording file)
 	string nextRecordingFilename(){
 		if(firstRecordingFilename.length) return numGames==1?firstRecordingFilename:numberedRecordingFilename(firstRecordingFilename,numGames);
-		if(recordingFolder.length) return recordingFilenameInFolder(recordingFolder);
-		return null;
+		if(!B.scene.recordGames) return null; // (can be changed in the menu)
+		import replaylist: createRecordingFolder;
+		if(!createRecordingFolder(options.recordingFolder)) return null; // (the game can be played without a recording)
+		return recordingFilenameInFolder(options.recordingFolder);
 	}
 	Options* activeOptions=&options;
 	void beginLobby(Lobby!B newLobby,ref Options options){
@@ -1092,12 +1099,9 @@ int run(string[] args){
 
 // new recording file in --record-folder=folder[:tag]: [tag-]date-time.rcp
 string recordingFilenameInFolder(string recordingFolder){
-	string tag="";
-	if(recordingFolder.canFind(':')){
-		import replaylist: recordingFolderPath;
-		tag=recordingFolder[recordingFolder.indexOf(':')+1..$];
-		recordingFolder=recordingFolderPath(recordingFolder);
-	}
+	import replaylist: recordingFolderPath,recordingTag;
+	auto tag=recordingTag(recordingFolder);
+	recordingFolder=recordingFolderPath(recordingFolder);
 	auto recordingName="";
 	if(tag.length){
 		recordingName~=tag;
