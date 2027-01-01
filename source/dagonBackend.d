@@ -59,6 +59,10 @@ struct MainMenuActions{
 	bool delegate() hostGame; // TCP/IP: create a game
 	bool delegate(string address) joinGame; // TCP/IP: join the game at this address (empty: as --join), see setMainMenuJoinStatus
 	void delegate() cancelJoin; // (while joining)
+	// a replay: the multiplayer game that is started next continues the recording from the frame that the replay has reached
+	bool delegate() canContinueReplay;
+	void delegate() continueReplay; // (then the replay is left)
+	void delegate() cancelContinuation; // the next game is a new one
 	// Internet: a dedicated server (see internet.d), null if none is configured
 	InternetSession delegate() connectInternet;
 	bool delegate(InternetSession session) joinInternetGame; // the game that the server has given a ticket for, as joinGame (or the next mission of a campaign)
@@ -1469,13 +1473,15 @@ final class SacScene: Scene{
 	LobbySettings lobbyConfigurationSettings;
 	util.Array!int lobbyConfigurationTeams;
 	util.Array!char lobbyConfigurationReplayDeclined;
+	int lobbyConfigurationContinuedFrame=-1;
 	void updateLobbyConfiguration(){
 		auto data=lobbyView.data;
 		auto configuration=&info.lobbyConfiguration;
-		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teamSizes.data&&lobbyConfigurationReplayDeclined.data==data.replayDeclined.data) return;
+		if(configuration.length&&lobbyConfigurationSettings==data.settings&&lobbyConfigurationTeams.data==data.teamSizes.data&&lobbyConfigurationReplayDeclined.data==data.replayDeclined.data&&lobbyConfigurationContinuedFrame==data.continuedFrame) return;
 		lobbyConfigurationSettings=data.settings;
 		lobbyConfigurationTeams.assign(data.teamSizes.data);
 		lobbyConfigurationReplayDeclined.assign(data.replayDeclined.data);
+		lobbyConfigurationContinuedFrame=data.continuedFrame;
 		configuration.length=0;
 		void put(const(char)[] text){ foreach(char c;text) *configuration~=c; }
 		void putNumber(long number){
@@ -2228,6 +2234,7 @@ final class SacScene: Scene{
 			case "ctsc": openCampaignList(); break; // custom campaign
 			case "p1_g": openMainMenuDialog("ylp1"); break; // single player
 			case "pm_g": // multiplayer: the wizard is chosen first (0x49e870, then mply 0x49f730)
+				if(mainMenuActions.cancelContinuation) mainMenuActions.cancelContinuation();
 				if(mainMenuActions.wizardGiven) openMainMenuDialog("ylpm");
 				else openRosterForm("Skirmish",RosterMode.multiplayer);
 				break;
@@ -2270,6 +2277,7 @@ final class SacScene: Scene{
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions,true); // (ids are reversed: "10ut" is tu01)
 				break;
 			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog, scenario screen: back to the single player dialog)
+				if(form=="ylpm"&&mainMenuActions.cancelContinuation) mainMenuActions.cancelContinuation();
 				if(form.among("ipct","magj")) openMainMenuDialog("ylpm",true);
 				else if(form=="p1_g") closeScenarioForm();
 				else closeMainMenuDialog();
@@ -2287,6 +2295,22 @@ final class SacScene: Scene{
 	char[4] mainMenuReturnTo="ltit";
 	bool leaveGamePending=false;
 	void leaveGame(){ leaveGamePending=true; } // (at the start of the next update, when the game is no longer in use)
+	// "Play From Here" in the game menu of a replay: back to the main menu, where the player chooses how to play (local game, TCP/IP,
+	// LAN, Internet). The lobby that is opened next continues the recording. (A replay from the command line has not opened the main menu yet)
+	MainMenuActions replayMenuActions;
+	ref MainMenuActions continuationActions(){ return mainMenuActions.leaveGame?mainMenuActions:replayMenuActions; }
+	bool canContinueReplay(){ return controller&&controller.playback&&continuationActions.canContinueReplay&&continuationActions.canContinueReplay(); }
+	bool continueReplayPending=false;
+	void continueReplayNow(){
+		mainMenuActions=continuationActions;
+		mainMenuActions.continueReplay();
+		mainMenuActions.leaveGame();
+		resetGame();
+		mainMenuReturnTo="ylpm";
+		openMainMenu(mainMenuActions,true);
+		if(options.name.length||mainMenuActions.wizardGiven) openMainMenuDialog("ylpm");
+		else openRosterForm("Skirmish",RosterMode.multiplayer); // (the name of the player)
+	}
 	void leaveGameNow(){
 		if(pendingLoad.length){
 			loadGameNow();
@@ -2294,6 +2318,11 @@ final class SacScene: Scene{
 		}
 		bool loadFailed=loadingSavedGame&&startFailedPending&&startFailedStatus==MainMenuJoinStatus.startFailed;
 		loadingSavedGame=false;
+		if(continueReplayPending){
+			continueReplayPending=false;
+			if(canContinueReplay) continueReplayNow();
+			return;
+		}
 		if(!mainMenuActions.leaveGame){
 			DagonBackend.app.exit();
 			return;
@@ -2504,11 +2533,13 @@ final class SacScene: Scene{
 	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
 		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
-		auto form=gameEnded&&restartByVote()?sacFormInstance(SacForm!DagonBackend.restartMenu()):sacFormInstance!DagonBackend("unmg");
+		auto form=controller.playback?sacFormInstance(SacForm!DagonBackend.replayMenu()):
+			gameEnded&&restartByVote()?sacFormInstance(SacForm!DagonBackend.restartMenu()):sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "mags": element.enabled=canSaveGame(); break;
 				case "magl": element.enabled=canLoadGame(); break;
+				case "yalp": element.enabled=canContinueReplay; break;
 				case "rrus": element.visible=element.enabled=surrender; break;
 				case "tixe": element.visible=element.enabled=!surrender; break;
 				default: break;
@@ -2559,6 +2590,12 @@ final class SacScene: Scene{
 			case "tixe": // exit
 				closeGameMenu();
 				campaignContinues=missionWon(); // (after Resume Game in the victory form)
+				leaveGame();
+				break;
+			case "yalp": // Play From Here (replay)
+				if(!canContinueReplay) break;
+				closeGameMenu();
+				continueReplayPending=true;
 				leaveGame();
 				break;
 			case "rrus": // surrender (asks first)
@@ -8297,6 +8334,7 @@ static:
 	void setSaveActions(SaveActions actions){ scene.saveActions=actions; }
 	// main menu (start screen), its actions are carried out by the application
 	void openMainMenu(MainMenuActions actions){ scene.openMainMenu(actions); }
+	void setReplayMenuActions(MainMenuActions actions){ scene.replayMenuActions=actions; } // (a replay from the command line)
 	void startCampaign(SavedWiz saved){ scene.startCampaign(saved); } // (from the main menu, closes it)
 	void setMainMenuJoinStatus(MainMenuJoinStatus status,string detail=null){ scene.setMainMenuJoinStatus(status,detail); }
 	void startFailed(string detail){ scene.startFailed(detail); } // (main menu: back to it, the error is shown)

@@ -986,6 +986,18 @@ final class SacForm(B){
 		});
 	}
 
+	// game menu (gmnu) in a replay: "Play From Here" instead of Save Game (a replay cannot be saved)
+	private static SacForm!B replayMenuForm;
+	static SacForm!B replayMenu(){
+		if(replayMenuForm) return replayMenuForm;
+		return replayMenuForm=derived("unmg",(ref FormHeader header,ref Element[] elements){
+			foreach(ref e;elements) if(e.id=="mags"){
+				e.id=e.text="yalp";
+				e.mouseover="hyal";
+			}
+		});
+	}
+
 	// victory forms (winr in network games, winc otherwise) with the button "Resume Game" (cncl) of the game menu (gmnu) above the
 	// original's buttons, where the defeat form of network games (losn) has Observe, and in network games Restart below it
 	private static SacForm!B[2][2] victoryForms;
