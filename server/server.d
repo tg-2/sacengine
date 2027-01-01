@@ -669,6 +669,10 @@ final class Server{
 	}
 	void startReplay(Session session,string gameId){
 		if(!options.replays) return;
+		foreach(game;games) if(game.host is session.account&&game.replay&&game.replay.gameId!=cleaned(gameId,64)){ // (the players have restarted the game)
+			endReplay(game.replay);
+			game.replay=null;
+		}
 		foreach(game;games) if(game.host is session.account&&!game.replay&&game.state=="playing"){
 			auto replay=new Replay();
 			replay.number=nextReplay++;

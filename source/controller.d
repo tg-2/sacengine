@@ -487,6 +487,7 @@ final class Controller(B){
 		if(network){
 			network.update(this);
 			if(tooSlow) return true; // (see replaceState)
+			if(network.restartPending) return true; // (see Lobby.restart)
 			if(network.isHost){ // handle new connections
 				network.synchronizeMap(null);
 				if(network.hasGameInitData){

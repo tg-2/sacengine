@@ -2480,7 +2480,7 @@ final class SacScene: Scene{
 	bool openGameMenu(bool back=false){
 		if(!state||!controller||endFormOpen||forms.length||mouse.menuMode) return false;
 		bool surrender=canSurrender(); // (active players; observers and defeated players exit)
-		auto form=sacFormInstance!DagonBackend("unmg");
+		auto form=gameEnded&&restartByVote()?sacFormInstance(SacForm!DagonBackend.restartMenu()):sacFormInstance!DagonBackend("unmg");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "mags": element.enabled=canSaveGame(); break;
@@ -2493,6 +2493,7 @@ final class SacScene: Scene{
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
 		formsReplaced();
+		updateRestartButton();
 		enableMenu();
 		return true;
 	}
@@ -2555,6 +2556,10 @@ final class SacScene: Scene{
 				break;
 			case "mags": openSaveForm(); break;
 			case "magl": openLoadForm(); break;
+			case "ttsr": // restart (network game that is over for this player)
+				closeGameMenu();
+				if(restartByVote()) controller.network.requestRestart(controller);
+				break;
 			case "jbov": openMissionObjectives(); break;
 			case "stpo": openGameOptions(); break;
 			case "tsih": openSpeechHistory(); break;
@@ -7056,7 +7061,8 @@ final class SacScene: Scene{
 	// Restart fade the screen and the volume out (1/60 per 1/60 s), then leave the game (the original returns to its menu,
 	// sacengine has none) or start it again (the original loads the mission again); Observe closes the form and tells everybody that the player is now an observer.
 	// sacengine adds Resume Game to the victory forms (SacForm.victory): closes the form, the player goes on playing (and chatting);
-	// Exit in the game menu then leaves the game as OK does
+	// Exit in the game menu then leaves the game as OK does. Network games also have Restart, in all of these forms and in the game menu
+	// once the game is over for the player: it starts again when all players have chosen this (see Network.requestRestart)
 	bool endFormOpen=false;
 	char[4] endFormAction=0; // "__ko" or "ttsr" once it was clicked (only the first click counts, 0x4dcda0)
 	float screenFade=0.0f; // black over the screen (0x4d5db8)
@@ -7070,16 +7076,19 @@ final class SacScene: Scene{
 		triggerAskFormOpen=false;
 		forms.length=0;
 		formsReplaced();
-		auto form=victory?sacFormInstance(SacForm!DagonBackend.victory(network)):sacFormInstance!DagonBackend(network?"nsol":"esol");
+		bool vote=restartByVote();
+		auto form=victory?sacFormInstance(SacForm!DagonBackend.victory(network,vote)):
+			vote?sacFormInstance(SacForm!DagonBackend.networkDefeat()):sacFormInstance!DagonBackend(network?"nsol":"esol");
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "magl": element.enabled=canLoadGame(); break; // load game
 				case "mmus": element.enabled=false; break; // summary: TODO (form summ, Sacrifice.exe 0x470f80)
-				case "ttsr": element.enabled=canRestartGame&&canRestartGame(); break;
+				case "ttsr": if(!vote) element.enabled=canRestartGame&&canRestartGame(); break; // (see updateRestartButton)
 				default: break;
 			}
 		}
 		forms~=.move(form);
+		updateRestartButton();
 		endFormOpen=true;
 		endFormAction=0;
 		enableMenu();
@@ -7101,11 +7110,34 @@ final class SacScene: Scene{
 				if(campaignGuest&&mainMenuActions.leaveGame) waitForNextMission();
 				else endFormAction=id;
 				break;
-			case "ttsr": endFormAction=id; break;
+			case "ttsr":
+				if(restartByVote()) controller.network.requestRestart(controller); // (the form stays open)
+				else endFormAction=id;
+				break;
 			case "magl": openLoadForm(); break;
 			case "vsbo": observeAfterDefeat(); break;
 			case "lcnc": closeEndForm(); break; // resume (after a victory)
 			default: break;
+		}
+	}
+	// network games (not missions of a campaign, they have their own Restart): the players vote on a restart
+	bool restartByVote(){
+		return controller&&controller.network&&!controller.network.hostDropped&&showEndForm()&&!state.current.trig.campaign;
+	}
+	// Restart in the topmost form: shows how many players want it, e.g. "Restart (1/2)", disabled once this player has chosen it
+	void updateRestartButton(){
+		if(!forms.length||!forms[$-1].sacForm.tag.among("rniw","nsol","unmg")||!controller||!controller.network) return;
+		foreach(ref element;forms[$-1].elements.data){
+			if(element.id!="ttsr") continue;
+			auto network=controller.network;
+			element.enabled=restartByVote()&&!network.players[network.me].wantsRestart;
+			int votes,total;
+			network.countRestartVotes(votes,total);
+			import std.format: sformat;
+			char[ElementState.maxTextInputLength] buffer;
+			const(char)[] text;
+			if(votes&&total>1) text=sformat(buffer[],"%s (%d/%d)",formTexts.get("ttsr","Restart"),votes,total);
+			if(element.textInput.data!=text) setElementText(element,text); // (empty: the text of the form)
 		}
 	}
 	void waitForNextMission(){
@@ -7151,7 +7183,17 @@ final class SacScene: Scene{
 	bool delegate() canRestartGame=null;
 	void delegate() restartGameCallback=null; // new game (state and controller) from the same game initialization, see Lobby.restart
 	void restartGame(){
+		if(internet&&mainMenuActions.leaveInternetGame) mainMenuActions.leaveInternetGame(internet); // (the recording of the server ends)
+		if(controller&&controller.network){ // (the other players have decided when, so anything can be open)
+			closeTriggerAskForm();
+			triggerAskFormOpen=false;
+			forms.length=0;
+			formsReplaced();
+			disableMenu();
+			info.activeChatMessages=typeof(info.activeChatMessages).init;
+		}
 		closeEndForm();
+		endFormAction=0;
 		gameEnded=false;
 		advisorCooldowns=AdvisorCooldowns.init;
 		screenFade=0.0f;
@@ -7263,6 +7305,8 @@ final class SacScene: Scene{
 				frameprof.markLogic("run");
 				updateRenderSide();
 				updateCampaign();
+				if(controller.network&&controller.network.restartPending&&restartGameCallback&&!leaveGamePending&&endFormAction!="__ko")
+					restartGame(); // (all players want it, this one has not chosen OK meanwhile)
 				checkFrameTime(dt);
 				if(!gameEnded){
 					if(state.current.isVictorious(controller.controlledSide)){
@@ -7285,6 +7329,7 @@ final class SacScene: Scene{
 					}
 				}
 				updateEndForm(dt);
+				updateRestartButton();
 				updateDropped();
 				if(audio){
 					if(renderSide==-1){

@@ -968,25 +968,56 @@ final class SacForm(B){
 	}
 
 	// victory forms (winr in network games, winc otherwise) with the button "Resume Game" (cncl) of the game menu (gmnu) above the
-	// original's buttons, where the defeat form of network games (losn) has Observe; the buttons move down and the form grows accordingly
-	enum victoryButtonSpacing=24;
-	private static SacForm!B[2] victoryForms;
-	static SacForm!B victory(bool network){
-		if(victoryForms[network]) return victoryForms[network];
-		return victoryForms[network]=derived(network?"rniw":"cniw",(ref FormHeader header,ref Element[] elements){
-			auto first=elements.countUntil!(e=>e.type==ElementType.button);
+	// original's buttons, where the defeat form of network games (losn) has Observe, and in network games Restart below it
+	private static SacForm!B[2][2] victoryForms;
+	static SacForm!B victory(bool network,bool restart){
+		if(victoryForms[network][restart]) return victoryForms[network][restart];
+		return victoryForms[network][restart]=derived(network?"rniw":"cniw",(ref FormHeader header,ref Element[] elements){
 			auto menuElements=forms["unmg"].elements;
 			auto menuIndex=menuElements.countUntil!(e=>e.id=="lcnc");
-			enforce(first!=-1&&menuIndex!=-1,"form element not found");
-			auto resume=elements[first];
-			resume.id="lcnc";
-			resume.text=menuElements[menuIndex].text;
-			resume.mouseover=menuElements[menuIndex].mouseover;
-			foreach(ref e;elements) if(e.type==ElementType.button) e.top+=victoryButtonSpacing;
-			elements=elements[0..first]~resume~elements[first..$];
-			header.height+=victoryButtonSpacing;
-			header.default_=resume.id;
+			enforce(menuIndex!=-1,"form element not found");
+			auto first=firstButton(elements);
+			if(restart) insertRestart(header,elements,first);
+			insertButton(header,elements,first,"lcnc",menuElements[menuIndex].text,menuElements[menuIndex].mouseover);
+			header.default_="lcnc";
 		});
+	}
+	// defeat form of network games (losn) with Restart above the original's buttons, as in the one without network
+	private static SacForm!B networkDefeatForm;
+	static SacForm!B networkDefeat(){
+		if(networkDefeatForm) return networkDefeatForm;
+		return networkDefeatForm=derived("nsol",(ref FormHeader header,ref Element[] elements){ insertRestart(header,elements,firstButton(elements)); });
+	}
+	// game menu (gmnu) with Restart above Exit (for players who have closed the victory or defeat form of a network game)
+	private static SacForm!B restartMenuForm;
+	static SacForm!B restartMenu(){
+		if(restartMenuForm) return restartMenuForm;
+		return restartMenuForm=derived("unmg",(ref FormHeader header,ref Element[] elements){
+			auto index=elements.countUntil!(e=>e.id=="rrus"||e.id=="tixe"); // (they share a place)
+			enforce(index!=-1,"form element not found");
+			insertRestart(header,elements,index);
+		});
+	}
+
+	// puts another button in the place of the one at index: it and everything below move down, the form grows accordingly
+	enum buttonSpacing=24;
+	private static void insertButton(ref FormHeader header,ref Element[] elements,size_t index,char[4] id,char[4] text,char[4] mouseover){
+		auto button=elements[index];
+		button.id=id;
+		button.text=text;
+		button.mouseover=mouseover;
+		foreach(ref e;elements) if(e.top>=button.top) e.top+=buttonSpacing;
+		elements=elements[0..index]~button~elements[index..$];
+		header.height+=buttonSpacing;
+	}
+	private static size_t firstButton(Element[] elements){
+		auto index=elements.countUntil!(e=>e.type==ElementType.button);
+		enforce(index!=-1,"form element not found");
+		return index;
+	}
+	// Restart of the original's defeat form without network (lose)
+	private static void insertRestart(ref FormHeader header,ref Element[] elements,size_t index){
+		insertButton(header,elements,index,"ttsr","ttsr","ttsr");
 	}
 
 	// loading screen (igam) widened to width (at least 640): the main bar spans the whole width, the rest stays centered

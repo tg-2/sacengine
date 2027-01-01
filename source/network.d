@@ -181,6 +181,11 @@ enum PacketType{
 	serverMessage, // (see internet.d)
 	// broadcast (at the end: the numbers of the packets above are also used by dedicated servers)
 	playerView, // camera and mouse of a player (see playerview.d)
+	restartVote, // a player wants to play the game again (see Network.requestRestart)
+	// host message
+	restartGame, // all players want to play the game again: it starts anew from this game initialization
+	// host query
+	gameRestarted, // the player has received restartGame: what follows belongs to the new game
 }
 
 enum arrayLengthLimit=4096;
@@ -188,10 +193,10 @@ enum arrayLengthLimit=4096;
 PacketPurpose purposeFromType(PacketType type){
 	final switch(type) with(PacketType) with(PacketPurpose){
 		case nop,disconnect,ping,ack: return peerToPeer;
-		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage: return hostMessage;
-		case join,checkSynch,logDesynch,jsonCommand,lobbyAction: return hostQuery;
+		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage,restartGame: return hostMessage;
+		case join,checkSynch,logDesynch,jsonCommand,lobbyAction,gameRestarted: return hostQuery;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost,serverMessage: return peerToPeer; // (not forwarded)
-		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress,playerView: return broadcast;
+		case updateSetting,clearArraySetting,appendArraySetting,confirmArraySetting,setMap,appendMap,confirmMap,updateStatus,command,commandRaw,commit,updateLoadingProgress,playerView,restartVote: return broadcast;
 	}
 }
 
@@ -216,6 +221,9 @@ bool isHeaderType(PacketType type){
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
 		case relayData,relayToHost,serverMessage: return true;
 		case playerView: return true;
+		case restartVote: return false;
+		case restartGame: return true;
+		case gameRestarted: return false;
 	}
 }
 
@@ -308,6 +316,9 @@ struct Packet{
 			case relayHostLost: return text("Packet.relayHostLost(",relayPeer,")");
 			case serverMessage: return text("Packet.serverMessage(",rawDataSize,"...)");
 			case playerView: return text("Packet.playerView(",rawDataSize,"...)");
+			case restartVote: return text("Packet.restartVote(",player,")");
+			case restartGame: return text("Packet.restartGame(",rawDataSize,"...)");
+			case gameRestarted: return "Packet.gameRestarted()";
 		}
 	}
 	int size=0;
@@ -530,6 +541,7 @@ struct Packet{
 	alias settingType(string name:"lost")=bool;
 	alias settingType(string name:"won")=bool;
 	alias settingType(string name:"kicked")=bool;
+	alias settingType(string name:"wantsRestart")=bool;
 	alias settingType(string name)=typeof(mixin(`Options.`~name));
 	static Packet updateSetting(string name)(int player, settingType!name value){
 		Packet p;
@@ -686,6 +698,26 @@ struct Packet{
 		p.type=PacketType.playerView;
 		p.rawDataSize=rawDataSize;
 		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet restartVote(int player){
+		Packet p;
+		p.type=PacketType.restartVote;
+		p.player=player;
+		p.size=memberSize!(type,player);
+		return p;
+	}
+	static Packet restartGame(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.restartGame;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet gameRestarted(){
+		Packet p;
+		p.type=PacketType.gameRestarted;
+		p.size=memberSize!type;
 		return p;
 	}
 	static Packet lobbyAction(ulong rawDataSize){
@@ -2031,6 +2063,8 @@ struct Player{
 	bool initialized=false;
 	bool lost=false,won=false;
 	bool kicked=false; // (by the host, otherwise a player with status dropped lost the connection)
+	bool wantsRestart=false; // (see Network.requestRestart)
+	bool restarting=false; // (host: this player does not know yet that the game has started again, see Network.restartGame)
 	int committedFrame=0;
 	Queue!MonoTime* pingTimes;
 	@property MonoTime pingTime(){
@@ -2050,6 +2084,7 @@ struct Player{
 		assert(!connection);
 	}do{
 		ping=-1.seconds;
+		wantsRestart=restarting=false;
 	}
 	@nogc:
 	bool wantsToControlState(){
@@ -2065,6 +2100,7 @@ struct Player{
 	bool requiredToControlState(){
 		return allowedToControlState()&&!won;
 	}
+	bool votesOnRestart(){ return wantsToControlState&&slot!=-1; } // (also after the player has lost)
 	bool isReadyToControlState(){
 		if(!wantsToControlState) return false;
 		return isReadyToLoadStatus(status)||isReadyStatus(status);
@@ -2404,6 +2440,7 @@ final class Network(B){
 		if(checkDesynch) synchQueue=new SynchQueue();
 		pendingSynchs.length=0;
 		lobbyActions.length=0;
+		foreach(ref player;players.data) player.restarting=false;
 		acceptingNewConnections=true;
 		report(me,"hosts the game now");
 		newHostWaitsInLobby();
@@ -2629,7 +2666,7 @@ final class Network(B){
 		updateStatus(me,newStatus);
 	}
 	void updateSetting(string setting,T)(int player,T value){
-		static if(setting.among("initialized","lost","won","kicked")) enum path="";
+		static if(setting.among("initialized","lost","won","kicked","wantsRestart")) enum path="";
 		else enum path=".settings";
 		if(mixin(`players[player]`~path~`.`~setting)==value) return;
 		static if(setting=="map"){ // TODO: generalize
@@ -3031,7 +3068,7 @@ final class Network(B){
 									return true;
 							}
 						}}
-						static foreach(status;["initialized","lost","won","kicked"]){{
+						static foreach(status;["initialized","lost","won","kicked","wantsRestart"]){{
 							alias T=bool;
 							case status:
 								mixin(`players[p.player].`~status)=p.getValue!T();
@@ -3216,6 +3253,37 @@ final class Network(B){
 				if(controller.receiveViews(rawData,isHost?players[sender].slot:-1)) return true;
 				report!true(sender,"sent an invalid view");
 				return false;
+			case PacketType.restartVote:
+				if(p.player<0||p.player>=players.length||!sender.among(host,p.player)||isHost&&!players[p.player].votesOnRestart){
+					report!true(sender,"sent an invalid vote to restart the game");
+					return false;
+				}
+				if(players[p.player].wantsRestart) return false;
+				players[p.player].wantsRestart=true;
+				if(isHost) announceRestartVote(p.player,controller);
+				return true;
+			case PacketType.restartGame:
+				if(sender!=host||isHost){
+					stderr.writeln("non-host player ",sender," attempted to restart the game: ",p);
+					stderr.flush();
+					return false;
+				}
+				if(me==-1||!players[me].initialized||!controller){ // (still joining: the host sends the game initialization later)
+					resetForRestart();
+					return true;
+				}
+				gameInitData.length=cast(size_t)p.rawDataSize;
+				gameInitData.data[]=rawData[];
+				restartPending=true; // (see Lobby.restart)
+				return true;
+			case PacketType.gameRestarted:
+				if(!isHost){
+					stderr.writeln("gameRestarted packet sent to non-host player ",me,": ",p);
+					stderr.flush();
+					return false;
+				}
+				players[sender].restarting=false;
+				return true;
 			case PacketType.lobbyState,PacketType.lobbyMessage:
 				if(sender!=host){
 					stderr.writeln("non-host player ",sender," attempted to update the lobby: ",p);
@@ -3307,6 +3375,8 @@ final class Network(B){
 		}
 	}
 	void handlePacket(int sender,Packet p,scope ubyte[] rawData,Controller!B controller){
+		if(players[sender].restarting&&!p.type.among(PacketType.nop,PacketType.disconnect,PacketType.ping,PacketType.ack,PacketType.gameRestarted))
+			return; // (belongs to the game before the restart)
 		bool ok=performPacketAction(sender,p,rawData,controller);
 		if(ok) forwardPacket(sender,p,rawData,controller);
 	}
@@ -3331,7 +3401,7 @@ final class Network(B){
 			}else connection.send(Packet.updateSetting!setting(player,mixin(`players[player].settings.`~setting)));
 		}}
 		connection.send(Packet.updateSlot(player,players[player].slot));
-		static foreach(status;["initialized","lost","won","kicked"])
+		static foreach(status;["initialized","lost","won","kicked","wantsRestart"])
 			connection.send(Packet.updateSetting!status(player,mixin(`players[player].`~status)));
 		if(players[player].committedFrame!=0) connection.send(Packet.commit(player,players[player].committedFrame)); // for late joins
 		connection.send(Packet.updateStatus(player,players[player].status));
@@ -3702,7 +3772,7 @@ final class Network(B){
 		}
 	}
 	void update(Controller!B controller){
-		if(relayLost) return;
+		if(relayLost||restartPending) return;
 		bool responsive=lastUpdate!=MonoTime.init&&B.time()-lastUpdate<dropDelay/2; // (otherwise first read what has arrived)
 		acceptNewConnections(controller);
 		dumpPlayerInfo();
@@ -3721,6 +3791,7 @@ final class Network(B){
 				}else handlePacket(cast(int)i,packet,[],controller);
 				dumpPlayerInfo();
 				confirmConnectivity(cast(int)i);
+				if(restartPending) return; // (what follows belongs to the new game)
 			}
 			if(!isHost&&me!=-1&&!isConnectedStatus(players[me].status)){
 				leaveDropped();
@@ -3730,6 +3801,7 @@ final class Network(B){
 		}
 		if(responsive) checkRelayConnectivity(controller);
 		updateRelay(controller);
+		if(readyToRestart(controller)) restartPending=true;
 		lastUpdate=B.time();
 	}
 	void dumpPlayerInfo(){
@@ -3976,6 +4048,78 @@ final class Network(B){
 			}
 		}
 		return initializedPlayers.filter!((ref p)=>isConnectedStatus(p.status)).map!((ref p)=>stage(p.status)).fold!min(1.0f);
+	}
+	// Restart (victory and defeat forms, game menu): once the game is over for all players (not observers) and each of them wants to play
+	// it again, it starts anew from the same game initialization, for everyone at once. A player who has left cannot agree, so the
+	// others wait for it to come back. The scene notices restartPending and restarts the game (Lobby.restart), until then no
+	// packets are read. Order of the packets: the host sends restartGame, afterwards only packets of the new game, and it ignores
+	// what the other players sent before they confirm with gameRestarted
+	bool restartPending=false;
+	void requestRestart(Controller!B controller){
+		if(me==-1||players[me].wantsRestart||!players[me].votesOnRestart) return;
+		players[me].wantsRestart=true;
+		broadcast(Packet.restartVote(me),[]);
+		if(isHost) announceRestartVote(me,controller);
+	}
+	void countRestartVotes(out int votes,out int total){
+		foreach(ref player;players.data){
+			if(!player.votesOnRestart) continue;
+			total++;
+			if(player.wantsRestart) votes++;
+		}
+	}
+	private void announceRestartVote(int player,Controller!B controller)in{
+		assert(isHost);
+	}do{
+		int votes,total;
+		countRestartVotes(votes,total);
+		if(controller&&total>1) sidechannelChatMessage(ChatMessageType.network,players[player].settings.name,text("wants to restart the game (",votes,"/",total,")."),controller);
+	}
+	private bool readyToRestart(Controller!B controller){
+		if(!isHost||!controller||!controller.hasStarted||!playing) return false;
+		int votes,total;
+		countRestartVotes(votes,total);
+		if(!total||votes!=total) return false;
+		foreach(ref player;players.data){
+			if(player.votesOnRestart&&!(player.lost||player.won)) return false;
+			if(player.initialized&&isConnectedStatus(player.status)&&player.status!=PlayerStatus.playing) return false; // (joining, resynchronizing)
+		}
+		return true;
+	}
+	void restartGame(scope ubyte[] gameInitData)in{ // (host)
+		assert(isHost&&restartPending);
+	}do{
+		foreach(i,ref player;players.data){
+			if(i==me||!player.connection) continue;
+			player.send(Packet.restartGame(gameInitData.length),gameInitData);
+			player.restarting=player.initialized;
+		}
+		this.gameInitData.length=gameInitData.length; // (for late joining)
+		this.gameInitData.data[]=gameInitData[];
+		resetForRestart();
+		if(checkDesynch) synchQueue=new SynchQueue();
+		pendingSynchs.length=0;
+		acceptingNewConnections=false; // (until the game has started)
+		countdownOnStart=true;
+	}
+	void confirmRestart()in{ // (other players)
+		assert(!isHost&&restartPending);
+	}do{
+		players[host].send(Packet.gameRestarted);
+		resetForRestart();
+	}
+	private void resetForRestart(){ // (every player does this on its own)
+		restartPending=false;
+		cancelStart();
+		resynching=false;
+		networkState.chatMessages=typeof(networkState.chatMessages).init; // (the frames are those of the previous game)
+		foreach(ref player;players.data){
+			player.wantsRestart=false;
+			if(!player.initialized) continue;
+			player.lost=player.won=false;
+			player.committedFrame=0;
+			if(isConnectedStatus(player.status)) player.status=PlayerStatus.loading;
+		}
 	}
 	void cancelStart(){
 		measuringStartPings=false;
