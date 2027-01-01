@@ -91,6 +91,7 @@ A stronger opponent (--custom-campaign-warlords) = Ein stärkerer Gegner (--cust
 Lobby before every mission = Lobby vor jeder Mission
 Shows who plays the other wizards of the map (--custom-campaign-lobby) = Zeigt, wer die anderen Zauberer der Karte spielt (--custom-campaign-lobby)
 Multiplayer lobby = Mehrspieler-Lobby
+The saved wizard of this campaign was not found on this computer. = Der gespeicherte Zauberer dieser Kampagne wurde auf diesem Computer nicht gefunden.
 Other players can join and play the other wizards (--custom-campaign-multiplayer) = Andere Spieler können beitreten und die anderen Zauberer spielen (--custom-campaign-multiplayer)
 This is given by the mission of the campaign. = Das ist durch die Mission der Kampagne vorgegeben.
 This is given by the recording. = Das ist durch die Aufnahme vorgegeben.

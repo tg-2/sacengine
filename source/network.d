@@ -2373,6 +2373,8 @@ final class Network(B){
 	bool tookOver=false; // (this player replaced another host)
 	bool temporaryHost=false; // (this player only hosts the game because no active player was left)
 	bool returnHost=false; // (the player who created the game was missed and is back: it gets the role again)
+	bool creatorHosts=false; // (mission of a campaign: its player created the game and always gets the role back, see Lobby.returnToCampaign)
+	bool gameOver=false; // (see endGame)
 	void delegate() onHostChanged=null; // (this or another player replaced the host)
 	enum creator=0; // (the player who created the game, also after it has left and joined again)
 	private void joinedRelay(ref Packet p)in{ // (first packet of the relay)
@@ -2500,7 +2502,7 @@ final class Network(B){
 	// host: how well the guests could replace it, for when it is gone (0: not at all): they need the state of the game
 	// (or in the lobby the map), players who play are preferred over observers
 	private int relayRank(ref Player player){
-		if(!isConnectedStatus(player.status)) return 0;
+		if(gameOver||!isConnectedStatus(player.status)) return 0;
 		if(!players[me].initialized) return player.status<PlayerStatus.pendingGameInit?0:player.requiredToControlState?2:1;
 		if(!player.initialized||player.status.among(PlayerStatus.lateJoining,PlayerStatus.pendingLoad,PlayerStatus.waitingOnData)) return 0;
 		return (player.isControllingState?2:0)+(isDesynchedStatus(player.status)||player.status==PlayerStatus.playingBadSynch?1:2);
@@ -2513,6 +2515,12 @@ final class Network(B){
 			if(auto connection=cast(RelayedConnection)player.connection)
 				relayLink.setRank(connection,to!int(i),relayRank(player));
 	}
+	// host on a relay, before it leaves: the game is over for all players, so nobody replaces this one (the relay disconnects the others)
+	void endGame(){
+		gameOver=true;
+		if(isHost) updateRelayRanks();
+	}
+	private bool returnsHost(){ return me!=creator&&(returnHost||creatorHosts&&isConnectedStatus(players[creator].status)); }
 	// host on a relay: gives the role back to the player who created the game if the game had to wait for that player,
 	// or to a player who plays if this one only observes and has the role because nobody else was left
 	void checkHandOver()in{
@@ -2520,7 +2528,7 @@ final class Network(B){
 	}do{
 		if(!hostingOnRelay||!playing||desynched) return;
 		int target=-1;
-		if(returnHost&&me!=creator) target=creator;
+		if(returnsHost) target=creator;
 		else if(temporaryHost){
 			if(players[me].isControllingState) temporaryHost=false;
 			else foreach(i;activePlayerIds) if(target==-1&&i!=me) target=to!int(i);
@@ -2533,7 +2541,7 @@ final class Network(B){
 	void checkHandOverInLobby()in{
 		assert(isHost);
 	}do{
-		if(!hostingOnRelay||!returnHost||me==creator) return;
+		if(!hostingOnRelay||!returnsHost) return;
 		if(players[creator].status==PlayerStatus.pendingGameInit) handOver(creator);
 	}
 	private void handOver(int target){

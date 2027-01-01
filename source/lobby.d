@@ -246,9 +246,12 @@ struct LobbyData{
 	Array!int teamSizes; // (of the teams that the host has chosen, see parseTeamSizes; empty: up to the players)
 	Array!char replayDeclined; // (names of the players who do not want their games to be saved by a server: --no-server-replays)
 	Array!int sequences; // (by player: the last action of the player that the host performed, see LobbyAction.sequence)
+	bool campaignWarlords=false; // (lobby of a campaign mission: CampaignRules.warlords)
+	GameId campaignGame; // (the same: GameInit.gameId of the mission)
 	// lobby of a campaign mission: side of the map for each slot of the game (otherwise empty). The first slot is the player of the
 	// campaign, who is the host and stays there, the others are the other wizards of the map (see campaign.campaignSlots): each belongs
-	// to a computer player until another player takes it
+	// to a computer player until another player takes it. If the player of the campaign is gone, another player hosts the lobby and the
+	// slot is kept, the mission can only start once the player of the campaign is back (see Lobby.returnToCampaign)
 	Array!int campaignSides;
 	// lobby of a game that is continued from a recording: the frame where it continues (otherwise -1). Each slot of the game is a wizard of
 	// the recording, whoever has the slot plays it from now on. Open slots wait for the player who had the wizard (shown in the slot),
@@ -798,7 +801,7 @@ string gameIdString(ref const GameId id){
 // a slot only gets a wizard if the map has an altar for its side
 GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,scope Settings delegate(int player) playerSettings,ref Options options){
 	GameInit!B gameInit;
-	gameInit.gameId=newGameId();
+	gameInit.gameId=lobby.campaign?lobby.campaignGame:newGameId();
 	auto numSlots=lobby.gameSlots;
 	auto slots=lobby.slots.data[0..numSlots];
 	gameInit.slots=new GameInit!B.Slot[](numSlots);
@@ -1021,7 +1024,9 @@ class Lobby(B){
 	GameState!B gameState;
 	GameInit!B gameInit;
 	import campaign: CampaignSession, CampaignSlot, campaignSlots;
-	CampaignSession campaign=null; // the game is a mission of this campaign (this player is the player of the campaign, and the host)
+	// the game is a mission of this campaign (this player is the player of the campaign, and the host unless it was gone, see returnToCampaign)
+	CampaignSession campaign=null;
+	void delegate(CampaignSession campaign) onReturnToCampaign=null;
 	Recording!B recording=null;
 
 	bool hasSlot;
@@ -1395,6 +1400,7 @@ class Lobby(B){
 					scope gameInitData=network.gameInitData.data;
 					deserialize(gameInit,gameState.current,gameInitData);
 					if(!network.isHost) network.clearGameInitData(); // (host: for players who join later)
+					if(gameInit.campaign.active) returnToCampaign(gameInit.gameId,true,options);
 				}
 			}else if(continuedGameLoaded) takeContinuedSeats(options);
 			else{
@@ -1466,6 +1472,7 @@ class Lobby(B){
 			if(state==LobbyState.connected){
 				if(!trySynch())
 					return false;
+				enforce(!campaign||isHost,"another player already hosts this game");
 				if(network.hostingOnRelay) // (the joined address was a relay, see Network.joinedRelay)
 					options.numSlots=max(options.numSlots,2); // (as Create in the main menu)
 			}
@@ -1573,6 +1580,7 @@ class Lobby(B){
 		assert(!!network);
 	}do{
 		pendingActions.length=0; // (actions on their way to the previous host are lost)
+		network.creatorHosts=data.campaign||gameInit.campaign.active;
 		bool inGame=network.players.data.any!((ref player)=>player.initialized);
 		if(!inGame){
 			if(gameStarting&&!gameInitialized){ // (the previous host was starting the game: back to the lobby)
@@ -1653,6 +1661,9 @@ class Lobby(B){
 			data.gods.length=0;
 			data.settings.disableMultiplayerSettings();
 			foreach(ref slot;campaignMissionSlots) data.campaignSides~=slot.side;
+			data.campaignWarlords=campaign.rules.warlords;
+			data.campaignGame=newGameId();
+			if(network&&network.hostingOnRelay) campaign.startGame(gameIdString(data.campaignGame));
 		}
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
@@ -1673,19 +1684,21 @@ class Lobby(B){
 		data.applyRules();
 		lobbyInitialized=true;
 	}
+	bool campaignHasLobby(){ return campaign&&(network||data.campaign); } // (see campaignRepeat in app.d)
 	// lobby of a campaign mission: whoever has a slot plays the wizard of this slot, those that no player has are played by the computer
 	CampaignSlot[] campaignMissionSlots;
-	void updateCampaignSlots(){
+	void updateCampaignSlots(ref Options options){
+		if(data.campaign&&!campaignMissionSlots.length) campaignMissionSlots=campaignSlots(options.map); // (this player replaced the host)
 		foreach(i,ref info;campaignMissionSlots){
 			auto slot=&data.slots[i];
 			if(i&&slot.type!=LobbySlotType.human){
 				if(slot.type!=LobbySlotType.computer){
 					*slot=LobbySlot(LobbySlotType.computer);
-					if(campaign.rules.warlords&&info.team!=0) slot.botType=SideType.warlordBot;
+					if(data.campaignWarlords&&info.team!=0) slot.botType=SideType.warlordBot;
 				}
 				if(slot.name.data!=info.name) slot.name.assign(info.name);
 			}
-			slot.god=i?info.god:campaignGod();
+			if(i||campaign) slot.god=i?info.god:campaignGod();
 			slot.team=info.team;
 		}
 	}
@@ -1841,7 +1854,8 @@ class Lobby(B){
 			}
 			auto slot=data.slotOf(player);
 			if(!present){
-				data.removePlayer(player);
+				if(data.campaign&&slot==0) data.slots[slot].ready=false; // (the player of the campaign: the slot is kept)
+				else data.removePlayer(player);
 				return;
 			}
 			if(slot==-1){
@@ -1865,8 +1879,26 @@ class Lobby(B){
 			}
 		}else update(me,options.settings,true,true,-1);
 		data.applyRules();
-		updateCampaignSlots();
+		updateCampaignSlots(options);
 		updateContinuedSlots();
+	}
+	// the player of the campaign was gone (or has started the program again) and has joined the game again: it goes on with the saved wizard.
+	// The player who hosts the game meanwhile gives the role back (see Network.returnsHost). started: otherwise in the lobby
+	private bool returnedToCampaign=false; // (only tried once)
+	private void returnToCampaign(ref const GameId game,bool started,ref Options options){
+		if(campaign||returnedToCampaign||!network||network.me!=Network!B.creator) return;
+		returnedToCampaign=true;
+		campaign=CampaignSession.returnToGame(gameIdString(game),started);
+		if(!campaign){
+			B.lobbyChat(translated("The saved wizard of this campaign was not found on this computer."));
+			stderr.writeln("campaign: no saved wizard for the game ",gameIdString(game));
+			return;
+		}
+		writeln("campaign: ",campaign.name,", back in the mission ",campaign.mission);
+		options.gameMode=GameMode.scenario; // (as for a mission that starts from the main menu, for when this player hosts the lobby again)
+		options.slot=0;
+		options.sides=null;
+		if(onReturnToCampaign) onReturnToCampaign(campaign);
 	}
 	// computer players get a random name that no other player in the lobby has (unless they were named with --bot-names)
 	void nameComputers(){
@@ -1902,6 +1934,7 @@ class Lobby(B){
 	void updateGameSlots(ref Options options,bool teamCommand=false)in{
 		assert(isHost);
 	}do{
+		if(data.campaign) return; // (given by the mission)
 		Array!bool altars;
 		findAltars!B(altars,maxMapSlots,options);
 		auto numSlots=gameSlotsFromAltars(altars.data);
@@ -2611,17 +2644,18 @@ class Lobby(B){
 			}
 			network.lobbyActions.length=0;
 		}
-		updateCampaignSlots(); // (after the actions)
+		updateCampaignSlots(options); // (after the actions)
 		updateContinuedSlots();
 		nameComputers();
 		if(network){
 			network.advertisedMap=options.map;
 			network.advertisedSlots=data.gameSlots;
-			network.acceptingNewConnections=data.hasOpenSlot; // (the host may have closed all slots)
+			network.acceptingNewConnections=data.hasOpenSlot // (the host may have closed all slots)
+				||data.campaign&&!isConnectedStatus(network.players[Network!B.creator].status); // (the player of the campaign can come back)
 		}
 		publish();
 		// (the lobby can be opened without a map, e.g. from the main menu: the game only starts once a map is chosen)
-		bool canStart=options.map.length&&(!network||allPlayersWaiting())&&playersReady();
+		bool canStart=options.map.length&&(!data.campaign||campaign)&&(!network||allPlayersWaiting())&&playersReady();
 		bool start=canStart&&(startRequested||!lobbyShown(options)||options.autoStart&&enoughPlayers(options));
 		startRequested=false;
 		if(!start&&lobbyShown(options)) B.showLobby(LobbyView(&data,me,true,canStart,options.map));
@@ -2692,6 +2726,7 @@ class Lobby(B){
 				data.applyRules();
 			}
 		}
+		if(data.campaign) returnToCampaign(data.campaignGame,false,options);
 		import std.file: exists;
 		auto mapFilename=options.map.length&&options.mapHash!=0&&options.mapHash==network.hostSettings.mapHash&&exists(options.map)?options.map:null; // (preview: only a verified local copy of this player's map)
 		if(data.slots.length) B.showLobby(LobbyView(&data,me,false,false,mapFilename));
@@ -2713,6 +2748,7 @@ class Lobby(B){
 		foreach(ref slot;data.slots.data[0..data.gameSlots])
 			if(slot.type==LobbySlotType.human&&!slot.observer&&!slot.ready) names~=slot.name.data.idup;
 		if(names.length) return translated("Not ready yet: %s",names.join(", "));
+		if(data.campaign&&!campaign) return translated("The saved wizard of this campaign was not found on this computer.");
 		if(network&&!allPlayersWaiting()) return translated("Some players are still connecting or downloading the map.");
 		return null;
 	}

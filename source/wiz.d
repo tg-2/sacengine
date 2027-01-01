@@ -256,15 +256,15 @@ SavedWiz[] savedWizards(const(char)[] campaign){
 	return result;
 }
 
+void saveWiz(ref const(SavedWiz) saved){ saveFile(saved.filename,wizData(saved.wiz)); }
 // The file is written completely under another name first and then replaces the old one: whatever goes wrong, there is a complete file.
-void saveWiz(ref const(SavedWiz) saved){
+void saveFile(string filename,const(ubyte)[] data){
 	import std.file: exists, mkdirRecurse, rename, remove, read;
 	import std.stdio: File;
-	auto folder=saved.filename.dirName;
+	auto folder=filename.dirName;
 	if(!exists(folder)) mkdirRecurse(folder);
-	auto temporary=saved.filename~".new";
+	auto temporary=filename~".new";
 	scope(failure) if(exists(temporary)) try remove(temporary); catch(Exception e){}
-	auto data=wizData(saved.wiz);
 	{
 		auto file=File(temporary,"wb");
 		file.rawWrite(data);
@@ -273,7 +273,7 @@ void saveWiz(ref const(SavedWiz) saved){
 		file.close();
 	}
 	enforce(cast(const(ubyte)[])read(temporary)==data,"saved wizard: writing failed");
-	rename(temporary,saved.filename); // (replaces the old file in one step)
+	rename(temporary,filename); // (replaces the old file in one step)
 }
 void deleteWiz(ref const(SavedWiz) saved){
 	import std.file: exists, remove;

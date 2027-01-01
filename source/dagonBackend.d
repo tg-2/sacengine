@@ -44,7 +44,8 @@ struct MainMenuActions{
 	bool wizardGiven; // the settings have the name and the wizard of the player (--name with --wizard or --random-wizard): multiplayer does not ask for them
 	void delegate(SavedWiz saved,bool multiplayer) chooseWizard; // the wizard for the games that are started next (multiplayer or scenarios)
 	// campaign, see campaign.d
-	bool delegate(SavedWiz saved,CampaignRules rules) startCampaign; // starts the level at which the wizard is, returns whether it starts
+	// starts the level at which the wizard is, returns whether it starts (CampaignRules.server: once joinInternetGame has a game for it)
+	bool delegate(SavedWiz saved,CampaignRules rules) startCampaign;
 	bool delegate() startCampaignMission; // the mission found by campaignNext
 	bool delegate() campaignActive;
 	void delegate(MissionResult result) campaignResult; // the mission is over (the state of the game is still available)
@@ -58,7 +59,7 @@ struct MainMenuActions{
 	void delegate() cancelJoin; // (while joining)
 	// Internet: a dedicated server (see internet.d), null if none is configured
 	InternetSession delegate() connectInternet;
-	bool delegate(InternetSession session) joinInternetGame; // the game that the server has given a ticket for, as joinGame
+	bool delegate(InternetSession session) joinInternetGame; // the game that the server has given a ticket for, as joinGame (or the next mission of a campaign)
 	void delegate(InternetSession session) reportInternetGame; // (each frame during a game)
 	void delegate(InternetSession session) leaveInternetGame; // (before leaveGame)
 	void delegate() leaveGame; // back to the main menu: the application discards the game or lobby (saving its recording)
@@ -986,7 +987,8 @@ final class SacScene: Scene{
 
 	// another player in a mission of a campaign: the questions are for the player of the campaign (see trig_state.campaignPlayerMask)
 	bool campaignGuest(){
-		return state&&controller&&controller.network&&!controller.network.isHost&&state.current.trig.campaign;
+		if(!state||!controller||!controller.network||!state.current.trig.campaign) return false;
+		return controller.network.me!=controller.network.creator; // (who can also host the game while the player of the campaign is gone)
 	}
 	TriggerAsk* currentTriggerAsk(){
 		if(!state||campaignGuest) return null;
@@ -2153,7 +2155,7 @@ final class SacScene: Scene{
 	void openMainMenuDialog(char[4] tag,bool back=false){
 		rememberMenuFocus();
 		if(forms.length>1) forms.length=1;
-		auto form=sacFormInstance!DagonBackend(tag);
+		auto form=tag=="magG"?sacFormInstance(SacForm!DagonBackend.internetCreateGame()):sacFormInstance!DagonBackend(tag);
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "pmcs","ctsc": element.enabled=anyCampaign(element.id=="pmcs"?"Sacrifice":null); break; // campaign, custom campaign
@@ -2216,7 +2218,7 @@ final class SacScene: Scene{
 			case "teni": connectInternet(); break; // Internet
 			case "pmcs": // campaign
 				import campaign: campaignFileName;
-				rosterCustomCampaign=false;
+				rosterCustomCampaign=rosterOnServer=false;
 				openRosterForm(campaignFileName("Sacrifice"),RosterMode.campaign);
 				break;
 			case "ctsc": openCampaignList(); break; // custom campaign
@@ -2246,6 +2248,7 @@ final class SacScene: Scene{
 				if(!mainMenuActions.joinGame(joinedAddress)) openMainMenuDialog("ipct",true);
 				break;
 			case "trba": // abort joining (also after it failed): back to the TCP/IP dialog (after startFailed: to the screen that started the game)
+				stopInternetCampaign();
 				if(mainMenuActions.cancelJoin) mainMenuActions.cancelJoin();
 				closeMainMenuDialog();
 				if(internetFormOpen) showInternetChat();
@@ -2292,22 +2295,28 @@ final class SacScene: Scene{
 			return;
 		}
 		bool nextMission=false, follow=campaignFollows;
+		bool onServer=mainMenuReturnTo=="YPSG"; // (Internet mode)
 		campaignFollows=false;
 		if(campaignRepeats){ // (after a defeat)
 			campaignRepeats=campaignContinues=false;
 			nextMission=mainMenuActions.campaignRepeat();
-			mainMenuReturnTo="ltit";
+			if(!onServer) mainMenuReturnTo="ltit";
 		}else if(campaignContinues){ // (after a victory or "End mission")
 			campaignContinues=false;
 			if(state&&campaignActive){
 				auto triggers=state.current.triggers, trig=&state.current.trig;
 				nextMission=mainMenuActions.campaignNext(trig.nextMission,triggers.trig.filenames.get(trig.nextMissionFilename,null));
-				mainMenuReturnTo="ltit";
+				if(!onServer) mainMenuReturnTo="ltit";
 			}
 		}
 		if(internet&&mainMenuActions.leaveInternetGame) mainMenuActions.leaveInternetGame(internet);
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		resetGame();
+		if(onServer&&(nextMission||follow&&!startFailedPending)){
+			openMainMenu(mainMenuActions,true);
+			openInternetCampaign(nextMission?InternetCampaign.opens:InternetCampaign.follows);
+			return;
+		}
 		if(nextMission){
 			if(audio){
 				audio.stopTheme();
@@ -2369,14 +2378,16 @@ final class SacScene: Scene{
 			abortGame(translated("The game is too slow (more than %s seconds per frame).",maxFrameTime.total!"seconds"));
 	}
 	// Mission of a campaign with a multiplayer lobby: after the mission, its host opens the lobby of the next one (or of the same one again).
-	// The other players then join it by themselves (the form Gjoi is shown until then, its button aborts this)
+	// The other players then join it by themselves (the form Gjoi is shown until then, its button aborts this). On a dedicated server, see
+	// openInternetCampaign
 	string joinedAddress=null; // (of the last game that was joined from the main menu, empty: found on the local network)
 	bool campaignFollows=false;
 	bool followCampaign(){
-		if(!campaignGuest||!mainMenuActions.leaveGame||mainMenuReturnTo=="YPSG"||!controller.network.hostDropped) return false;
+		if(!campaignGuest||!mainMenuActions.leaveGame||!controller.network.hostDropped) return false;
 		auto network=controller.network;
 		if(network.connectionLost||network.relayLost||network.me!=-1&&network.players[network.me].kicked) return false;
 		campaignFollows=true;
+		internetCampaignPlayer=network.players[network.creator].settings.name;
 		leaveGame();
 		return true;
 	}
@@ -3710,7 +3721,6 @@ final class SacScene: Scene{
 	string[] internetPlayerLines; // (what the list of players contains: rooms as "#name", then nicknames)
 	string[] internetGameLines; // (numbers of the games)
 	string internetGame=null, internetPlayer=null; // (chosen in the lists)
-	string internetGamePassword=null;
 	void connectInternet(){
 		if(internet||!mainMenuActions.connectInternet) return;
 		try internet=mainMenuActions.connectInternet();
@@ -3731,6 +3741,11 @@ final class SacScene: Scene{
 		openMainMenuDialog("ncSG");
 	}
 	void closeInternet(){
+		if(internetCampaign==InternetCampaign.opens) mainMenuActions.cancelJoin();
+		internetCampaign=InternetCampaign.none;
+		internetCampaignRequested=false;
+		internetCampaignIgnored=0;
+		internetGameOver=null;
 		if(internet) internet.close();
 		internet=null;
 		info.lobbyChat.length=0;
@@ -3849,7 +3864,10 @@ final class SacScene: Scene{
 		if(!internetFormOpen) return;
 		updateInternetForm();
 		updateInternetGameForm();
+		updateInternetCampaign();
 		if(internet.ticket.length){
+			internetCampaign=InternetCampaign.none;
+			internetCampaignRequested=false;
 			mainMenuReturnTo="YPSG";
 			info.lobbyChat.length=0; // (from now on the chat of the lobby of the game)
 			openMainMenuDialog("iojG");
@@ -3864,6 +3882,99 @@ final class SacScene: Scene{
 				setInternetProgress(internet.refusedText);
 				openMainMenuDialog("ncSG");
 			}
+		}
+	}
+	// Custom campaigns on a dedicated server ("Custom Campaign" in Create A Game): every mission has a lobby, which is a new game on the
+	// server with the same name and password. If the player of the campaign loses the connection, another player hosts the game until this
+	// player joins it again (see Lobby.returnToCampaign). When the player of the campaign leaves the mission after its end, the game is over
+	// (see Network.endGame), and the others wait for the next one in the list of games (or return to the same one, if the host has only
+	// dropped them). Meanwhile the form Gjoi is shown, its button aborts this
+	enum InternetCampaign{
+		none,
+		opens, // (this player is the player of the campaign: the next mission needs a game on the server)
+		follows, // (the others)
+	}
+	InternetCampaign internetCampaign;
+	bool internetCampaignRequested=false; // (create or join was sent, the answer is a ticket or a refusal)
+	int internetCampaignIgnored=0; // (answers that are still on their way after this was aborted)
+	MonoTime internetCampaignTime;
+	string internetCampaignName=null, internetCampaignPassword=null; // (of the game that this player has created for a campaign or joined)
+	string internetCampaignPlayer=null; // (follows: nickname of the player of the campaign)
+	ServerGame internetJoined; // (the game that this player has joined last)
+	// the player of the campaign is back, but another player still hosts the mission, which is over: the game has to end for all players
+	// (see Network.endGame), so this one first waits until it is the host again (at most this long)
+	enum hostReturnTimeout=10.seconds;
+	MonoTime hostReturnTime;
+	bool waitsForHostRole(){
+		if(!(campaignContinues||campaignRepeats)||!campaignActive||!controller||!controller.network) return false;
+		auto network=controller.network;
+		if(!network.relayLink||network.isHost||network.hostDropped) return false;
+		if(hostReturnTime==MonoTime.init) hostReturnTime=MonoTime.currTime;
+		return MonoTime.currTime-hostReturnTime<hostReturnTimeout;
+	}
+	string internetGameOver=null; // (number of a game that is still in the list, but does not exist anymore)
+	void openInternetCampaign(InternetCampaign action)in{
+		assert(action!=InternetCampaign.none);
+	}do{
+		mainMenuReturnTo="YPSG";
+		internetCampaign=action;
+		internetCampaignRequested=false;
+		internetCampaignTime=MonoTime.currTime;
+		returnToInternet();
+		if(!internetFormOpen) return; // (the connection to the server was lost, see closeInternet)
+		openMainMenuDialog("iojG");
+		setMainMenuJoinStatus(action==InternetCampaign.opens?MainMenuJoinStatus.joining:MainMenuJoinStatus.nextMission);
+	}
+	void stopInternetCampaign(){
+		if(internetCampaign==InternetCampaign.none) return;
+		if(internetCampaignRequested) internetCampaignIgnored++;
+		internetCampaign=InternetCampaign.none;
+		internetCampaignRequested=false;
+	}
+	void updateInternetCampaign(){ // (each frame while the Internet form is open)
+		if(internetCampaignIgnored){
+			if(!internet.ticket.length&&!internet.refusedReason.length) return;
+			internet.takeTicket();
+			internet.refusedReason=null;
+			internetCampaignIgnored--;
+			return;
+		}
+		if(internetCampaignRequested&&internet.refusedReason.length){
+			internetCampaignRequested=false;
+			if(internetCampaign==InternetCampaign.follows&&internet.refusedReason=="gone"){ // (waits for another one)
+				internet.refusedReason=null;
+				internetGameOver=internetJoined.id;
+			}else{ // (the reason is shown)
+				if(internetCampaign==InternetCampaign.opens) mainMenuActions.cancelJoin();
+				internetCampaign=InternetCampaign.none;
+			}
+			return;
+		}
+		if(internetCampaignRequested) return;
+		final switch(internetCampaign) with(InternetCampaign){
+			case none: break;
+			case opens: // (not before the previous mission has left the list, as the server does not allow two games with the same name)
+				if(internet.games.any!(game=>game.host==internet.nickname)&&MonoTime.currTime-internetCampaignTime<5.seconds) break;
+				internet.createGame(internetCampaignName,internetCampaignPassword);
+				internetCampaignRequested=true;
+				break;
+			case follows:
+				foreach(ref game;internet.games){
+					if(game.id==internetGameOver||game.commit!=options.commit) continue;
+					if(game.id!=internetJoined.id&&(game.name!=internetJoined.name||game.host!=internetCampaignPlayer)) continue;
+					internetJoined=game;
+					internet.joinGame(game.id,internetCampaignPassword);
+					internetCampaignRequested=true;
+					break;
+				}
+				break;
+		}
+	}
+	void openInternetCreateForm(string name,string password=null){ // Create A Game
+		openMainMenuDialog("magG");
+		foreach(ref element;forms[$-1].elements.data) if(element.type==.form.ElementType.entrybox){
+			if(element.id=="mang") setElementText(element,name);
+			if(element.id=="ssap") setElementText(element,password);
 		}
 	}
 	string internetEntry(char[4] id,bool clear=false){
@@ -3953,9 +4064,7 @@ final class SacScene: Scene{
 						if(line.length) internet.whisper(internetPlayer,line);
 						break;
 					case "magc": // Create A Game
-						openMainMenuDialog("magG");
-						foreach(ref element;forms[$-1].elements.data) if(element.id=="mang"&&element.type==.form.ElementType.entrybox)
-							setElementText(element,internet.nickname~"'s game");
+						openInternetCreateForm(internet.nickname~"'s game");
 						break;
 					case "lcnc": // Logout
 						closeInternet();
@@ -3970,6 +4079,10 @@ final class SacScene: Scene{
 					auto name=internetEntry("mang"), password=internetEntry("ssap");
 					closeMainMenuDialog();
 					internet.createGame(name,password);
+				}else if(id=="ctsc"){ // Custom Campaign
+					internetCampaignName=internetEntry("mang");
+					internetCampaignPassword=internetEntry("ssap");
+					openCampaignList(true);
 				}else if(id=="cncg") closeMainMenuDialog();
 				break;
 			case "fniG":
@@ -3979,7 +4092,12 @@ final class SacScene: Scene{
 					closeMainMenuDialog();
 					if(!game) break;
 					if(game.commit!=options.commit) openMainMenuDialog("vdab");
-					else internet.joinGame(game.id,password);
+					else{
+						internetJoined=*game;
+						internetCampaignName=game.name; // (also if this is the player of the campaign, who is back)
+						internetCampaignPassword=password;
+						internet.joinGame(game.id,password);
+					}
 				}else if(id=="cncg") closeMainMenuDialog();
 				break;
 			case "vdab","tcjr": if(id=="tuqh") closeMainMenuDialog(); break; // different version, full
@@ -4067,6 +4185,7 @@ final class SacScene: Scene{
 	RosterMode rosterMode;
 	string rosterCampaign; // file name of the campaign (folder of the saved wizards)
 	bool rosterCustomCampaign=false; // (chosen in the list of the custom campaigns, which also has the original one)
+	bool rosterOnServer=false; // (custom campaign, opened from Create A Game of the Internet mode, see openInternetCampaign)
 	SavedWiz[] rosterWizards; // (same order as info.savedWizards)
 	string[string] rosterLastWizards; // (by campaign) file of the wizard that was chosen last
 	int rosterShown=-2; // (selection for which the information and the picture were made)
@@ -4085,8 +4204,9 @@ final class SacScene: Scene{
 			foreach(char c;line) list.lines~=c;
 		}
 	}
-	void openCampaignList(){ // custom campaign
+	void openCampaignList(bool onServer=false){ // custom campaign
 		import campaign: campaignNames, loadCampaignNamed;
+		rosterOnServer=onServer;
 		openMainMenuDialog("pmcc");
 		auto list=&info.campaigns;
 		list.entries=null;
@@ -4181,7 +4301,10 @@ final class SacScene: Scene{
 	void closeRosterForm(){
 		info.wizardPreview=0;
 		openMainMenu(mainMenuActions,true);
-		if(rosterMode!=RosterMode.multiplayer) openMainMenuDialog("ylp1",true);
+		if(rosterMode==RosterMode.campaign&&rosterOnServer){
+			returnToInternet();
+			if(internetFormOpen) openInternetCreateForm(internetCampaignName,internetCampaignPassword);
+		}else if(rosterMode!=RosterMode.multiplayer) openMainMenuDialog("ylp1",true);
 	}
 	static string wizardTypeName(char[4] tag){
 		import nttData: texts;
@@ -4377,6 +4500,14 @@ final class SacScene: Scene{
 			return;
 		}
 		auto actions=mainMenuActions, campaign=rosterCampaign;
+		if(rosterOnServer){
+			auto rules=campaignRules(true);
+			rules.lobby=rules.multiplayer=rules.server=true;
+			if(!actions.startCampaign(saved,rules)) return; // (e.g. already completed)
+			openMainMenu(actions,true);
+			openInternetCampaign(InternetCampaign.opens);
+			return;
+		}
 		mainMenuReturnTo="ltit";
 		closeMainMenu();
 		if(!actions.startCampaign(saved,campaignRules(rosterCustomCampaign))){
@@ -4443,7 +4574,10 @@ final class SacScene: Scene{
 						openRosterForm(name,RosterMode.campaign);
 					}
 				}else if(id==campaignOptionsFormTag) openCampaignOptions();
-				else if(id=="lcnc") openMainMenuDialog("ylp1",true);
+				else if(id=="lcnc"){
+					if(rosterOnServer) openInternetCreateForm(internetCampaignName,internetCampaignPassword);
+					else openMainMenuDialog("ylp1",true);
+				}
 				return true;
 			case campaignOptionsFormTag:
 				if(id==campaignOptionsOkId){
@@ -7278,8 +7412,11 @@ final class SacScene: Scene{
 		updateLan();
 		updateSaveGame();
 		if(leaveGamePending){
-			leaveGamePending=false;
-			leaveGameNow();
+			if(!waitsForHostRole){
+				leaveGamePending=false;
+				hostReturnTime=MonoTime.init;
+				leaveGameNow();
+			}
 		}
 		//writeln(DagonBackend.getTotalGPUMemory()," ",DagonBackend.getAvailableGPUMemory());
 		//writeln(eventManager.fps);
