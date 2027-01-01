@@ -13,6 +13,7 @@ import std.algorithm : min, max;
 import std.meta : AliasSeq;
 import nttData : SpellTag;
 import sacobject, state;
+import beaconvisuals : beaconTarget, beaconLightRange;
 import ntts : God, Flags;
 import util;
 
@@ -263,7 +264,7 @@ struct DynamicLighting {
         foreach (side,ref list; objects.highlights.highlights.data)
             foreach (ref h; list.data)
                 if (h.triggerBeacon || cast(int)side == scene.renderSide)
-                    transientLight(h.position,white,min(1.0f,h.scale),50);
+                    transientLight(beaconTarget(h.targetPosition),white,min(1.0f,h.scale),beaconLightRange); // (0x453dde)
         alias Bounds = Vector3f[2];
         foreach (ref e; effects.fires.data) if (st.isValidTarget(e.target,TargetType.creature)) {
             auto box = st.movingObjectReadById!((ref o,j) => o.hitbox(j), () => Bounds.init)(e.target);

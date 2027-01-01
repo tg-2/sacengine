@@ -8873,6 +8873,13 @@ struct Highlight(B){
 
 	enum flyingHeight=85.0f;
 	enum followDistance=5.0f;
+	enum relativeWidth=0.75f; // width relative to the diagonal of the bounding box of the target
+
+	// what is drawn only depends on targetPosition, width, frame and scale (see beaconvisuals.d)
+	@property uint visualSeed(){ // (random for each highlight)
+		auto axis=rotationUpdate;
+		return *cast(uint*)&axis.x^*cast(uint*)&axis.y*31;
+	}
 }
 
 struct Highlights(B){
@@ -8927,7 +8934,7 @@ bool addHighlight(B)(int side,int target,ObjectState!B state,bool triggerBeacon=
 	auto targetPosition=boxCenter(hitbox);
 	auto position=targetPosition;
 	position.z+=Highlight!B.flyingHeight;
-	float width=0.75f*boxSize(hitbox).xy.length;
+	float width=Highlight!B.relativeWidth*boxSize(hitbox).xy.length;
 	auto highlight=makeHighlight(side,position,targetPosition,width,target,state);
 	highlight.triggerBeacon=triggerBeacon;
 	state.addHighlight(highlight);

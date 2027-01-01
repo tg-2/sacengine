@@ -23,6 +23,7 @@ import mods : activeMods;
 import saxs : Saxs;
 import menutunnel : MenuTunnelRenderer;
 import ritualcloud : RitualCloudBackend;
+import beaconbeam : BeaconBeamBackend;
 import cutout : uploadCutoutLevels;
 import buildingportal : BuildingPortalBackend;
 import weatherbackend : WeatherBackend;
@@ -8775,6 +8776,15 @@ static:
 	}
 	void setRitualCloud(Vector3f radii,Vector3f phase,Vector3f eye,Vector4f textureFrame){
 		ritualCloudMaterialBackend.setCloud(radii,phase,eye,textureFrame);
+	}
+	// beam above highlighted objects (the material is bound)
+	private BeaconBeamBackend beaconBeamBackend;
+	@property BeaconBeamBackend beaconBeamMaterialBackend(){
+		if(!beaconBeamBackend) beaconBeamBackend=New!BeaconBeamBackend(scene.assetManager);
+		return beaconBeamBackend;
+	}
+	void setBeaconBeam(float sourceRadius,float targetRadius,float length,Vector2f facing){
+		beaconBeamMaterialBackend.setBeam(sourceRadius,targetRadius,length,facing);
 	}
 	// tunnel in an arch or in the statue of a god (the material is bound)
 	private BuildingPortalBackend buildingPortalBackend;
