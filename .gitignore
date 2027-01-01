@@ -21,6 +21,7 @@ SacEngineA*
 SacEngine.*.txt
 
 settings.txt
+persisted-settings.txt
 hotkeys.txt
 command-history.txt
 
