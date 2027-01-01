@@ -5,6 +5,12 @@
 import sacmap, state, util, serialize_, playerview, lagreplay;
 import std.exception, std.stdio, std.algorithm;
 
+// who has played in a slot
+struct RecordedPlayer{
+	string name;
+	string publicKey; // (network games: the host has checked that the player has the secret key, see secure.identityProof)
+}
+
 class Recording(B){
 	string mapName;
 	SacMap!B map;
@@ -34,6 +40,12 @@ class Recording(B){
 	PlayerViews views;
 	// when the commands arrived at each player, for replays with lag only (see lagreplay.d; null: not known)
 	CommandArrivals arrivals;
+	RecordedPlayer[] players; // (by slot)
+	void setPlayer(size_t slot,string name,string publicKey){
+		if(players.length<=slot) players.length=slot+1;
+		auto player=RecordedPlayer(name,publicKey);
+		if(players[slot]!=player) players[slot]=player;
+	}
 	void finalize(ref Array!(Array!(Command!B)) commands){
 		if(finalized) return;
 		this.commands=commands;

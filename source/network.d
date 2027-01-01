@@ -188,13 +188,16 @@ enum PacketType{
 	// host query
 	gameRestarted, // the player has received restartGame: what follows belongs to the new game
 	commandArrivals, // when the commands of the others arrived at a player (see lagreplay.d)
+	// between the host and a player who joins, before the player gets its id (see secure.identityProof)
+	identityChallenge,
+	identityProof,
 }
 
 enum arrayLengthLimit=4096;
 
 PacketPurpose purposeFromType(PacketType type){
 	final switch(type) with(PacketType) with(PacketPurpose){
-		case nop,disconnect,ping,ack: return peerToPeer;
+		case nop,disconnect,ping,ack,identityChallenge,identityProof: return peerToPeer;
 		case updatePlayerId,updateSlot,sendMap,sendState,initGame,loadGame,startGame,setFrame,nudgeTimer,resetCommitted,requestStatusUpdate,confirmSynch,jsonResponse,lobbyState,lobbyMessage,restartGame: return hostMessage;
 		case join,checkSynch,logDesynch,jsonCommand,lobbyAction,gameRestarted: return hostQuery;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayData,relayToHost,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost,serverMessage: return peerToPeer; // (not forwarded)
@@ -222,7 +225,7 @@ bool isHeaderType(PacketType type){
 		case lobbyState,lobbyMessage,lobbyAction: return true;
 		case relayHost,relayGuest,relayPeerJoined,relayPeerLeft,relayHostReady,relayClose,relayRank,relayHandOver,relayHostLost: return false;
 		case relayData,relayToHost,serverMessage: return true;
-		case playerView,commandArrivals: return true;
+		case playerView,commandArrivals,identityChallenge,identityProof: return true;
 		case restartVote: return false;
 		case restartGame: return true;
 		case gameRestarted: return false;
@@ -322,6 +325,8 @@ struct Packet{
 			case restartGame: return text("Packet.restartGame(",rawDataSize,"...)");
 			case gameRestarted: return "Packet.gameRestarted()";
 			case commandArrivals: return text("Packet.commandArrivals(",rawDataSize,"...)");
+			case identityChallenge: return text("Packet.identityChallenge(",rawDataSize,"...)");
+			case identityProof: return text("Packet.identityProof(",rawDataSize,"...)");
 		}
 	}
 	int size=0;
@@ -692,6 +697,20 @@ struct Packet{
 	static Packet serverMessage(ulong rawDataSize){
 		Packet p;
 		p.type=PacketType.serverMessage;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet identityChallenge(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.identityChallenge;
+		p.rawDataSize=rawDataSize;
+		p.size=memberSize!(type,rawDataSize);
+		return p;
+	}
+	static Packet identityProof(ulong rawDataSize){
+		Packet p;
+		p.type=PacketType.identityProof;
 		p.rawDataSize=rawDataSize;
 		p.size=memberSize!(type,rawDataSize);
 		return p;
@@ -2070,6 +2089,9 @@ struct Player{
 		return connection.receiveRaw(dg);
 	}
 
+	ubyte[32] challengeKey; // (host: secret key of the challenge that this player has to answer before it gets its id)
+	bool challenged=false;
+	bool absent=false; // (host: has not joined the continued game yet, see Network.addAbsentPlayer)
 	bool initialized=false;
 	bool lost=false,won=false;
 	bool kicked=false; // (by the host, otherwise a player with status dropped lost the connection)
@@ -2313,6 +2335,7 @@ final class Network(B){
 		this();
 	}
 
+	ubyte[32] identityKey; // (secret key of this player, see Settings.publicKey)
 	bool isHost(){ return me==host; }
 	SynchQueue synchQueue;
 	Listener listener;
@@ -3263,6 +3286,15 @@ final class Network(B){
 				import std.math: isNaN;
 				players[p.player].loadingProgress=isNaN(p.loadingProgress)?0.0f:clamp(p.loadingProgress,0.0f,1.0f);
 				return true;
+			case PacketType.identityChallenge:
+				if(answerChallenge(sender,rawData)) return true;
+				stderr.writeln("bad challenge: ",p);
+				stderr.flush();
+				return false;
+			case PacketType.identityProof:
+				stderr.writeln("stray proof of identity: ",p);
+				stderr.flush();
+				return false;
 			case PacketType.playerView,PacketType.commandArrivals:
 				if(!controller) return false;
 				if(isHost){
@@ -3454,16 +3486,18 @@ final class Network(B){
 		if(old.connection) return false;
 		//if(old.status==PlayerStatus.unconnected) return true;
 		if(old.settings.observer!=cand.settings.observer) return false;
+		if(old.settings.publicKey.length){ // (only the same player, in a continued game also with another name)
+			if(old.settings.publicKey!=cand.settings.publicKey) return false;
+			return old.settings.name==cand.settings.name||replaceUnnamed&&old.absent;
+		}
 		if(old.settings.name==cand.settings.name) return true;
 		if(replaceUnnamed&&old.settings.name=="") return true;
-		// TODO: more reliable authentication, e.g. with randomly-generated id or public key
 		return false;
 	}
 	// a player who lost the connection can be back before the host has noticed this (see dropDelay). it must not get another place
 	// in the game then: it would have no wizard, and the game would wait forever for the player who had it. therefore, while there is
 	// a connected player with the same name, the new one waits until the old connection is dropped, or until it is known to work.
 	// returns whether the player still has to wait
-	// TODO: add reliable player authentication
 	enum rejoinDelay=1.seconds;
 	private bool waitForDrop(ref Player joining,Controller!B controller)in{
 		assert(isHost);
@@ -3474,6 +3508,7 @@ final class Network(B){
 			auto player=&players[i];
 			if(i==host||!player.connection) continue;
 			if(player.settings.name!=joining.settings.name||player.settings.observer!=joining.settings.observer) continue;
+			if(player.settings.publicKey.length&&player.settings.publicKey!=joining.settings.publicKey) continue; // (another player)
 			if(player.alive){
 				if(player.packetTime>=joining.joinTime+rejoinDelay) continue; // (another player with this name)
 				if(time-joining.joinTime<rejoinDelay||time-lastUpdate>=rejoinDelay/2) return true; // (first read what has arrived)
@@ -3499,8 +3534,9 @@ final class Network(B){
 		if(newId<players.length){
 			if(newId==creator) returnHost=!players[me].initialized|| // (in the lobby)
 				isPausedStatus(players[me].status)&&players[newId].requiredToControlState; // (the game waits for this player)
-			enforce(players[newId].settings.name.among("",player.settings.name));
+			enforce(players[newId].absent||players[newId].settings.name.among("",player.settings.name));
 			players[newId].settings.name=player.settings.name;
+			players[newId].settings.publicKey=player.settings.publicKey;
 			player.settings=players[newId].settings;
 			player.slot=players[newId].slot;
 			player.settings.pauseOnDrop=pauseOnDrop;
@@ -3597,10 +3633,23 @@ final class Network(B){
 			}else if(pendingJoin[i].joinTime!=MonoTime.init||pendingJoin[i].ready){
 				try{
 					if(pendingJoin[i].joinTime==MonoTime.init){
-						enforce(pendingJoin[i].receive().type==PacketType.join,"no join packet");
-						assert(pendingJoin[i].rawReady);
-						import serialize_;
-						pendingJoin[i].receiveRaw((scope ubyte[] data){ deserialize(pendingJoin[i].settings,ObjectState!B.init,data); });
+						auto type=pendingJoin[i].receive().type;
+						if(!pendingJoin[i].challenged){
+							enforce(type==PacketType.join,"no join packet");
+							assert(pendingJoin[i].rawReady);
+							import serialize_;
+							pendingJoin[i].receiveRaw((scope ubyte[] data){ deserialize(pendingJoin[i].settings,ObjectState!B.init,data); });
+							if(pendingJoin[i].settings.publicKey.length){
+								challenge(pendingJoin[i]);
+								i++;
+								continue;
+							}
+						}else{
+							if(type.among(PacketType.nop,PacketType.ping,PacketType.ack)) continue;
+							enforce(type==PacketType.identityProof,"no proof of identity");
+							assert(pendingJoin[i].rawReady);
+							pendingJoin[i].receiveRaw((scope ubyte[] data){ checkProof(pendingJoin[i],data); });
+						}
 						if(auto nickname=accountNickname(pendingJoin[i])) pendingJoin[i].settings.name=nickname;
 						pendingJoin[i].joinTime=B.time();
 						// this seems to help somewhat with detecting reconnection attempts
@@ -3620,6 +3669,30 @@ final class Network(B){
 				removePending(i);
 			}else i++;
 		}
+	}
+	// the player has to show that it is the one with the public key in its settings (see secure.identityProof)
+	private static void challenge(ref Player player){
+		import secure: KeyPair, keyFromText;
+		keyFromText(player.settings.publicKey); // (throws if it is not valid)
+		auto keys=KeyPair.random();
+		player.challengeKey=keys.secretKey;
+		player.challenged=true;
+		player.send(Packet.identityChallenge(keys.publicKey.length),keys.publicKey[]);
+	}
+	private static void checkProof(ref Player player,scope const(ubyte)[] proof){
+		import secure: KeyPair, keyFromText, identityProof;
+		auto publicKey=keyFromText(player.settings.publicKey), challenge=KeyPair.fromSecret(player.challengeKey);
+		auto expected=identityProof(challenge.secretKey,publicKey,challenge.publicKey,publicKey);
+		enforce(proof.length==expected.length&&proof==expected[],"the player does not have its secret key");
+	}
+	private bool answerChallenge(int sender,scope const(ubyte)[] data){
+		import secure: KeyPair, Key, identityProof;
+		Key challenge;
+		if(sender!=host||isHost||data.length!=challenge.length) return false;
+		challenge=data;
+		auto identity=KeyPair.fromSecret(identityKey), proof=identityProof(identity.secretKey,challenge,challenge,identity.publicKey);
+		players[host].send(Packet.identityProof(proof.length),proof[]);
+		return true;
 	}
 	void disconnectPlayer(int i,Controller!B controller){
 		/+if(isHost||i==host){
@@ -3854,23 +3927,26 @@ final class Network(B){
 		return true;
 	}
 
-	// a player who is not there, but has a slot of the game: it can take the slot as if it had dropped (see Lobby.takeContinuedSeats)
-	void addAbsentPlayer(int slot,string name)in{
+	// a player who is not there, but has a slot of the game: it can take the slot as if it had dropped (see Lobby.takeContinuedSeats).
+	// with a public key only the player who has the secret key gets the slot
+	void addAbsentPlayer(int slot,string name,string publicKey)in{
 		assert(isHost);
 	}do{
 		auto id=to!int(players.length);
 		foreach(i,ref player;players.data){ // (the player has left the lobby)
-			if(i==me||player.connection||player.slot!=-1||player.settings.name!=name) continue;
+			if(i==me||player.connection||player.slot!=-1||player.settings.name!=name||player.settings.publicKey!=publicKey) continue;
 			id=to!int(i);
 			break;
 		}
 		if(id==players.length){
 			Player player;
 			player.settings.name=name;
+			player.settings.publicKey=publicKey;
 			player.settings.commit=hostSettings.commit;
 			players~=player;
 		}
 		players[id].status=PlayerStatus.dropped;
+		players[id].absent=true;
 		players[id].settings.observer=false;
 		players[id].settings.slot=players[id].slot=slot;
 		foreach(ref player;players.data) sendPlayerData(player.connection,id);

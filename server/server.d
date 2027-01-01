@@ -699,6 +699,7 @@ final class Server{
 			foreach(i,ref key;replay.keys) if(key==account.key){ // (twice if the account was moved to a key that was in this game too)
 				auto nickname=replay.nicknames[i];
 				replay.erase~=nickname;
+				replay.erase~=account.key; // (see PartType.players)
 				key="";
 				replay.nicknames[i]="Deleted player";
 				if(folded(replay.name).canFind(folded(nickname))) replay.name="Game";
