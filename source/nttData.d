@@ -539,6 +539,8 @@ void initNTTData(bool readFromWads,string voiceFolder="local",CodePage page=Code
 	addEngineOptionsForms(); // (sacengine's own settings)
 	import campaignoptions: addCampaignOptionsForms;
 	addCampaignOptionsForms(); // (how custom campaigns are played)
+	import replaylist: addReplayForms;
+	addReplayForms(); // (Load Game: the recorded games)
 }
 
 // Loads what depends on the language: texts, voices and pictures of forms. Can be called again to change the language while the program
@@ -597,8 +599,10 @@ private void addOwnFormTexts(){
 	import translation: translated;
 	import engineoptions: addEngineOptionsTexts;
 	import campaignoptions: addCampaignOptionsTexts;
+	import replaylist: addReplayTexts;
 	addEngineOptionsTexts();
 	addCampaignOptionsTexts();
+	addReplayTexts();
 	void add(char[4] tag,string text){ if(tag !in formTexts) (cast(string[char[4]])formTexts)[tag]=translated(text); }
 	add("lpeR","Save replay"); // (SacForm.internetGameSettings)
 	add("hpeR","The server saves a replay, if all players agree");

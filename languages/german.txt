@@ -96,6 +96,24 @@ This is given by the mission of the campaign. = Das ist durch die Mission der Ka
 Campaign = Kampagne
 Waiting for the next mission... = Warten auf die nächste Mission...
 
+# Load Game: recorded games
+Games cannot be saved yet, but there are replays of recorded games. = Spiele können noch nicht gespeichert werden, aber es gibt Aufzeichnungen gespielter Partien.
+Replays = Aufzeichnungen
+Watch recorded games = Aufgezeichnete Partien ansehen
+Play = Abspielen
+Watch the chosen replay = Die gewählte Aufzeichnung ansehen
+Delete = Löschen
+Delete the chosen replay = Die gewählte Aufzeichnung löschen
+Delete this replay? = Diese Aufzeichnung löschen?
+Duration: %s = Dauer: %s
+%s (computer) = %s (Computer)
+Computer = Computer
+The map is missing. = Die Karte fehlt.
+This replay cannot be read. = Diese Aufzeichnung kann nicht gelesen werden.
+Recorded with another version of the game (%s), it may not play correctly. = Mit einer anderen Version des Spiels aufgezeichnet (%s), sie wird eventuell nicht richtig wiedergegeben.
+This replay is from another version of the game (%s) and cannot be played. = Diese Aufzeichnung stammt aus einer anderen Version des Spiels (%s) und kann nicht abgespielt werden.
+No replays found. Games are recorded with --record-folder=replays in the settings. = Keine Aufzeichnungen gefunden. Partien werden mit --record-folder=replays in den Einstellungen aufgezeichnet.
+
 # Keyboard options: commands that the original has no name for (a number follows after #)
 Quick Save = Schnellspeichern
 Quick Load = Schnellladen

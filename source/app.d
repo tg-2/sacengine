@@ -39,7 +39,12 @@ bool connectLobby(B)(Lobby!B lobby,ref Options options)in{
 		return false;
 	assert(lobby.state.among(LobbyState.offline,LobbyState.connected));
 	if(lobby.canPlayRecording&&options.playbackFilename.length){
-		auto recording=loadRecording!B(options.playbackFilename);
+		typeof(loadRecording!B("")) recording;
+		try recording=loadRecording!B(options.playbackFilename);
+		catch(Throwable e){ // (failed assertions are bad data here, e.g. from another version; the message can have parts of the data)
+			import translation: translated;
+			throw new Exception(translated("This replay cannot be read."),e);
+		}
 		lobby.initializePlayback(recording,options.continueFrame,options);
 	}
 	if(lobby.canContinue&&options.continueFilename.length){
@@ -876,6 +881,7 @@ int run(string[] args){
 			beginLobby(campaignLobby,campaignOptions);
 			return true;
 		}
+		Options replayOptions=options;
 		import dagonBackend: MainMenuActions;
 		MainMenuActions actions={
 			startTutorial: (int number){
@@ -949,6 +955,14 @@ int run(string[] args){
 					campaignMap=null;
 				}
 				return !!campaignMap;
+			},
+			// Load Game, Replays: as from the command line with --play, from the start
+			playReplay: (string filename){
+				replayOptions.playbackFilename=filename;
+				replayOptions.continueFrame=0;
+				replayOptions.host=false; // (with --host=0)
+				startLobby(replayOptions);
+				return true;
 			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
@@ -1080,9 +1094,9 @@ int run(string[] args){
 string recordingFilenameInFolder(string recordingFolder){
 	string tag="";
 	if(recordingFolder.canFind(':')){
-		auto index=recordingFolder.indexOf(':');
-		tag=recordingFolder[index+1..$];
-		recordingFolder=recordingFolder[0..index];
+		import replaylist: recordingFolderPath;
+		tag=recordingFolder[recordingFolder.indexOf(':')+1..$];
+		recordingFolder=recordingFolderPath(recordingFolder);
 	}
 	auto recordingName="";
 	if(tag.length){

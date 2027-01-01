@@ -24,6 +24,7 @@ import trig_state: genericTriggerText, triggerResourceFilename, triggerSpeechEmo
 import trig: godToString, narratorToString, TrigGod, TrigNarrator, TrigColor, TrigEmotion, Trigger, TrigActorGod, TrigSpeechWithTextAction, TrigSpeechGodSaysTextWithSampleAction;
 import util;
 import menutunnel: MenuTunnel;
+import replaylist: replaysFormTag;
 import ritualvisuals, animatedeadvisuals;
 import smk;
 import core.time: MonoTime;
@@ -229,6 +230,12 @@ struct RenderInfo(B){
 	FormList audioDevices; // Options: OpenAL devices (form prvf, element vrps)
 	FormList savedWizards; // saved wizards of a campaign (form rost, element rost)
 	FormList campaigns; // campaigns (form ccmp, element camp)
+	FormList replays; // recorded games (Load Game, Replays: element list)
+	Array!char replayInfo; // (the chosen one: textbox desc)
+	int replayInfoScroll=0, replayInfoScrollMax=0; // (limited and set by the renderer)
+	string replayMapFilename=null; // (preview of its map)
+	Array!char loadGameInfo; // (form lgam, textbox desc)
+	int loadGameInfoScroll=0, loadGameInfoScrollMax=0;
 	Array!char savedWizardInfo; // (form rost, textbox cinf)
 	int savedWizardInfoScroll=0, savedWizardInfoScrollMax=0; // (limited and set by the renderer)
 	char[4] wizardPreview=0; // wizard shown in the canvas swiz of the forms rost and newc (0: none)
@@ -241,6 +248,7 @@ struct RenderInfo(B){
 			case "fvrp": return &audioDevices;
 			case "tsor": return &savedWizards;
 			case "pmcc": return &campaigns;
+			case replaysFormTag: return &replays;
 			default: return null;
 		}
 	}
@@ -6455,6 +6463,7 @@ struct Renderer(B){
 					if(sacElement.type==ElementType.picture&&elements[elementIndex].picture!="\0\0\0\0"){
 						auto tag=elements[elementIndex].picture;
 						auto picture=tag=="PREV"?SacFormPicture!B.mapPreview(info.lobbyMapFilename): // (map of the lobby, map chosen in the game settings)
+							tag=="PRVR"?SacFormPicture!B.mapPreview(info.replayMapFilename): // (map of the chosen replay)
 							tag=="PRVS"?SacFormPicture!B.mapPreview(info.formList(sacForm.tag)?info.formList(sacForm.tag).selected:null):SacFormPicture!B.get(tag);
 						if(picture)
 							texture=picture;
@@ -6621,6 +6630,8 @@ struct Renderer(B){
 		if(sacForm.tag=="fniG") renderTextBoxLines(sacForm,"tslp",info.internetGamePlayers.data,info,rc); // Internet: players of a game
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
 		if(sacForm.tag=="tsor") renderTextBoxLines(sacForm,"fnic",info.savedWizardInfo.data,info,rc,&info.savedWizardInfoScroll,&info.savedWizardInfoScrollMax); // saved wizard
+		if(sacForm.tag=="magl") renderTextBoxLines(sacForm,"csed",info.loadGameInfo.data,info,rc,&info.loadGameInfoScroll,&info.loadGameInfoScrollMax); // Load Game
+		if(sacForm.tag==replaysFormTag) renderTextBoxLines(sacForm,"csed",info.replayInfo.data,info,rc,&info.replayInfoScroll,&info.replayInfoScrollMax); // the chosen replay
 		if(sacForm.tag=="tsor"||sacForm.tag=="cwen") renderWizardPreview(sacForm,info,rc);
 		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives
@@ -6942,7 +6953,7 @@ struct Renderer(B){
 	}
 	// game settings form: the maps that the host can choose, in the textbox spam (below its title, as the game configuration)
 	// textboxes that show the list of maps (game settings, scenario screen), or another list in the same way (Options: OpenAL devices)
-	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"||id=="tsor"||id=="pmac"; }
+	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"||id=="tsor"||id=="pmac"||id=="tsil"; }
 	static bool gameSettingsMapBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
 		foreach(ref sacElement;sacForm.sacElements){
 			if(sacElement.type==ElementType.form||!isListElement(sacElement.id)) continue; // (the form rost has the same id as its list)
