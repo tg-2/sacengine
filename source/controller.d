@@ -344,7 +344,7 @@ final class Controller(B){
 		assert(network&&!network.isHost);
 	}do{
 		import serialize_;
-		if(network.logDesynch_) state.committed.serialized(&network.logDesynch);
+		if(network.logDesynch_&&!lateJoining) state.committed.serialized(&network.logDesynch);
 		// --no-stutter-on-desynch: the game goes on, so the host may not have received the latest commands of this player yet when it
 		// sent the state. it will still get them, therefore they are kept here too (commands of others that are missing arrive later)
 		bool keepCommands=network.players[network.me].status==PlayerStatus.playingBadSynch;
