@@ -29346,7 +29346,8 @@ bool updateHellmouthProjectile(B)(ref HellmouthProjectile!B hellmouthProjectile,
 				progress+=interpolationSpeed/updateFPS;
 			}else if(progress<1.0f)
 				progress+=interpolationSpeed/updateFPS;
-			position=cintp2([lastPosition,nextPosition],progress)[0]+targetPosition;
+			// (without a target, it stays where it hit the terrain or reached its range: lastPosition and nextPosition are not set)
+			if(targetId) position=cintp2([lastPosition,nextPosition],progress)[0]+targetPosition;
 		}
 		foreach_reverse(i;1..numProjectileFrames) locations[i]=locations[i-1];
 		locations[0]=position;
