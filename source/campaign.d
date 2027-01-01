@@ -55,6 +55,7 @@ struct CampaignRules{
 	bool warlords=false; // the Warlord bot plays the enemy wizards
 	bool lobby=false; // a lobby opens before every mission
 	bool multiplayer=false; // other players can join this lobby and play the other wizards of the map (see campaignSlots)
+	bool server=false; // the lobby is a game on the dedicated server (Internet mode, see SacScene.openInternetCampaign)
 }
 
 final class CampaignSession{
@@ -65,6 +66,8 @@ final class CampaignSession{
 	Wiz atStart; // before the current mission: what a defeat goes back to
 	Wiz atMission; // at the start of the current mission, raised to its level
 	string mission=null; // map of the current mission
+	string game=null; // current mission as a game on a relay or server: its id (see saveGame)
+	bool missionStarted=false; // (atStart and atMission are those of the current mission)
 
 	this(string name,SavedWiz saved,CampaignRules rules=CampaignRules.init){
 		this.name=name;
@@ -100,6 +103,8 @@ final class CampaignSession{
 		atStart=saved.wiz;
 		saved.wiz.enterMission(god<=God.max?god:God.none,startLevel,randomGod);
 		atMission=saved.wiz;
+		missionStarted=true;
+		saveGame();
 	}
 	void restartMission(){ saved.wiz=atMission; } // (Restart in the defeat form: the same game again)
 
@@ -109,6 +114,68 @@ final class CampaignSession{
 	}
 	// the same mission from its start, after endMission with a defeat (Restart in the defeat form if the mission has a lobby)
 	string repeatMission(){ return mission; }
+
+	// Mission on a relay or server: if the player of the campaign loses the connection (or power), another player hosts the game until this
+	// player is back (see Lobby.returnToCampaign). What only this player knows is in a file next to the saved wizard (only the last
+	// mission of each wizard), so that the campaign goes on also if the program was started again.
+	enum gameFileExtension=".mission";
+	private enum gameFileHeader="SacEngine campaign mission 1";
+	private string gameFilename(){ return saved.filename~gameFileExtension; }
+	void startGame(string game){ // (the lobby of the mission was opened)
+		this.game=game;
+		missionStarted=false;
+		saveGame();
+	}
+	private void saveGame(){
+		import std.stdio: stderr;
+		if(!game.length) return;
+		auto wiz=missionStarted?&atStart:&saved.wiz;
+		auto head=text(gameFileHeader,"\n",game,"\n",name,"\n",mission,"\n",rules.warlords?"warlords":"","\n",missionStarted?"started":"lobby","\n");
+		try saveFile(gameFilename,cast(const(ubyte)[])head~wizData(*wiz)~wizData(missionStarted?atMission:*wiz));
+		catch(Exception e) stderr.writeln("error writing ",gameFilename,": ",e.msg);
+	}
+	void endGame(){ // (the mission is over and the player leaves it)
+		import std.file: exists, remove;
+		if(!game.length) return;
+		game=null;
+		try if(exists(gameFilename)) remove(gameFilename);
+		catch(Exception e){}
+	}
+	// the player is back in this game, started: the mission has started. null: it is not a game of a wizard on this computer
+	static CampaignSession returnToGame(string game,bool started){
+		import std.file: exists, dirEntries, SpanMode, read;
+		import std.stdio: stderr;
+		import std.algorithm: countUntil;
+		foreach(campaignName;campaignNames()){
+			auto folder=wizFolder(campaignName);
+			if(!exists(folder)) continue;
+			try foreach(entry;dirEntries(folder,SpanMode.shallow)){
+				if(!entry.name.endsWith(gameFileExtension)) continue;
+				auto data=cast(const(ubyte)[])read(entry.name);
+				string[6] lines;
+				bool complete=true;
+				foreach(ref line;lines){
+					auto length=(cast(const(char)[])data).representation.countUntil('\n');
+					if(length==-1){ complete=false; break; }
+					line=cast(string)data[0..length].idup;
+					data=data[length+1..$];
+				}
+				if(!complete||lines[0]!=gameFileHeader||lines[1]!=game||data.length!=2*Wiz.sizeof) continue;
+				auto atStart=parseWIZ(data[0..Wiz.sizeof]), atMission=parseWIZ(data[Wiz.sizeof..$]);
+				if(started&&lines[5]!="started") continue;
+				auto rules=CampaignRules(lines[4]=="warlords",true,true,true);
+				// (not started: the player left while the mission was starting, and the others are in the lobby again)
+				auto result=new CampaignSession(lines[2],SavedWiz(entry.name[0..$-gameFileExtension.length],started?atMission:atStart),rules);
+				result.mission=lines[3];
+				result.game=game;
+				result.atStart=atStart;
+				result.atMission=atMission;
+				result.missionStarted=started;
+				return result;
+			}catch(Exception e) stderr.writeln("error reading ",folder,": ",e.msg);
+		}
+		return null;
+	}
 	// next map after endMission (0x49ef20, 0x49ea70), null: end of the campaign
 	string nextMission(int choice,const(char)[] filename){
 		auto level=saved.wiz.campaignLevel;
