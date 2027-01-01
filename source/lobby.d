@@ -2675,7 +2675,8 @@ class Lobby(B){
 
 	// "Restart" in the defeat form of the original (lose, games without network): a new game from the same game initialization.
 	// The recording of the game that ended is saved, the new game is recorded into nextRecordingFilename (if any).
-	bool canRestart(){ return state==LobbyState.readyToStart&&!network&&!playback&&gameState&&controller; }
+	// Network games: once all players want it (see Network.requestRestart), the host sends the game initialization again
+	bool canRestart(){ return state==LobbyState.readyToStart&&(!network||network.restartPending)&&!playback&&gameState&&controller; }
 	void restart(ref Options options,string nextRecordingFilename)in{
 		assert(canRestart());
 	}do{
@@ -2689,9 +2690,19 @@ class Lobby(B){
 		startState=null;
 		if(campaign) campaign.restartMission();
 		updateSpeechDurations(); // (the language can have been changed)
-		gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)
+		if(isHost) gameInit.gameId=newGameId(); // (a new game, the rest of the game initialization stays the same)
+		if(network){
+			import serialize_;
+			if(!isHost){
+				scope gameInitData=network.gameInitData.data;
+				deserialize(gameInit,gameState.current,gameInitData);
+				network.clearGameInitData();
+				network.confirmRestart();
+			}else gameInit.serialized(&network.restartGame);
+		}
 		writeln("game id: ",gameIdString(gameInit.gameId));
-		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,false);
+		auto supportRollback=network !is null;
+		gameState=new GameState!B(map,sides,proximity,pathFinder,triggers,supportRollback);
 		gameState.initMap();
 		if(options.recordingFilename.length){
 			recording=new Recording!B(options.map,map,sides,proximity,pathFinder,triggers);

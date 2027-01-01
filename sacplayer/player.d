@@ -658,6 +658,7 @@ final class Player{
 		int after=0; bool out_=false;
 		while(!leaving){
 			lobby.controller.run();
+			if(lobby.network&&lobby.network.restartPending){ log("the others play the game again, without you",true); break; } // (TODO: join in)
 			if(lobby.controller.waitingOnNetwork||lobby.network&&!lobby.network.playing){ Thread.sleep(5.msecs); if(lobby.network&&lobby.network.hostDropped&&!lobby.network.isHost) break; continue; }
 			if(now.frame%updateFPS==0) foreach(k;0..cast(int)now.sid.sides.length) playerName(k);
 			if(options.observer) observe();
