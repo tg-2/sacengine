@@ -299,10 +299,10 @@ private void wizStat(alias access)(ref CreatureStats stats,WizStat stat){
 		case aggressiveness, god, manaGainFactor: return; // (not among the stats of a creature in sacengine)
 	}
 }
-private void setWizStat(ref CreatureStats stats,WizStat stat,int value){
+void setWizStat(ref CreatureStats stats,WizStat stat,int value){
 	wizStat!((ref base,factor){ base=value/factor; })(stats,stat);
 }
-private void getWizStat(ref CreatureStats stats,WizStat stat,ref short value){
+void getWizStat(ref CreatureStats stats,WizStat stat,ref short value){
 	auto result=&value;
 	wizStat!((ref base,factor){ *result=cast(short)statToRetailUnits(base,factor); })(stats,stat);
 }

@@ -63,7 +63,10 @@ class Recording(B){
 
 	int logCore=0;
 	int coreIndex=0;
-	Array!(ObjectState!B) core;
+	Array!(ObjectState!B) core; // (key frames: a game can be continued from them without simulating it from its start)
+	// The game starts with this state instead of the one after its initialization (null: it does not). Set for saved games of the original,
+	// of which only the state is known: what happened before cannot be simulated
+	ObjectState!B start=null;
 	void stepCommitted(ObjectState!B state)in{
 		assert(!finalized);
 	}do{
@@ -210,6 +213,8 @@ Recording!B loadRecording(B)(string filename)out(r){
 	auto recording=new Recording!B;
 	auto consumed=rawData.data;
 	import std.algorithm;
+	import savegame: trailerLength;
+	consumed=consumed[0..$-trailerLength(consumed)]; // (saved game)
 	if(consumed.startsWith("RCPS")){ // (from a dedicated server)
 		import replay;
 		return loadStreamedRecording!B(consumed,filename);

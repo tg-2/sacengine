@@ -291,6 +291,9 @@ struct RenderInfo(B){
 	FormList audioDevices; // Options: OpenAL devices (form prvf, element vrps)
 	FormList savedWizards; // saved wizards of a campaign (form rost, element rost)
 	FormList campaigns; // campaigns (form ccmp, element camp)
+	FormList savedGames; // saved games (forms sgam and lgam, element list)
+	Array!char savedGameInfo; // (textbox desc)
+	B.Texture savedGamePicture=null; // (picture thmb, null: none)
 	Array!char savedWizardInfo; // (form rost, textbox cinf)
 	int savedWizardInfoScroll=0, savedWizardInfoScrollMax=0; // (limited and set by the renderer)
 	char[4] wizardPreview=0; // wizard shown in the canvas swiz of the forms rost and newc (0: none)
@@ -303,6 +306,7 @@ struct RenderInfo(B){
 			case "fvrp": return &audioDevices;
 			case "tsor": return &savedWizards;
 			case "pmcc": return &campaigns;
+			case "mags","magl": return &savedGames;
 			default: return null;
 		}
 	}
@@ -6611,7 +6615,7 @@ struct Renderer(B){
 					auto texture=part.texture;
 					if(sacElement.type==ElementType.picture&&elements[elementIndex].picture!="\0\0\0\0"){
 						auto tag=elements[elementIndex].picture;
-						auto picture=tag=="PREV"?SacFormPicture!B.mapPreview(info.lobbyMapFilename): // (map of the lobby, map chosen in the game settings)
+						auto picture=tag=="SAVE"?info.savedGamePicture:tag=="PREV"?SacFormPicture!B.mapPreview(info.lobbyMapFilename): // (map of the lobby, map chosen in the game settings)
 							tag=="PRVS"?SacFormPicture!B.mapPreview(info.formList(sacForm.tag)?info.formList(sacForm.tag).selected:null):SacFormPicture!B.get(tag);
 						if(picture)
 							texture=picture;
@@ -6779,6 +6783,7 @@ struct Renderer(B){
 		if(sacForm.tag=="fniG") renderTextBoxLines(sacForm,"tslp",info.internetGamePlayers.data,info,rc); // Internet: players of a game
 		if(sacForm.tag=="p1_g") renderTextBoxLines(sacForm,"ipam",info.scenarioMapInfo.data,info,rc); // scenario screen: the chosen map
 		if(sacForm.tag=="tsor") renderTextBoxLines(sacForm,"fnic",info.savedWizardInfo.data,info,rc,&info.savedWizardInfoScroll,&info.savedWizardInfoScrollMax); // saved wizard
+		if(sacForm.tag.among("mags","magl")) renderTextBoxLines(sacForm,"csed",info.savedGameInfo.data,info,rc); // saved game
 		if(sacForm.tag=="tsor"||sacForm.tag=="cwen") renderWizardPreview(sacForm,info,rc);
 		if(sacForm.tag=="stpo"&&info.optionsAudioDeviceShown) renderTextBoxLines(sacForm,"vorp",info.optionsAudioDevice,info,rc); // Options, sound: device
 		if(sacForm.tag=="jbom"){ // mission objectives
@@ -7100,7 +7105,7 @@ struct Renderer(B){
 	}
 	// game settings form: the maps that the host can choose, in the textbox spam (below its title, as the game configuration)
 	// textboxes that show the list of maps (game settings, scenario screen), or another list in the same way (Options: OpenAL devices)
-	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"||id=="tsor"||id=="pmac"; }
+	static bool isListElement(char[4] id){ return id=="spam"||id=="vrps"||id=="tsor"||id=="pmac"||id=="tsil"; }
 	static bool gameSettingsMapBox(SacForm!B sacForm,out Vector2f position,out Vector2f size){ // (area of the text, relative to the form)
 		foreach(ref sacElement;sacForm.sacElements){
 			if(sacElement.type==ElementType.form||!isListElement(sacElement.id)) continue; // (the form rost has the same id as its list)

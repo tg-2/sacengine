@@ -1345,6 +1345,9 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	import playerview: PlayerViews;
 	auto views=recording.views?recording.views:new PlayerViews();
 	views.write((scope ubyte[] part){ sink(part); });
+	bool hasStart=!!recording.start;
+	serialize!sink(hasStart);
+	if(hasStart) serialize!sink(recording.start);
 }
 void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	auto mapName=recording.mapName;
@@ -1414,6 +1417,11 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		import playerview: PlayerViews;
 		recording.views=new PlayerViews();
 		recording.views.read(data);
+	}
+	if(data.length){
+		bool hasStart;
+		deserialize(hasStart,ObjectState!B.init,data);
+		if(hasStart) recording.start=deserializeObjectState!B(map,sides,proximity,pathFinder,triggers,data);
 	}
 }
 

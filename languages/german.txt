@@ -96,6 +96,10 @@ This is given by the mission of the campaign. = Das ist durch die Mission der Ka
 Campaign = Kampagne
 Waiting for the next mission... = Warten auf die nächste Mission...
 
+# Save Game and Load Game (below the description of a saved game)
+Saved with another version. = Mit einer anderen Version gespeichert.
+Can only be loaded from the main menu. = Kann nur vom Hauptmenü aus geladen werden.
+
 # Keyboard options: commands that the original has no name for (a number follows after #)
 Quick Save = Schnellspeichern
 Quick Load = Schnellladen

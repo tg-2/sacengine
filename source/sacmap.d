@@ -694,6 +694,7 @@ final class SacMap(B){
 	string path;
 	string mapFolder;
 	uint crc32;
+	float originalHeight=0.0f; // (height 0 here is this height in the original)
 
 	Levl levl;
 	Envi envi;
@@ -768,6 +769,7 @@ final class SacMap(B){
 		auto minHeight=float.infinity;
 		foreach(j,h;hmap.heights) foreach(i,x;h) if(!edges[j][i]) minHeight=min(minHeight,x);
 		if(minHeight!=float.infinity){
+			originalHeight=minHeight;
 			foreach(h;hmap.heights) foreach(ref x;h) x-=minHeight;
 			// Marker heights use the same world origin as the normalized terrain.
 			// Keep authored elevation (and MarkerAtHeight offsets) relative to that origin.
