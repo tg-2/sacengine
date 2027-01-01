@@ -951,6 +951,7 @@ int run(string[] args){
 			savedGameOptions.playbackFilename="";
 			savedGameOptions.quickContinue=true;
 			savedGameOptions.slot=info.slot;
+			savedGameOptions.slotGiven=true; // (not by the name of the player)
 			savedGameOptions.observer=false;
 			savedGameOptions.host=false;
 			savedGameOptions.joinIP="";

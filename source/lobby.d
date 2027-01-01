@@ -1240,13 +1240,28 @@ class Lobby(B){
 		pathFinder=toContinue.pathFinder;
 		triggers=toContinue.triggers;
 		options.mapHash=map.crc32;
-		if(slot!=-1&&!options.slotGiven&&!lobbyShown(options)){ // (the lobby finds the slot itself, see continuedSeatOf)
-			bool isOwn(int i){
+		if(slot!=-1&&!options.slotGiven&&!lobbyShown(options)){ // (the lobby finds the slot itself, see updateOriginalPlayers)
+			static struct Seat{ int side=-1; bool human=false; string name; }
+			auto seats=new Seat[](options.numSlots);
+			foreach(i,ref seat;seats){
 				auto info=&toContinue.gameInit.slots[i];
-				if(info.sideType!=SideType.human||info.wizardIndex==-1&&info.mapSide==-1) return false; // (or no wizard in this slot)
-				string name=0<=info.wizardIndex&&info.wizardIndex<toContinue.gameInit.wizards.length?toContinue.gameInit.wizards[info.wizardIndex].name:null;
-				return (name.length?name:info.mapName)==options.name;
+				seat=Seat(info.mapSide,info.sideType==SideType.human,info.mapName);
+				if(0<=info.wizardIndex&&info.wizardIndex<toContinue.gameInit.wizards.length){
+					auto wizard=&toContinue.gameInit.wizards[info.wizardIndex];
+					seat.side=wizard.side;
+					if(wizard.name.length) seat.name=wizard.name;
+				}
 			}
+			// (the recording can be from a continued game, where players took other wizards, see takeContinuedSeats)
+			foreach(ref commands;toContinue.commands.data) foreach(ref command;commands.data){
+				if(!command.type.among(CommandType.setSideType,CommandType.setWizardName)) continue;
+				foreach(ref seat;seats){
+					if(seat.side==-1||seat.side!=command.side) continue;
+					if(command.type==CommandType.setWizardName) seat.name=command.chatMessage.content.title.data.idup;
+					else if(command.sideType==SideType.human) seat.human=true; // (a computer player may only replace a player who has dropped)
+				}
+			}
+			bool isOwn(int i){ return seats[i].side!=-1&&seats[i].human&&seats[i].name==options.name; } // (-1: no wizard in this slot)
 			auto own=iota(options.numSlots).filter!isOwn;
 			if(!own.empty) slot=own.front;
 			else writeln("continue: no player '",options.name,"' in the recording, using slot ",slot," (see --name and --slot)");
