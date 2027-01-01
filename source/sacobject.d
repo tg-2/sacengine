@@ -4899,15 +4899,24 @@ final class SacCommandCone(B){
 	}
 }
 
-struct SacHighlightStar(B){
-	B.Texture texture;
-	static B.Texture loadTexture(){
-		return B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/rayz.TXTR"));
-	}
-	B.Material material;
-	B.Mesh mesh;
-	static B.Mesh createMesh(){
-		return makeCrystalMesh!B(24, 4.0f, 16.0f, 4, true);
+struct SacBeacon(B){ // (see beaconvisuals.d)
+	B.Material beamMaterial,rayMaterial; // additive ("ttex" and "tray" of "@bec"); the rays are drawn with SacReviveRays.ray
+	static B.Texture loadBeamTexture(){ return B.makeTexture(loadTXTR("extracted/charlie/Bloo.WAD!/Misc.FLDR/txtr.FLDR/beac.TXTR")); }
+	static B.Texture loadRayTexture(){ return B.makeTexture(loadTXTR("extracted/main/MAIN.WAD!/bits.FLDR/rayz.TXTR")); }
+	B.Mesh beam;
+	static B.Mesh createBeam(){ // (see BeaconBeamBackend)
+		enum numSegments=32, inset=0.5f/64;
+		auto mesh=B.makeMesh(2*(numSegments+1),2*numSegments);
+		foreach(i;0..2) foreach(j;0..numSegments+1){
+			auto φ=2.0f*pi!float*j/numSegments;
+			auto vertex=i*(numSegments+1)+j;
+			mesh.vertices[vertex]=Vector3f(-sin(φ),cos(φ),float(i));
+			mesh.texcoords[vertex]=Vector2f(float(j)/numSegments,i?inset:1.0f-inset);
+		}
+		SacRitual!B.gridFaces(mesh.indices,0,1,numSegments);
+		mesh.normals[]=Vector3f(0.0f,0.0f,0.0f);
+		B.finalizeMesh(mesh);
+		return mesh;
 	}
 }
 

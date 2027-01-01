@@ -75,21 +75,15 @@ float reviveRayScale(int frame){
 	if(frame<=reviveRayStopFrame) return max(0.0f,min(1.0f,float(frame)/reviveRayFadeFrames));
 	return max(0.0f,1.0f-float(frame-reviveRayStopFrame)/reviveRayFadeFrames);
 }
-// a ray has three fins (length 1) around the z axis: one matrix at the center of the creature, one at the distance
-// radius and one at the end
-bool reviveRayPose(ref Matrix4f[3] pose,uint seed,int index,int frame,Vector3f center,Vector3f size){
-	auto scale=reviveRayScale(frame);
-	if(scale<=0.0f) return false;
-	auto radius=0.3f*size.length;
-	auto minLength=radius+max(0.5f,min(0.5f*radius,5.0f)), maxLength=radius+max(1.0f,min(2.0f*radius,10.0f));
-	auto turnSpeed=VisualRandom(seed,0x7370).uniform(0.010472f,0.02618f);
-	auto random=VisualRandom(seed,index,0x7261);
+// Ray (SPIKERAYS, drawing 0x16026330): three fins (length 1) around the z axis, one matrix at the center, one at the
+// distance radius and one at the end. turn: rotation around the vertical axis
+void spikeRayPose(ref Matrix4f[3] pose,VisualRandom random,int frame,float turn,Vector3f center,float radius,float width,float minLength,float maxLength,float scale){
 	auto phase=random.uniform(0.0f,2.0f*pi!float), speed=random.uniform(0.02618f,0.10472f);
 	// (three uniform angles, so there are more rays that point up and down)
-	auto a=random.uniform(0.0f,2.0f*pi!float), b=random.uniform(0.0f,2.0f*pi!float)+turnSpeed*frame, c=random.uniform(0.0f,2.0f*pi!float);
+	auto a=random.uniform(0.0f,2.0f*pi!float), b=random.uniform(0.0f,2.0f*pi!float)+turn, c=random.uniform(0.0f,2.0f*pi!float);
 	auto direction=Vector3f(-sin(b)*cos(a),cos(b)*cos(a),sin(a));
 	auto side=Vector3f(cos(b),sin(b),0.0f), up=cross(side,direction);
-	auto width=0.5f*radius*scale;
+	width*=scale;
 	auto x=width*(cos(c)*side+sin(c)*up), y=width*(cos(c)*up-sin(c)*side);
 	auto length=minLength+(maxLength-minLength)*0.5f*(1.0f+sin(phase-speed*frame));
 	foreach(i,ref matrix;pose){
@@ -100,5 +94,13 @@ bool reviveRayPose(ref Matrix4f[3] pose,uint seed,int index,int frame,Vector3f c
 		matrix.a13=direction.x, matrix.a23=direction.y, matrix.a33=direction.z;
 		matrix.a14=position.x, matrix.a24=position.y, matrix.a34=position.z;
 	}
+}
+bool reviveRayPose(ref Matrix4f[3] pose,uint seed,int index,int frame,Vector3f center,Vector3f size){
+	auto scale=reviveRayScale(frame);
+	if(scale<=0.0f) return false;
+	auto radius=0.3f*size.length;
+	auto minLength=radius+max(0.5f,min(0.5f*radius,5.0f)), maxLength=radius+max(1.0f,min(2.0f*radius,10.0f));
+	auto turnSpeed=VisualRandom(seed,0x7370).uniform(0.010472f,0.02618f);
+	spikeRayPose(pose,VisualRandom(seed,index,0x7261),frame,turnSpeed*frame,center,radius,0.5f*radius,minLength,maxLength,scale);
 	return true;
 }

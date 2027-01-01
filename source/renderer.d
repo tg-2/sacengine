@@ -26,6 +26,7 @@ import util;
 import menutunnel: MenuTunnel;
 import replaylist: replaysFormTag;
 import ritualvisuals, animatedeadvisuals;
+import beaconvisuals;
 import smk;
 import core.time: MonoTime;
 
@@ -643,16 +644,20 @@ struct Renderer(B){
 	}
 	SacWrath!B wrath;
 	SacCommandCone!B sacCommandCone;
-	SacHighlightStar!B highlightStar;
-	SacHighlightStar!B createHighlightStar(){
-		auto texture=typeof(return).loadTexture();
-		auto mat=B.makeMaterial(B.shadelessMaterialBackend);
-		mat.depthWrite=false;
-		mat.blending=B.Blending.Additive;
-		mat.energy=20.0f;
-		mat.diffuse=texture;
-		auto mesh=typeof(return).createMesh();
-		return SacHighlightStar!B(texture,mat,mesh);
+	SacBeacon!B beacon;
+	SacBeacon!B createBeacon(){
+		auto beamMat=B.makeMaterial(B.beaconBeamMaterialBackend);
+		beamMat.depthWrite=false;
+		beamMat.blending=B.Blending.Additive;
+		beamMat.energy=10.0f;
+		beamMat.diffuse=typeof(return).loadBeamTexture();
+		auto rayMat=B.makeMaterial(B.shadelessBoneMaterialBackend);
+		rayMat.depthWrite=false;
+		rayMat.blending=B.Blending.Additive;
+		rayMat.energy=10.0f;
+		rayMat.transparency=0.5f;
+		rayMat.diffuse=typeof(return).loadRayTexture();
+		return SacBeacon!B(beamMat,rayMat,typeof(return).createBeam());
 	}
 	SacObject!B rock;
 	SacBug!B bug;
@@ -1415,7 +1420,7 @@ struct Renderer(B){
 		import std.traits:EnumMembers;
 		foreach(ptype;EnumMembers!ParticleType) SacParticle!B.get(ptype);
 		sacCommandCone=new SacCommandCone!B();
-		highlightStar=createHighlightStar();
+		beacon=createBeacon();
 		sacDebris=new SacObject!B("extracted/models/MODL.WAD!/bold.MRMC/bold.MRMM");
 		enforce(sacDebris.meshes.length==1);
 		explosion=createExplosion();
@@ -4054,61 +4059,43 @@ struct Renderer(B){
 			}else static if(is(T==Highlights!B)){
 				static if(mode==RenderMode.transparent){
 					if(rc.shadowMode) return;
-					void renderHighlightsForSide(int highlightSide){
-						if(objects.highlights.length<=highlightSide) return;
-						//if(iota(CommandConeColor.max+1).all!(i=>objects.cones[highlightSide][i].empty)) return;
-						if(objects.highlights[highlightSide].length==0) return;
-						self.sacCommandCone.material.bind(rc);
-						B.disableCulling();
-						assert(self.sacCommandCone.material.backend is B.shadelessMaterialBackend);
-						B.shadelessMaterialBackend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
-						B.shadelessMaterialBackend.setColor(Color4f(1.0f,0.75f,0.0f,1.0f));
-						B.shadelessMaterialBackend.setEnergy(1.0f);
-						enum maxLifetime=cast(int)(self.sacCommandCone.lifetime*updateFPS);
-						foreach(ref highlight;objects.highlights[highlightSide].data){
-							if(!highlight.triggerBeacon&&highlightSide!=info.renderSide&&(!state.alliedBeamVision||state.getStance(highlightSide,info.renderSide)!=Stance.ally)) continue;
-							auto position=highlight.position,targetPosition=highlight.targetPosition;
-							auto frame=highlight.frame;
-							auto direction=(targetPosition-position);
-							auto dist=direction.length;
-							direction/=dist;
-							auto mainRotation=rotationBetween(Vector3f(0.0f,0.0f,1.0f),direction);
-							auto rotation=mainRotation*facingQuaternion(2.0f*pi!float*frame/(4*updateFPS));
-							auto fraction=1.0f; // TODO
-							//B.shadelessMaterialBackend.setAlpha(1.0f); // TODO
-							auto vertScaling=dist/sacCommandCone.height;
-							auto horzScaling=highlight.scale*highlight.width/(2.0f*sacCommandCone.radius);
-							auto scaling=Vector3f(horzScaling,horzScaling,0.98f*vertScaling);
-							B.shadelessMaterialBackend.bindDiffuse(self.sacCommandCone.texture);
-							B.shadelessMaterialBackend.setTransformationScaled(position, rotation, scaling, rc);
-							self.sacCommandCone.mesh.render(rc);
-							enum numShells=8;
-							enum scalingFactor=0.95f;
-							foreach(k;0..numShells){
-								horzScaling*=scalingFactor;
-								rotation=mainRotation*facingQuaternion((k&1?-1.0f:1.0f)*2.0f*pi!float*fraction*(k+1));
-								scaling=Vector3f(horzScaling,horzScaling,vertScaling*(0.98f+0.01f*sqrt(1.0f-(1.0f-(k+1.0f)/numShells)^^2)));
-								if(k+1==numShells) B.shadelessMaterialBackend.bindDiffuse(self.whiteTexture);
-								B.shadelessMaterialBackend.setTransformationScaled(position, rotation, scaling, rc);
-								self.sacCommandCone.mesh.render(rc);
+					// original: 0x453b70 (beam), 0x453e90 (star)
+					void eachVisible(scope void delegate(ref Highlight!B) dg){
+						foreach(side;0..to!int(objects.highlights.length)){
+							foreach(ref highlight;objects.highlights[side].data){
+								if(highlight.scale<=0.0f) continue;
+								if(!highlight.triggerBeacon&&side!=info.renderSide&&(!state.alliedBeamVision||state.getStance(side,info.renderSide)!=Stance.ally)) continue;
+								dg(highlight);
 							}
 						}
-						self.sacCommandCone.material.unbind(rc);
-						auto material=self.highlightStar.material;
-						material.bind(rc);
-						foreach(ref highlight;objects.highlights[highlightSide].data){
-							if(!highlight.triggerBeacon&&highlightSide!=info.renderSide&&(!state.alliedBeamVision||state.getStance(highlightSide,info.renderSide)!=Stance.ally)) continue;
-							auto position=highlight.position;
-							auto rotation=highlight.rotation;
-							auto mesh=self.highlightStar.mesh;
-							material.backend.setTransformation(position,rotation,rc);
-							mesh.render(rc);
-						}
-						B.enableCulling();
-						material.unbind(rc);
 					}
-					foreach(side;0..to!int(objects.highlights.length))
-						renderHighlightsForSide(side);
+					bool any=false;
+					eachVisible((ref highlight){ any=true; });
+					if(!any) return;
+					self.beacon.beamMaterial.bind(rc);
+					B.disableCulling();
+					B.beaconBeamMaterialBackend.setInformation(Vector4f(0.0f,0.0f,0.0f,0.0f));
+					eachVisible((ref highlight){
+						auto source=beaconSource(highlight.targetPosition), rotation=beaconRotation(highlight.frame);
+						auto radius=highlight.scale*beaconRadius(highlight.width/Highlight!B.relativeWidth);
+						B.beaconBeamMaterialBackend.setAlpha(highlight.scale);
+						B.beaconBeamMaterialBackend.setTransformation(source,rotation,rc);
+						B.setBeaconBeam(beaconSourceRadius*radius,radius,beaconLength,beaconFacing(source,rotation,info.camera.position));
+						self.beacon.beam.render(rc);
+					});
+					B.enableCulling();
+					self.beacon.beamMaterial.unbind(rc);
+					auto bones=&self.boneBatch;
+					eachVisible((ref highlight){
+						auto seed=highlight.visualSeed;
+						auto model=modelTransformation(beaconSource(highlight.targetPosition),beaconStarRotation(seed,highlight.frame));
+						foreach(k;0..numBeaconRays){
+							Matrix4f[3] pose;
+							beaconRayPose(pose,seed,k,highlight.frame,highlight.scale);
+							bones.add(self.reviveRays.ray,model,pose[],Vector4f(0.0f,0.0f,0.0f,0.0f));
+						}
+					});
+					bones.flush(self.beacon.rayMaterial,rc,false);
 				}
 			}else static assert(0);
 		}
