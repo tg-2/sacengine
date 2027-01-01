@@ -10,6 +10,8 @@
 //   frames that are needed for the blocks before that) are simulated step by step. So backwards play needs about two to three steps
 //   per frame, all the time, instead of many at once. From denseSpeed on, not every frame is shown, and the key frames just
 //   before the current frame are used directly.
+// - Buffering: while there is time, a copy simulates the frames that were not reached yet and leaves key frames, so that seeking is
+//   fast there too. The bar shows which parts are ready.
 // Nothing here changes what is simulated: the states are the same as when the replay is played from its start.
 
 module replaycontrol;
@@ -84,6 +86,7 @@ final class ReplayControl(B){
 			foreach(stored;playback.core.data)
 				if(stored.frame<=frame&&(!best||best.frame<stored.frame)) best=stored;
 		if(best&&(frame<currentFrame||currentFrame<best.frame)) show(best);
+		seekStart=currentFrame;
 	}
 	bool useStoredStates=false; // states in the recording, usually the last one (--quick-continue)
 	void seekBy(int frames){ seek(targetFrame+frames); }
@@ -120,6 +123,7 @@ final class ReplayControl(B){
 			numJumps++;
 			return;
 		}
+		scope(exit) if(!backwards_||paused_) buffer(MonoTime.currTime+(paused_||held?pausedBufferTime:min(max(minBufferTime,otherTime/6),maxBufferTime)));
 		if(paused_||held) return;
 		auto next=position+velocity*dt.total!"hnsecs"*1e-7*updateFPS;
 		if(!backwards_){
@@ -246,6 +250,48 @@ final class ReplayControl(B){
 			coarse*=2;
 		}
 	}
+
+	// ---- buffering ----
+
+	private ObjectState!B ahead; // simulates the key frames that are missing, from the current frame on and then from the start
+	private enum pausedBufferTime=12.msecs, minBufferTime=4.msecs, maxBufferTime=15.msecs; // (for each rendered frame)
+	private bool isBuffered(int i){ return !!keyFrameAt(i*coarse); }
+	private int firstMissing(int from,int to){ // (-1: none)
+		foreach(i;from..to) if(!isBuffered(i)) return i;
+		return -1;
+	}
+	private void buffer(MonoTime deadline){
+		while(MonoTime.currTime<deadline){
+			auto first=currentFrame/coarse, last=lastFrame/coarse;
+			auto i=firstMissing(first+1,last+1);
+			if(i==-1) i=firstMissing(0,first+1);
+			if(i==-1) return;
+			auto frame=i*coarse;
+			auto j=keyFrameBefore(frame);
+			if(j==-1) return; // (the replay does not start at frame 0)
+			if(!ahead) ahead=copyOf(keyFrames[j]);
+			else if(ahead.frame<keyFrames[j].frame||frame<=ahead.frame) ahead.copyFrom(keyFrames[j]);
+			while(ahead.frame<frame){
+				if(MonoTime.currTime>deadline) return;
+				stepState(ahead);
+			}
+			if(!isBuffered(i)) return; // (the interval has changed)
+		}
+	}
+	// the parts of the replay that can be reached quickly (start and end), returns their number
+	int bufferedParts(int[2][] parts){
+		int numParts=0;
+		foreach(i;0..lastFrame/coarse+1){
+			if(!isBuffered(i)) continue;
+			auto start=i*coarse, end=min(start+coarse,lastFrame);
+			if(numParts&&parts[numParts-1][1]==start) parts[numParts-1][1]=end;
+			else if(numParts<parts.length) parts[numParts++]=[start,end];
+		}
+		return numParts;
+	}
+	// how much of the way to the target of a seek is done
+	private int seekStart;
+	float seekProgress(){ return seeking&&seekStart<seekTarget?clamp(float(currentFrame-seekStart)/(seekTarget-seekStart),0.0f,1.0f):1.0f; }
 
 	// ---- backwards ----
 

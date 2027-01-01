@@ -186,6 +186,9 @@ struct ReplayBar{
 	bool paused,backwards;
 	float speed=1.0f;
 	ReplayButton hovered;
+	int numBuffered=0;
+	int[2][32] buffered; // (start and end of the parts that can be reached quickly, see ReplayControl.bufferedParts)
+	float seekProgress=1.0f;
 
 	// layout in units of the HUD scaling, relative to the top left corner
 	enum width=300, height=30;
@@ -5723,12 +5726,15 @@ struct Renderer(B){
 				B.colorHUDMaterialBackend.setTransformationScaled(Vector3f(origin.x+scaling*x,origin.y+scaling*y,0.0f),Quaternionf.identity(),Vector3f(scaling*width,scaling*height,0.0f),rc);
 				quad.render(rc);
 			}
-			auto black=Color4f(0.0f,0.0f,0.0f,0.68f), grey=Color4f(1.0f,1.0f,1.0f,0.25f), white=Color4f(1.0f,1.0f,1.0f,1.0f), gold=Color4f(1.0f,0.8f,0.3f,1.0f);
+			auto black=Color4f(0.0f,0.0f,0.0f,0.68f), grey=Color4f(1.0f,1.0f,1.0f,0.25f), white=Color4f(1.0f,1.0f,1.0f,1.0f), gold=Color4f(1.0f,0.8f,0.3f,1.0f), blue=Color4f(0.35f,0.6f,0.9f,0.75f);
 			B.colorHUDMaterialBackend.setColor(black);
 			rectangle(0,0,Bar.width,Bar.height);
 			B.colorHUDMaterialBackend.setColor(grey);
 			rectangle(Bar.timelineLeft,Bar.timelineTop,Bar.timelineWidth,Bar.timelineHeight);
 			float progress(int frame){ return bar.lastFrame?float(frame)/bar.lastFrame:0.0f; }
+			B.colorHUDMaterialBackend.setColor(blue);
+			foreach(ref part;bar.buffered[0..bar.numBuffered])
+				rectangle(Bar.timelineLeft+progress(part[0])*Bar.timelineWidth,Bar.timelineTop,(progress(part[1])-progress(part[0]))*Bar.timelineWidth,Bar.timelineHeight);
 			B.colorHUDMaterialBackend.setColor(gold);
 			rectangle(Bar.timelineLeft,Bar.timelineTop,progress(bar.shownFrame)*Bar.timelineWidth,Bar.timelineHeight);
 			B.colorHUDMaterialBackend.setColor(white);
@@ -5772,7 +5778,8 @@ struct Renderer(B){
 			char[32] buffer;
 			static int minutes(int frame){ return frame/(60*updateFPS); }
 			static int seconds(int frame){ return frame/updateFPS%60; }
-			text(sformat(buffer[],"%d:%02d / %d:%02d",minutes(bar.frame),seconds(bar.frame),minutes(bar.lastFrame),seconds(bar.lastFrame)),Bar.timelineLeft,0.0f);
+			if(bar.seekProgress<1.0f) text(translated("Buffering... %s%",cast(int)(100.0f*bar.seekProgress)),Bar.timelineLeft,0.0f);
+			else text(sformat(buffer[],"%d:%02d / %d:%02d",minutes(bar.frame),seconds(bar.frame),minutes(bar.lastFrame),seconds(bar.lastFrame)),Bar.timelineLeft,0.0f);
 			auto speed=bar.backwards?-bar.speed:bar.speed;
 			text(sformat(buffer[],"%gx",speed),Bar.slowerLeft+Bar.buttonWidth+0.5f*Bar.speedWidth,0.5f);
 			text(sformat(buffer[],"%d",bar.frame),Bar.width-Bar.timelineLeft,1.0f);

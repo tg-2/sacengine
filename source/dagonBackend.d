@@ -5707,6 +5707,8 @@ final class SacScene: Scene{
 		bar.paused=replay.paused;
 		bar.backwards=replay.backwards;
 		bar.speed=replay.speed;
+		bar.numBuffered=replay.bufferedParts(bar.buffered[]);
+		bar.seekProgress=replay.seekProgress;
 		bar.hovered=mouse.visible&&!mouse.menuMode&&!replay.held?bar.buttonAt(replayBarMousePosition()):ReplayButton.none;
 	}
 	// The keys are only used in replays, the ones of observers (1-0, B, K, L, M, N, movement) stay. The buttons can be used when the

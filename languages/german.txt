@@ -234,6 +234,7 @@ Replaced the preset %s (the settings without the map). = Vorlage %s ersetzt (Ein
 There is no preset named %s. /preset: list of presets. = Es gibt keine Vorlage namens %s. /preset: Liste der Vorlagen.
 Only the host can load a preset. = Nur der Spielleiter kann eine Vorlage laden.
 Unknown command in the preset: %s = Unbekannter Befehl in der Vorlage: %s
+Buffering... %s% = Wird berechnet... %s%
 10 seconds back (Page Up, with Shift one minute) = 10 Sekunden zurück (Bild auf, mit Umschalt eine Minute)
 Play backwards (R) = Rückwärts abspielen (R)
 Pause (Space; , and . show single frames) = Pause (Leertaste; , und . zeigen einzelne Bilder)
