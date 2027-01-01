@@ -224,6 +224,7 @@ struct Options{
 	bool replayBar=true; // position, speed and buttons of a replay on the screen (H hides and shows them, see replaycontrol.d)
 	bool replayLag=false; // replays show the game as the player who is watched saw it, with the commands of the others arriving late (see lagreplay.d)
 	string continueFilename="";
+	bool anySlot=false; // lobby of a continued game: everyone may take any slot, not only the one of this player in the recording (--any-slot)
 	int continueFrame=int.min;
 	bool slotGiven=false; // --slot: a continued local game does not look for the slot by the name of the player
 	bool quickContinue=true;
@@ -251,6 +252,7 @@ struct Settings{
 	string name="";
 	bool observer=false;
 	bool observerChat=true;
+	string publicKey=""; // (network games) identifies the player, see secure.identityProof: the host only keeps it if the player has the secret key
 	bool serverReplays=true; // whether a dedicated server may save the recordings of games in which this player plays
 	bool observerMinimap=false;
 	int slot=-1;

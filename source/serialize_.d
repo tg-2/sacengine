@@ -1325,6 +1325,9 @@ void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==Rec
 
 void serialize(alias sink,B)(Recording!B.Desynch desynch){ serializeStruct!sink(desynch); }
 
+void serialize(alias sink)(RecordedPlayer player){ serializeStruct!sink(player); }
+void deserialize(T,R,B)(ref T result,ObjectState!B state,ref R data)if(is(T==RecordedPlayer)){ deserializeStruct(result,state,data); }
+
 void serialize(alias sink,B)(Recording!B recording)in{
 	assert(recording.finalized);
 }do{
@@ -1354,6 +1357,7 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	import lagreplay: CommandArrivals;
 	auto arrivals=recording.arrivals?recording.arrivals:new CommandArrivals();
 	arrivals.write((scope ubyte[] part){ sink(part); });
+	serialize!sink(recording.players);
 }
 string recordingMapFile(string mapName,uint crc32){ // (the map of a recording can have been saved with its hash in the name)
 	version(Windows){}else mapName=mapName.replace("\\","/"); // hack
@@ -1436,6 +1440,7 @@ void deserialize(T,R)(T recording,ref R data)if(is(T==Recording!B,B)){
 		recording.arrivals=new CommandArrivals();
 		recording.arrivals.read(data);
 	}
+	if(data.length) deserialize(recording.players,ObjectState!B.init,data);
 }
 
 

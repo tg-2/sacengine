@@ -497,6 +497,20 @@ final class Controller(B){
 		foreach(ref p;network.players.data) if(p.slot!=-1&&state.slots[p.slot].controlledSide==side) p.lost=true;
 	}
 
+	RecordedPlayer[] players; // (by slot: who plays, for recordings)
+	private int nextPlayersFrame=0;
+	private void updatePlayers(){
+		auto frame=state.currentFrame;
+		if(frame<nextPlayersFrame&&nextPlayersFrame-frame<=updateFPS) return;
+		nextPlayersFrame=frame+updateFPS;
+		if(players.length<state.slots.length) players.length=state.slots.length;
+		if(network) foreach(ref player;network.players.data){
+			if(player.slot<0||player.slot>=players.length||!player.wantsToControlState) continue;
+			auto recorded=RecordedPlayer(player.settings.name,player.settings.publicKey);
+			if(players[player.slot]!=recorded) players[player.slot]=recorded;
+		}
+		if(recording&&recording.players!=players) recording.players=players.dup;
+	}
 	// --bot-on-drop: a bot plays for players who have dropped, until they have rejoined and received the state of the game.
 	// It is a part of the game state, therefore the host tells everybody with a command in which frame it starts and ends
 	private void updateBotsOnDrop()in{
@@ -764,6 +778,7 @@ final class Controller(B){
 			waitingOnNetwork=false;
 			unpause();
 		}
+		if(!playback) updatePlayers();
 		playAudio=oldPlayAudio;
 		if(replay){
 			addPlaybackChatMessages();

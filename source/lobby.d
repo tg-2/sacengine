@@ -126,6 +126,7 @@ struct LobbySettings{
 	bool observers=true; // (players may observe the game)
 	bool observerChat=true; // (observers may chat in the game)
 	bool saveReplay=false; // (games on a dedicated server: it saves a recording, unless a player declines, see LobbyData.replayDeclined)
+	bool anySlot=false; // (continued game: everyone may take the slot of any player of the recording)
 	bool customSpellbooks=true; // (players may bring their own spellbook, otherwise they get a random god)
 	float botDamageFactor=1.0f; // (computer players)
 	float friendlyDamageFactor=0.5f; // (damage dealt to allies)
@@ -155,6 +156,7 @@ struct LobbySettings{
 		gibChance=options.gibChance;
 		observerChat=options.observerChat;
 		saveReplay=options.saveReplay;
+		anySlot=options.anySlot;
 	}
 	// settings that the host may choose (others stay as they are), with values in range
 	LobbySettings changedTo(ref const LobbySettings settings)const{
@@ -182,6 +184,7 @@ struct LobbySettings{
 		result.observers=settings.observers;
 		result.observerChat=settings.observerChat;
 		result.saveReplay=settings.saveReplay;
+		result.anySlot=settings.anySlot;
 		result.customSpellbooks=settings.customSpellbooks;
 		if(!isNaN(settings.botDamageFactor)) result.botDamageFactor=clamp(settings.botDamageFactor,0.5f,2.0f); // (as the original)
 		if(!isNaN(settings.friendlyDamageFactor)) result.friendlyDamageFactor=clamp(settings.friendlyDamageFactor,0.0f,1.0f); // (as the original)
@@ -203,6 +206,7 @@ struct LobbySettings{
 		observers=settings.observers;
 		observerChat=settings.observerChat;
 		saveReplay=settings.saveReplay;
+		anySlot=settings.anySlot;
 	}
 	bool sameGame(ref const LobbySettings settings)const{ // (only those are different)
 		LobbySettings result=this;
@@ -268,10 +272,20 @@ struct LobbyData{
 	// the recording, whoever has the slot plays it from now on. Open slots wait for the player who had the wizard (shown in the slot),
 	// nobody plays wizards in closed slots, and the slots of wizards who are out of the game are locked
 	int continuedFrame=-1;
+	// by slot of the game (only if it is continued): the name of its player in the recording, and the player in the lobby who is the same
+	// one (-1: not here, unidentified: the recording does not say who it was). Players only take their own slot, unless the host moves
+	// them or allows more (LobbySettings.anySlot)
+	Array!(Array!char) originalNames;
+	Array!int originalPlayers;
+	enum unidentified=-2;
 	enum chatMessageLimit=512;
 
 	bool campaign()const{ return campaignSides.length!=0; }
 	bool continued()const{ return continuedFrame!=-1; }
+	bool mayTake(int player,size_t slot)const{ // (continued game)
+		if(slot>=min(gameSlots,slots.length,originalPlayers.length)||locked(slot)) return false;
+		return settings.anySlot||originalPlayers[slot].among(player,unidentified);
+	}
 	bool campaignComputer(size_t slot)const{ return campaign&&0<slot&&slot<min(gameSlots,slots.length)&&slots[slot].type==LobbySlotType.computer; }
 
 	int slotOf(int player)const{
@@ -290,7 +304,7 @@ struct LobbyData{
 			foreach(i;gameSlots..slots.length){
 				if(slots[i].type!=LobbySlotType.human) continue;
 				foreach(j;0..min(gameSlots,slots.length)){
-					if(slots[j].type!=LobbySlotType.open||locked(j)) continue;
+					if(slots[j].type!=LobbySlotType.open||locked(j)||continued&&!mayTake(slots[i].player,j)) continue;
 					swap(slots[i],slots[j]);
 					break;
 				}
@@ -435,7 +449,9 @@ struct LobbyData{
 				case nextSlotType: if(locked(action.slot)) return false; break;
 				case takeSlot: // (also observers take the wizard of a computer player)
 					if(own==-1||action.slot<0||action.slot>=slots.length||action.slot==own||locked(action.slot)) return false;
-					return host||slots[action.slot].type.among(LobbySlotType.open,LobbySlotType.computer);
+					if(host) return true;
+					if(action.slot>=gameSlots) return slots[action.slot].type==LobbySlotType.open;
+					return slots[action.slot].type.among(LobbySlotType.open,LobbySlotType.computer)&&mayTake(player,action.slot);
 				case swapSlots: if(locked(action.slot)||locked(action.otherSlot)) return false; break;
 				default: break;
 			}
@@ -524,6 +540,7 @@ struct LobbyData{
 				}else if(slot>=gameSlots||locked(slot)){
 					foreach(i;0..min(gameSlots,slots.length)){
 						if(slots[i].type!=LobbySlotType.open&&!campaignComputer(i)||locked(i)) continue;
+						if(continued&&!mayTake(slots[slot].player,i)) continue;
 						swap(slots[slot],slots[i]);
 						break;
 					}
@@ -1080,10 +1097,24 @@ class Lobby(B){
 		state=LobbyState.initialized;
 	}
 
+	// the key that identifies this player to the others and in recordings (the same as for the account on a server). Local games do not
+	// create one
+	private KeyPair loadIdentity(ref Options options,bool create){
+		import std.file: exists;
+		KeyPair identity;
+		options.publicKey=null;
+		try if(create||exists(options.playerKey)){
+			identity=KeyPair.fromFile(options.playerKey);
+			options.publicKey=keyToText(identity.publicKey);
+		}catch(Exception e) stderr.writeln("warning: no key that identifies this player: ",e.msg);
+		return identity;
+	}
+	import secure: KeyPair, keyToText;
 	private void createNetwork(ref Options options)in{
 		assert(!network);
 	}do{
 		network=new Network!B(options);
+		network.identityKey=loadIdentity(options,true).secretKey;
 		auto lobbyOptions=&options; // (those of the game, they outlive the lobby)
 		network.onHostChanged=(){ hostChanged(*lobbyOptions); };
 	}
@@ -1145,6 +1176,7 @@ class Lobby(B){
 			if(result) state=LobbyState.connected;
 			return result;
 		}
+		loadIdentity(options,false);
 		state=LobbyState.offline;
 		return true;
 	}
@@ -1477,6 +1509,11 @@ class Lobby(B){
 			gameState.current.map.makeMeshes(options.enableMapBottom);
 		loadingStep(1,1);
 		loadingYield(true); // (draw the full bar, what follows does not return to the main loop)
+		if(!playback){ // (who plays, for the recording)
+			if(toContinue) controller.players=toContinue.players.dup;
+			controller.players.length=gameState.slots.length;
+			if(!network&&hasSlot) controller.players[slot]=RecordedPlayer(options.name,options.publicKey);
+		}
 		if(toContinue){
 			if(!continuedGameLoaded) gameState.commands=toContinue.commands;
 			if(toContinue.views){ // (the new recording also has what was before)
@@ -1658,6 +1695,8 @@ class Lobby(B){
 				bool continued=data.continued&&!toContinue; // (only the previous host had the recording: a new game on the same map)
 				if(continued){
 					data.continuedFrame=-1;
+					data.originalNames.length=0;
+					data.originalPlayers.length=0;
 					foreach(ref slot;data.slots.data) if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) slot=LobbySlot.init;
 				}
 				import std.path: baseName;
@@ -1769,6 +1808,8 @@ class Lobby(B){
 	static struct ContinuedSeat{ // (by slot of the game)
 		bool available=false; // the wizard is still in the game
 		string name; // of the wizard
+		RecordedPlayer player; // who played it last in the recording (without a name and a key: not known)
+		bool human=false; // (somebody played it, maybe a computer player does at the moment)
 		God god=God.none;
 		int team=-1;
 		SideType sideType=SideType.human;
@@ -1795,6 +1836,9 @@ class Lobby(B){
 			if(!(0<=side&&side<32)) continue;
 			seat.name=getSideName(side,current);
 			seat.sideType=current.sideType(side);
+			if(i<toContinue.players.length) seat.player=toContinue.players[i];
+			seat.human=seat.player!=RecordedPlayer.init||i<gameInit.slots.length&&gameInit.slots[i].sideType==SideType.human;
+			if(seat.human&&!seat.player.name.length) seat.player.name=seat.name; // (older recordings)
 			seat.available=!current.isDefeated(side)&&current.isValidTarget(gameState.slots[i].wizard,TargetType.creature);
 			if(auto wizard=current.getWizardForSide(side)) seat.god=spellbookGod(wizard.spellbook);
 			foreach(j,ref other;continuedSeats[0..i]){
@@ -1821,6 +1865,9 @@ class Lobby(B){
 		data.settings.continueGame(gameInit);
 		foreach(i,ref seat;continuedSeats){
 			data.altars~=seat.available; // (the others are locked)
+			data.originalPlayers~=-1;
+			data.originalNames.length=i+1;
+			data.originalNames[i].assign(seat.human?seat.player.name:seat.name);
 			if(!seat.sideType.isBot) continue;
 			data.slots[i].type=LobbySlotType.computer;
 			data.slots[i].botType=seat.sideType;
@@ -1841,7 +1888,13 @@ class Lobby(B){
 				if(!seat.available&&slot.type!=LobbySlotType.closed) *slot=LobbySlot(LobbySlotType.closed);
 				// the player who had this wizard plays another one: no other wizard gets this name (computer players get a new one,
 				// anyone can join in an open slot)
-				bool taken=seat.available&&data.slots.data.any!((ref other)=>other.type==LobbySlotType.human&&other.name.data==seat.name);
+				if(slot.type==LobbySlotType.open&&data.originalPlayers[i]<0){ // (still waits for its player)
+					if(slot.name.data!=seat.player.name) slot.name.assign(seat.player.name);
+					slot.god=seat.god;
+					slot.team=seat.team;
+					continue;
+				}
+				bool taken=slot.type==LobbySlotType.open||seat.available&&data.slots.data.any!((ref other)=>other.type==LobbySlotType.human&&other.name.data==seat.name);
 				if(!taken){
 					if(slot.name.data!=seat.name) slot.name.assign(seat.name);
 				}else if(slot.type!=LobbySlotType.computer||slot.name.data==seat.name) slot.name.length=0;
@@ -1850,12 +1903,44 @@ class Lobby(B){
 			slot.team=seat.team;
 		}
 	}
-	// slot of the wizard that this player had in the recording, if no other player has it (-1: none)
-	int continuedSeatOf(ref Settings settings){
-		if(!settings.name.length||settings.observer) return -1;
+	// finds out which players of the recording are here: by their keys, which they have proven to have (see Network.challenge), also if
+	// they have another name now. Only if the recording does not have the key of a player, the name has to be enough
+	private void updateOriginalPlayers(ref Options options){
+		if(!data.continued) return;
 		foreach(i,ref seat;continuedSeats)
-			if(seat.available&&seat.name==settings.name&&data.slots[i].type.among(LobbySlotType.open,LobbySlotType.computer)) return to!int(i);
-		return -1;
+			data.originalPlayers[i]=seat.human&&!seat.player.name.length&&!seat.player.publicKey.length?LobbyData.unidentified:-1;
+		void find(int player,ref Settings settings,bool sameName){
+			if(data.originalPlayers.data.canFind(player)) return;
+			foreach(i,ref seat;continuedSeats){
+				if(!seat.available||!seat.human||data.originalPlayers[i]!=-1) continue;
+				if((seat.player.name==settings.name)!=sameName) continue;
+				if(seat.player.publicKey.length?seat.player.publicKey!=settings.publicKey:!sameName) continue;
+				data.originalPlayers[i]=player;
+				return;
+			}
+		}
+		foreach(sameName;only(true,false)){ // (several players can have the same key on one computer)
+			if(!network) find(me,options.settings,sameName);
+			else foreach(i,ref player;network.players.data) if(isConnectedStatus(player.status)) find(to!int(i),player.settings,sameName);
+		}
+	}
+	// players who arrive get their own slot of the recording, others observe until they get one
+	private int addContinuedPlayer(int player,ref Settings settings){
+		auto slot=to!int(data.originalPlayers.data.countUntil(player));
+		if(slot==-1&&settings.name.length&&continuedSeats.any!((ref seat)=>seat.available&&seat.player.publicKey.length&&seat.player.name==settings.name))
+			say(settings.name," has another key than the player with this name in the recording.");
+		bool available(int i){ return !data.locked(i)&&data.slots[i].type.among(LobbySlotType.open,LobbySlotType.computer); }
+		if(slot!=-1&&(settings.observer&&data.settings.observers||!available(slot))) slot=-1;
+		int firstOpen(int from,int to,bool all){
+			foreach(i;from..to) if(data.slots[i].type==LobbySlotType.open&&!data.locked(i)&&(all||data.originalPlayers[i]==LobbyData.unidentified)) return i;
+			return -1;
+		}
+		auto numSlots=to!int(data.slots.length);
+		if(slot==-1&&!settings.observer) slot=firstOpen(0,data.gameSlots,!network); // (local game: nobody else can come)
+		if(slot==-1) slot=firstOpen(data.gameSlots,numSlots,true);
+		if(slot==-1&&(player==me||data.settings.anySlot)) slot=firstOpen(0,data.gameSlots,true); // (no slots for observers)
+		if(slot!=-1) data.slots[slot]=LobbySlot(LobbySlotType.human,player);
+		return slot;
 	}
 	// the game continues with the players of the lobby. Who plays a wizard is a part of the game state, therefore the changes are commands
 	// (also in the new recording). They take one frame, because a resynchronization discards commands that were not applied yet
@@ -1897,7 +1982,8 @@ class Lobby(B){
 		if(!network) return;
 		foreach(i,ref seat;continuedSeats){
 			if(!seat.available||data.slots[i].type!=LobbySlotType.open) continue;
-			network.addAbsentPlayer(to!int(i),data.slots[i].name.data.idup); // (without a name: anyone can take the slot)
+			// (its player is here, but took another slot, or is not known: anyone can take it)
+			network.addAbsentPlayer(to!int(i),data.slots[i].name.data.idup,data.originalPlayers[i]==-1?seat.player.publicKey:null);
 			network.pauseOnDropOnce=true; // (also with --no-pause-on-drop: the game waits for these players)
 		}
 		foreach(i;0..to!int(network.players.length)) network.resetCommitted(i,gameState.committedFrame);
@@ -1926,9 +2012,8 @@ class Lobby(B){
 				return;
 			}
 			if(slot==-1){
-				auto seat=continuedSeatOf(settings);
-				if(seat!=-1) data.slots[seat]=LobbySlot.init; // (also if a computer player has it at the moment)
-				slot=data.addPlayer(player,seat!=-1?seat:settings.slot,settings.observer&&data.settings.observers);
+				slot=data.continued?addContinuedPlayer(player,settings):
+					data.addPlayer(player,settings.slot,settings.observer&&data.settings.observers);
 				if(slot==-1) return; // (no open slot)
 				data.slots[slot].god=lobbyGod(settings);
 				data.slots[slot].team=settings.team;
@@ -1938,6 +2023,7 @@ class Lobby(B){
 			data.slots[slot].ready=ready&&!data.slots[slot].notReady;
 			data.slots[slot].download=download;
 		}
+		updateOriginalPlayers(options);
 		if(network){
 			foreach(i,ref player;network.players.data){
 				import std.math: floor;
@@ -2399,7 +2485,7 @@ class Lobby(B){
 	}
 	// settings that are switched on and off
 	static immutable switchCommands=["/randomaltar","/randomgods","/friendlyfire","/alliedsouls","/alliedvision","/bluesouls","/alwaysgib",
-		"/creatures","/mapsouls","/observers","/observerchat","/spellbooks","/savereplay"];
+		"/creatures","/mapsouls","/observers","/observerchat","/spellbooks","/savereplay","/anyslot"];
 	static bool* switchOf(return ref LobbySettings settings,scope const(char)[] command){ // (null: not a switch)
 		switch(command){
 			case "/randomaltar": return &settings.shuffleSides;
@@ -2415,6 +2501,7 @@ class Lobby(B){
 			case "/observerchat": return &settings.observerChat;
 			case "/spellbooks": return &settings.customSpellbooks;
 			case "/savereplay": return &settings.saveReplay;
+			case "/anyslot": return &settings.anySlot;
 			default: return null;
 		}
 	}

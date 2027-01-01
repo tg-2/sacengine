@@ -17,6 +17,7 @@ enum PartType: uint{
 	commands, // first frame, commands of each frame
 	views, // first frame, what the players saw (see PlayerViews.write)
 	arrivals, // when the commands arrived at each player, the next ones (see CommandArrivals.write; another host sends all again)
+	players, // RecordedPlayer of each slot (the last part counts)
 	// (others are ignored)
 }
 
@@ -42,10 +43,11 @@ struct ReplaySender(B){
 	private bool needsHeader;
 	private MonoTime next;
 	private Array!size_t numArrivals; // (by slot: already sent)
+	private RecordedPlayer[] sentPlayers;
 
 	// to be called each frame while the player hosts a running game of the server. wanted: the host wants a recording and nobody
 	// has declined (only asked at the start of the game). If the game is recorded, the server also asks every new host to continue
-	void step(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals,int hostSince,bool wanted){
+	void step(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals,RecordedPlayer[] players,int hostSince,bool wanted){
 		if(!session.online) return;
 		if(!requested){
 			requested=true;
@@ -61,17 +63,17 @@ struct ReplaySender(B){
 			next=MonoTime.currTime;
 		}
 		if(!active||MonoTime.currTime<next) return;
-		auto complete=sendPart(session,state,views,arrivals);
+		auto complete=sendPart(session,state,views,arrivals,players);
 		next=MonoTime.currTime+(complete?delay:delayBehind);
 	}
 	// the player leaves the game: what is missing until now
-	void finish(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals){
+	void finish(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals,RecordedPlayer[] players){
 		if(!active||!session.online||!state||!state.committed) return;
-		foreach(_;0..10) if(sendPart(session,state,views,arrivals)) break;
+		foreach(_;0..10) if(sendPart(session,state,views,arrivals,players)) break;
 		active=false;
 	}
 	// returns whether nothing is left to send
-	private bool sendPart(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals){
+	private bool sendPart(InternetSession session,GameState!B state,PlayerViews views,CommandArrivals arrivals,RecordedPlayer[] players){
 		auto committed=min(state.committedFrame,to!int(state.commands.length)); // (no more commands for the frames before it)
 		if(nextFrame>=committed) return true;
 		for(auto end=min(nextFrame+maxFrames,committed);;end=nextFrame+(end-nextFrame)/2){
@@ -102,6 +104,12 @@ struct ReplaySender(B){
 				arrivals.write((scope ubyte[] part){ arrivalData~=part; },numArrivals.data,maxArrivals);
 				putPart(data,PartType.arrivals,arrivalData.data);
 			}
+			if(players!=sentPlayers){
+				Array!ubyte playerData;
+				void putPlayers(ubyte[] part){ playerData~=part; }
+				serialize!putPlayers(players);
+				putPart(data,PartType.players,playerData.data);
+			}
 			if(data.length>maxReplayPart&&numFrames>1) continue; // (many commands: fewer frames)
 			session.sendReplay(number,nextFrame,end,data.data);
 			needsHeader=false;
@@ -109,6 +117,7 @@ struct ReplaySender(B){
 				numArrivals.length=arrivals.numSlots;
 				foreach(slot,ref num;numArrivals.data) num=min(num+maxArrivals,arrivals.arrivals(to!int(slot)).length);
 			}
+			sentPlayers=players.dup;
 			nextFrame=end;
 			return nextFrame>=committed;
 		}
@@ -188,6 +197,7 @@ Recording!B loadStreamedRecording(B)(ubyte[] data,string filename){
 				if(!recording.arrivals) recording.arrivals=new CommandArrivals();
 				recording.arrivals.read(content);
 				break;
+			case PartType.players: deserialize(recording.players,ObjectState!B.init,content); break;
 		}
 	}
 	enforce(!!recording.map,"the recording is empty");

@@ -1182,11 +1182,11 @@ int run(string[] args){
 				session.reportGame(activeOptions.map.replace("\\","/").baseName.stripExtension,players,slots,lobby.gameStarting);
 				if(B.controller&&B.controller.hasStarted){
 					auto wanted=lobby.data.settings.saveReplay&&!lobby.data.replayDeclined.length;
-					replaySender.step(session,B.state,B.controller.views,B.controller.arrivals,B.controller.hostSince,wanted);
+					replaySender.step(session,B.state,B.controller.views,B.controller.arrivals,B.controller.players,B.controller.hostSince,wanted);
 				}
 			},
 			leaveInternetGame: (InternetSession session){
-				if(lobby&&lobby.network&&lobby.network.isHost) replaySender.finish(session,B.state,B.controller?B.controller.views:null,B.controller?B.controller.arrivals:null);
+				if(lobby&&lobby.network&&lobby.network.isHost) replaySender.finish(session,B.state,B.controller?B.controller.views:null,B.controller?B.controller.arrivals:null,B.controller?B.controller.players:null);
 				replaySender=ReplaySender!B.init;
 			},
 			// back to the main menu (Cancel in the lobby, the host left, end of the game, Exit): the game is discarded

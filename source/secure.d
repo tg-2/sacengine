@@ -82,6 +82,25 @@ struct KeyPair{
 	}
 }
 
+// A player shows the host of a game that it has the secret key of its public key. The host sends the public key of a new key pair
+// (the challenge), both sides know the secret that is shared by these two key pairs, and the player answers with a hash of it.
+// This tells who the player is, the connection itself is not encrypted: a host could pass the challenge of another host on to a
+// player who joins it at the same time.
+Key identityProof(ref const Key secretKey,ref const Key otherPublicKey,ref const Key challenge,ref const Key publicKey){
+	Key secret;
+	scope(exit) wipe(secret);
+	x25519(secret,secretKey,otherPublicKey);
+	enforce(secret!=Key.init,"invalid key");
+	Key proof;
+	auto blake=Blake2b(Key.length);
+	blake.update(cast(const(ubyte)[])"SacEngine player identity");
+	blake.update(secret[]);
+	blake.update(challenge[]);
+	blake.update(publicKey[]);
+	blake.finish(proof[]);
+	return proof;
+}
+
 final class SecureConnection: ConnectionImpl{
 	ConnectionImpl base;
 	private immutable bool isServer;
