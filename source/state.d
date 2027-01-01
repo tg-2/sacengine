@@ -628,6 +628,20 @@ struct Path{
 		return newTarget;
 	}
 }
+// where a ranged creature goes if it has no clear shot, see goToShotSpot
+struct ShotSpot{
+	Vector3f position;
+	int targetId=0;
+	bool active=false;
+	int lastUse=0;     // frame
+	int nextSearch=0;  // frame, after a search that found nothing
+	mixin Assign;
+	void reset(int targetId=0){
+		active=false;
+		nextSearch=0;
+		this.targetId=targetId;
+	}
+}
 final class DangerGrid{
 	enum int size=256;
 	ubyte[size][size] cells; // spells (paintDangerGrid), cell (x,y) is the point (10x,10y): coord rounds
@@ -900,8 +914,10 @@ class PathFinder(B){
 		auto startId=getComponentId(start,state),endId=getComponentId(end,state);
 		// target on another island or in the void: walk to the closest free cell of the own island instead
 		bool otherComponent=startId!=-1&&startId!=endId;
+		bool inRangeOfOther=false;
+		auto targetCell=nend;
+		auto targetPos=position(targetCell.expand,state);
 		if(otherComponent){
-			auto targetCell=nend;
 			int bestDistance=int.max;
 			foreach(short cx;0..xlen){
 				foreach(short cy;0..ylen){
@@ -915,12 +931,22 @@ class PathFinder(B){
 			}
 		}
 		auto endpos=position(nend.expand,state);
+		// If the target is in range from the own island, go to the first cell in range. (radius is the distance to the target, but
+		// the search would measure it from the cell closest to the target and end too early)
+		auto rangeWithMargin=radius-directWalkDistance;
+		if(otherComponent&&endId!=-1&&rangeWithMargin>0.0f&&(targetPos-endpos).lengthsqr<rangeWithMargin^^2){
+			nend=targetCell;
+			endpos=targetPos;
+			radius=rangeWithMargin;
+			otherComponent=false;
+			inRangeOfOther=true;
+		}
 		if((start-end).lengthsqr<(end-endpos).lengthsqr){
 			path.length=0;
 			unreachable=otherComponent;
 			return true;
 		}
-		auto limit=startId!=-1&&(startId==endId||otherComponent)?4*8160:4*1024;
+		auto limit=startId!=-1&&(startId==endId||otherComponent||inRangeOfOther)?4*8160:4*1024;
 		bool found=cachedSearch(path,nstart,nend,radius,limit,state);
 		unreachable=otherComponent&&found;
 		return true;
@@ -1066,6 +1092,67 @@ class PathFinder(B){
 		}
 		return found;
 	}
+
+	// The closest cell (by walking distance) that isSpot accepts. Cells further away from the target than the start count as
+	// even further away: the creature rather goes around an obstacle than back.
+	// isSpot is expensive (line of fire), so it is asked for at most maxTests cells: all cells close to the start, and every
+	// other one in both directions further away.
+	// Only reads the state, and the result only depends on it: nothing is kept here between two searches.
+	enum spotWindow=32; // cells
+	enum spotMaxTests=160;
+	private float[2*spotWindow+1][2*spotWindow+1] spotDist;
+	private bool[2*spotWindow+1][2*spotWindow+1] spotDone;
+	bool findSpot(scope bool delegate(Vector3f) isSpot,out Vector3f spot,Vector3f start,Vector3f target,bool flying,ObjectState!B state){
+		auto nstart=roundToGrid(start,state);
+		foreach(ref row;spotDist) row[]=float.infinity;
+		foreach(ref row;spotDone) row[]=false;
+		auto startDistance=(position(nstart.expand,state).xy-target.xy).length;
+		heap.clear();
+		scope(exit) heap.clear();
+		heap.push(Entry(0.0f,0.0f,nstart.expand));
+		spotDist[spotWindow][spotWindow]=0.0f;
+		int tests=0;
+		while(!heap.empty()){
+			auto cur=heap.pop();
+			int wx=cur.x-nstart.x+spotWindow, wy=cur.y-nstart.y+spotWindow;
+			if(spotDone[wx][wy]) continue;
+			spotDone[wx][wy]=true;
+			auto pos=position(cur.x,cur.y,state);
+			int dx=abs(cur.x-nstart.x), dy=abs(cur.y-nstart.y);
+			bool close=max(dx,dy)<=3;
+			if((dx||dy)&&(close||!(cur.x&1)&&!(cur.y&1))){
+				if(!flying||unblocked(cur.x,cur.y,state)){ // (a flying creature can cross holes and buildings, but does not stop there)
+					if(max(state.dangerGrid.spellDanger(pos),terrainCost[cur.x][cur.y])<9){ // see retreatFromDanger
+						if(isSpot(pos)){
+							spot=pos;
+							return true;
+						}
+						if(++tests>=spotMaxTests) return false;
+					}
+				}
+			}
+			foreach(nx;max(0,cur.x-1,nstart.x-spotWindow)..min(cur.x+2,cast(int)xlen,nstart.x+spotWindow+1)){
+				foreach(ny;max(0,cur.y-1,nstart.y-spotWindow)..min(cur.y+2,cast(int)ylen,nstart.y+spotWindow+1)){
+					int nwx=nx-nstart.x+spotWindow, nwy=ny-nstart.y+spotWindow;
+					if(spotDone[nwx][nwy]) continue;
+					auto x=cast(short)nx,y=cast(short)ny;
+					auto npos=position(x,y,state);
+					float distance;
+					if(flying) distance=cur.distance+(pos.xy-npos.xy).length;
+					else{
+						auto input=cellInput(x,y,state);
+						if(!input) continue; // blocked
+						distance=cur.distance+(pos-npos).length+5.0f*max(input-1,terrainCost[x][y]); // as in search
+					}
+					auto cost=distance+max(0.0f,(npos.xy-target.xy).length-startDistance);
+					if(cost>=spotDist[nwx][nwy]) continue;
+					spotDist[nwx][nwy]=cost;
+					heap.push(Entry(cost,distance,x,y));
+				}
+			}
+		}
+		return false;
+	}
 }
 
 struct PeasantAI{
@@ -1097,6 +1184,7 @@ struct CreatureAI{
 	PositionPredictor predictor;
 	bool isOnAIQueue=false;
 	Path path;
+	ShotSpot shotSpot;
 	float alertness=1.0f;
 	Vector3f blockedDestination=Vector3f.init;
 	mixin Assign;
@@ -15134,10 +15222,21 @@ bool isValidGuardTarget(B)(int targetId,ObjectState!B state){
 	return state.isValidTarget(targetId)&&state.objectById!(.isValidGuardTarget)(targetId,state);
 }
 
-bool hasClearShot(B)(ref MovingObject!B object,bool isAbility,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
+// where the shot starts if the creature stands at the given position and faces the target (it turns before it shoots)
+Vector3f shotStart(B)(ref MovingObject!B object,bool isAbility,Vector3f position,Vector3f targetPosition){
+	auto loc=object.sacObject.firstShotPosition(object.scale,object.shootAnimation(isAbility));
+	auto direction=targetPosition.xy-position.xy;
+	auto facing=atan2(-direction.x,direction.y);
+	if(isNaN(facing)) facing=object.creatureState.facing;
+	return position+rotate(facingQuaternion(facing),loc);
+}
+bool hasClearShotFrom(B)(ref MovingObject!B object,bool isAbility,Vector3f position,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
 	// TODO: use hasHitboxLineOfSightTo for this, with projectile hitbox
 	auto offset=target.type==TargetType.terrain?Vector3f(0.0f,0.0f,0.2f):Vector3f(0.0f,0.0f,-0.2f);
-	return state.hasLineOfSightTo(object.firstShotPosition(isAbility)+offset,targetPosition+offset,object.id,target.id);
+	return state.hasLineOfSightTo(object.shotStart(isAbility,position,targetPosition)+offset,targetPosition+offset,object.id,target.id);
+}
+bool hasClearShot(B)(ref MovingObject!B object,bool isAbility,Vector3f targetPosition,OrderTarget target,ObjectState!B state){
+	return object.hasClearShotFrom(isAbility,object.position,targetPosition,target,state);
 	/+auto adjustedTarget=targetPosition;
 	adjustedTarget.z=targetPosition.z-4.0f;
 	if(state.isOnGround(adjustedTarget)) adjustedTarget.z=max(adjustedTarget.z,state.getGroundHeight(adjustedTarget)+0.2f);
@@ -15157,10 +15256,12 @@ float useAbilityDistance(B)(ref MovingObject!B object,ObjectState!B state){
 }
 
 Vector3f getShotTargetPosition(B)(ref MovingObject!B object,OrderTarget target,ObjectState!B state){
+	return object.getShotTargetPosition(target,object.center,state);
+}
+Vector3f getShotTargetPosition(B)(ref MovingObject!B object,OrderTarget target,Vector3f center,ObjectState!B state){ // center: of the shooter
 	switch(target.type){
 		case TargetType.terrain: return target.position;
 		case TargetType.creature,TargetType.building:
-			auto center=object.center;
 			auto targetHitbox=state.objectById!((ref obj,center,attackerSide,state){
 				static if(is(typeof(obj)==MovingObject!B)){
 					auto hbox=obj.hitbox;
@@ -15187,38 +15288,96 @@ Vector3f predictShotTargetPosition(B)(ref MovingObject!B object,SacSpell!B range
 	}
 }
 
+// can the target be shot from there? (position: of the feet)
+private bool isShotSpot(B)(ref MovingObject!B object,bool isAbility,float range,Vector3f position,Vector3f predicted,OrderTarget target,ObjectState!B state){
+	enum margin=2.0f; // the creature does not stop exactly at the spot
+	auto targetPosition=object.getShotTargetPosition(target,object.center+(position-object.position),state);
+	if(!((position-targetPosition).lengthsqr<=max(0.0f,range-margin)^^2)) return false;
+	if(object.isGuardian){ // a guardian that is too far from its building drops its target
+		auto buildingPosition=object.guardianBuildingPosition(state);
+		if((position-buildingPosition).lengthsqr>(guardianLeashRange-margin)^^2) return false;
+	}
+	static void check(ProximityEntry entry,int id,bool* occupied){
+		if(entry.isObstacle&&entry.id!=id) *occupied=true;
+	}
+	bool occupied=false;
+	auto hitbox=moveBox(object.hitbox,position-object.position+Vector3f(0.0f,0.0f,0.5f));
+	state.proximity.collide!check(hitbox,object.id,&occupied);
+	return !occupied&&object.hasClearShotFrom(isAbility,position,predicted,target,state);
+}
+// The creature is in range of the target but something is in the way: go to the closest place from where it can be shot.
+// returns false if there is no such place or if it is not known yet.
+// (the original approaches the target if the terrain is in the way and waits if it is an ally, 0x46e3d2)
+private bool goToShotSpot(B)(ref MovingObject!B object,bool isAbility,bool inRange,float range,Vector3f predicted,OrderTarget target,ObjectState!B state){
+	auto spot=&object.creatureAI.shotSpot;
+	if(spot.targetId!=target.id||spot.lastUse+updateFPS<state.frame) spot.reset(target.id);
+	spot.lastUse=state.frame;
+	if(state.frontOfAIQueue(object.side,object.id)){
+		bool isFlying=object.creatureState.movement==CreatureMovement.flying;
+		auto flyingHeight=isFlying?max(object.position.z-state.getHeight(object.position),object.creatureStats.flyingHeight):0.0f;
+		bool isSpot(Vector3f position){
+			position.z=state.getHeight(position)+flyingHeight;
+			return object.isShotSpot(isAbility,range,position,predicted,target,state);
+		}
+		if(spot.active&&!isSpot(spot.position)) spot.active=false; // the target or something else has moved
+		if(!spot.active&&inRange&&spot.nextSearch<=state.frame){
+			spot.active=state.pathFinder.findSpot(&isSpot,spot.position,object.position,predicted,isFlying,state);
+			if(!spot.active) spot.nextSearch=state.frame+updateFPS;
+		}
+	}
+	if(!spot.active) return false;
+	if((object.position.xy-spot.position.xy).lengthsqr<=1.0f||object.moveTowards(spot.position,0.0f,state,true,true)){
+		spot.active=false; // arrived, or somebody else stands there
+		return false;
+	}
+	return true;
+}
+
 bool aim(bool isAbility=false,bool visibilityRequired=true,B)(ref MovingObject!B object,SacSpell!B rangedAttack,OrderTarget target,Vector3f predicted,ObjectState!B state,bool useSecondShootAnimation=isAbility)in{
 	static if(!isAbility) assert(!useSecondShootAnimation);
 }do{
-	// TODO: find a spot from where target can be shot
 	static if(isAbility){
 		auto notShooting=!object.creatureState.mode.isShooting;
 	}else{
 		auto notShooting=!object.creatureState.mode.isUsingAbility;
 	}
-	Vector3f targetPosition;
-	if(notShooting){
-		targetPosition=object.getShotTargetPosition(target,state);
-		if(isNaN(targetPosition.x)) return false;
-		static if(isAbility){
-			auto distance=object.useAbilityDistance(state);
-			if(rangedAttack.tag==SpellTag.devour){
-				if(object.moveWithinRange2D(targetPosition,distance,state,true,true))
-					return true;
-			}else{
-				if(object.moveWithinRange(targetPosition,distance,state))
-					return true;
-			}
-		}else{
-			auto range=object.shootRange(state);
-			if(object.moveWithinRange(targetPosition,range,state))
-				return true;
-		}
-	}
 	bool isFlying=object.creatureState.movement==CreatureMovement.flying;
 	auto flyingHeight=isFlying?object.position.z-state.getHeight(object.position):0.0f;
 	auto minFlyingHeight=isFlying?object.creatureStats.flyingHeight:0.0f;
 	auto targetFlyingHeight=max(flyingHeight,minFlyingHeight);
+	Vector3f targetPosition;
+	static if(visibilityRequired) bool clearShot;
+	if(notShooting){
+		targetPosition=object.getShotTargetPosition(target,state);
+		if(isNaN(targetPosition.x)) return false;
+		static if(isAbility){
+			auto range=object.useAbilityDistance(state);
+			bool useShotSpot=rangedAttack.tag!=SpellTag.devour;
+		}else{
+			auto range=object.shootRange(state);
+			enum useShotSpot=true;
+		}
+		static if(visibilityRequired){
+			bool inRange=(object.position-targetPosition).lengthsqr<=range^^2; // as in moveWithinRange
+			clearShot=(inRange||!useShotSpot)&&object.hasClearShot(isAbility,predicted,target,state);
+			if(useShotSpot&&!clearShot&&object.goToShotSpot(isAbility,inRange,range,predicted,target,state)){
+				if(isFlying) object.creatureState.targetFlyingHeight=targetFlyingHeight;
+				return true;
+			}
+		}
+		static if(isAbility){
+			if(rangedAttack.tag==SpellTag.devour){
+				if(object.moveWithinRange2D(targetPosition,range,state,true,true))
+					return true;
+			}else{
+				if(object.moveWithinRange(targetPosition,range,state))
+					return true;
+			}
+		}else{
+			if(object.moveWithinRange(targetPosition,range,state))
+				return true;
+		}
+	}
 	bool stop(){
 		object.creatureState.timer=updateFPS; // TODO: this is a bit hacky
 		object.stopMovement(state);
@@ -15231,12 +15390,13 @@ bool aim(bool isAbility=false,bool visibilityRequired=true,B)(ref MovingObject!B
 	}
 	if(notShooting){
 		static if(visibilityRequired)
-		if(!object.hasClearShot(isAbility,predicted,target,state)){
+		if(!clearShot){
 			object.moveTowards(targetPosition,0.0f,state,true,true);
 			if(isFlying) object.creatureState.targetFlyingHeight=targetFlyingHeight;
 			return true;
 		}
 		if(stop()){
+			static if(visibilityRequired) object.creatureAI.shotSpot.active=false;
 			auto rotationThreshold=4.0f*object.creatureStats.rotationSpeed(object.creatureState.movement==CreatureMovement.flying)/updateFPS;
 			auto facing=!object.turnToFaceTowards(predicted,state,rotationThreshold);
 			static if(isAbility) auto cooldown=object.creatureStats.effects.abilityCooldown;
@@ -15545,7 +15705,7 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 	auto position=boxCenter(hitbox);
 	auto flatTargetHitbox=targetHitbox;
 	flatTargetHitbox[1].z=max(flatTargetHitbox[0].z,targetHitbox[1].z-boxSize(hitbox).z);
-	auto movementPosition=projectToBoxTowardsCenter(flatTargetHitbox,object.position); // TODO: ranged creatures should move to a nearby location where they have a clear shot
+	auto movementPosition=projectToBoxTowardsCenter(flatTargetHitbox,object.position);
 	if(auto ra=object.rangedAttack){
 		if(ra.tag==SpellTag.scarabShoot){
 			if(target&&state.movingObjectById!((ref obj,side)=>obj.side==side,()=>false)(target,object.side))
