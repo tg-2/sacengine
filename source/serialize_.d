@@ -1355,8 +1355,7 @@ void serialize(alias sink,B)(Recording!B recording)in{
 	auto arrivals=recording.arrivals?recording.arrivals:new CommandArrivals();
 	arrivals.write((scope ubyte[] part){ sink(part); });
 }
-void loadRecordingMap(B)(Recording!B recording,uint crc32){
-	auto mapName=recording.mapName;
+string recordingMapFile(string mapName,uint crc32){ // (the map of a recording can have been saved with its hash in the name)
 	version(Windows){}else mapName=mapName.replace("\\","/"); // hack
 	if(isScpFilename(mapName)){
 		if(!(mapName.length>=".01234567.scp".length&&mapName[$-".01234567.scp".length]=='.'&&mapName[$-".01234567.scp".length..$].all!(c=>'0'<=c&&c<='9'||'a'<=c&&c<='f'))){
@@ -1368,8 +1367,11 @@ void loadRecordingMap(B)(Recording!B recording,uint crc32){
 				mapName=newName;
 		}
 	}
+	return mapName;
+}
+void loadRecordingMap(B)(Recording!B recording,uint crc32){
 	import sacmap;
-	auto map=recording.map=loadSacMap!B(mapName);
+	auto map=recording.map=loadSacMap!B(recordingMapFile(recording.mapName,crc32));
 	recording.sides=new Sides!B(map.sids);
 	recording.proximity=new Proximity!B();
 	recording.pathFinder=new PathFinder!B(map);

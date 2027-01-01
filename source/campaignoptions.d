@@ -29,24 +29,24 @@ enum char[4] campaignOptionsOkId="koc~"; // (its OK button, back to the list)
 
 private enum campaignOptionsWidth=320, optionTop=8, optionPitch=24, buttonPitch=24, belowLastButton=72; // (as in the original's forms)
 
-private Element findElement(char[4] formTag,char[4] id){
+Element findElement(char[4] formTag,char[4] id){
 	foreach(ref e;forms[formTag].elements) if(e.id==id) return e;
 	enforce(0,"element not found");
 	assert(0);
 }
-private void addForm(char[4] tag,FormHeader header,Element[] elements){
+void addForm(char[4] tag,FormHeader header,Element[] elements){
 	auto h=new FormHeader;
 	*h=header;
 	h.id=tag;
 	h.numElements=to!ubyte(elements.length);
 	(cast(Form[char[4]])forms)[tag]=Form(h,elements);
 }
-private void addText(char[4] tag,string text){
-	enforce(tag !in formTexts,"campaign option text tag already used");
+void addText(char[4] tag,string text){
+	enforce(tag !in formTexts,"form text tag already used");
 	import translation: translated;
 	(cast(string[char[4]])formTexts)[tag]=translated(text);
 }
-private void addMouseoverText(char[4] tag,string text){
+void addMouseoverText(char[4] tag,string text){
 	import translation: translated;
 	(cast(string[char[4]])mouseoverTexts)[tag]=translated(text);
 }

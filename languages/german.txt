@@ -103,6 +103,27 @@ Waiting for the next mission... = Warten auf die nächste Mission...
 Saved with another version. = Mit einer anderen Version gespeichert.
 Can only be loaded from the main menu. = Kann nur vom Hauptmenü aus geladen werden.
 
+# Load Game: recorded games
+Replays = Aufzeichnungen
+Watch recorded games = Aufgezeichnete Partien ansehen
+Play = Abspielen
+Watch the chosen replay = Die gewählte Aufzeichnung ansehen
+Delete = Löschen
+Delete the chosen replay = Die gewählte Aufzeichnung löschen
+Delete this replay? = Diese Aufzeichnung löschen?
+Duration: %s = Dauer: %s
+%s (computer) = %s (Computer)
+Computer = Computer
+The map is missing. = Die Karte fehlt.
+This replay cannot be read. = Diese Aufzeichnung kann nicht gelesen werden.
+Recorded with another version of the game (%s), it may not play correctly. = Mit einer anderen Version des Spiels aufgezeichnet (%s), sie wird eventuell nicht richtig wiedergegeben.
+This replay is from another version of the game (%s) and cannot be played. = Diese Aufzeichnung stammt aus einer anderen Version des Spiels (%s) und kann nicht abgespielt werden.
+Record games = Partien aufzeichnen
+Saves a replay of every game you play (--record-games) = Speichert eine Aufzeichnung jeder Partie, die Sie spielen (--record-games)
+No replays found. = Keine Aufzeichnungen gefunden.
+No replays found. Turn on Record games to save a replay of every game you play. = Keine Aufzeichnungen gefunden. Mit "Partien aufzeichnen" wird eine Aufzeichnung jeder Partie gespeichert, die Sie spielen.
+The folder %s cannot be created. = Der Ordner %s kann nicht erstellt werden.
+
 # Keyboard options: commands that the original has no name for (a number follows after #)
 Quick Save = Schnellspeichern
 Quick Load = Schnellladen
