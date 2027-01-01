@@ -1160,6 +1160,17 @@ class Lobby(B){
 		pathFinder=toContinue.pathFinder;
 		triggers=toContinue.triggers;
 		options.mapHash=map.crc32;
+		if(slot!=-1&&!options.slotGiven&&!lobbyShown(options)){ // (the lobby finds the slot itself, see continuedSeatOf)
+			bool isOwn(int i){
+				auto info=&toContinue.gameInit.slots[i];
+				if(info.sideType!=SideType.human||info.wizardIndex==-1&&info.mapSide==-1) return false; // (or no wizard in this slot)
+				string name=0<=info.wizardIndex&&info.wizardIndex<toContinue.gameInit.wizards.length?toContinue.gameInit.wizards[info.wizardIndex].name:null;
+				return (name.length?name:info.mapName)==options.name;
+			}
+			auto own=iota(options.numSlots).filter!isOwn;
+			if(!own.empty) slot=own.front;
+			else writeln("continue: no player '",options.name,"' in the recording, using slot ",slot," (see --name and --slot)");
+		}
 	}
 
 	bool trySynch(){
@@ -1332,9 +1343,9 @@ class Lobby(B){
 	void simulateRecording(Recording!B recording,ref Options options){
 		playAudio=false;
 		scope(exit) playAudio=true;
-		if(options.quickContinue&&options.continueFrame>0){
-			ObjectState!B bestState=null;
-			foreach(state;recording.core.data[]){
+		if(options.quickContinue&&options.continueFrame>0||startState){
+			ObjectState!B bestState=startState;
+			if(options.quickContinue) foreach(state;recording.core.data[]){
 				if(state.frame>options.continueFrame) continue;
 				if(!bestState||bestState.frame<state.frame){
 					bestState=state;
@@ -1348,6 +1359,7 @@ class Lobby(B){
 		}
 		bool afterStep(){
 			recording.report(gameState);
+			if(controller&&controller.replay) controller.replay.simulated(gameState.current);
 			if(gameState.current.frame%1000==0){
 				writeln("continue: simulated ",gameState.current.frame," of ",options.continueFrame," frames");
 			}
