@@ -315,6 +315,7 @@ final class SacScene: Scene{
 		switch(form){
 			case "magq": return id=="__ko"?FormSound.none:FormSound.back; // quit? (0x40fac0: OK ends the program, Cancel goes back)
 			case "cniw","rniw","esol","nsol": return FormSound.click; // end of the game (0x450f70)
+			case "mmus": return FormSound.click; // summary (0x470f80)
 			case "p1_g": if(id=="__ko") return FormSound.back; break; // scenario screen (0x4a5427): Start too
 			case "jbom","tsih": return FormSound.click;
 			case "stpo","tlfd","fvrp","evrp": return FormSound.click; // Options in the main menu (0x40d080, 0x40e820): Main Menu too
@@ -3330,7 +3331,7 @@ final class SacScene: Scene{
 	CommandKeys[] keyboardCommandRows; // (lines of Command Bindings)
 	CommandKeys[] keyboardCategoryRows; // (lines of the commands of a category)
 	@property bool keyboardCaptureOpen(){ return forms.length&&forms[$-1].sacForm.tag=="tcbk"; }
-	@property bool dialogOpen(){ return mainMenuOpen||keyboardDialogOpen||saveDialogOpen; } // (only the last form reacts to the mouse and the keyboard)
+	@property bool dialogOpen(){ return mainMenuOpen||keyboardDialogOpen||saveDialogOpen||summaryOpen; } // (only the last form reacts to the mouse and the keyboard)
 	@property bool keyboardDialogOpen(){ return forms.length>1&&!!forms[$-1].sacForm.tag.among("tcbk","dnbn","?rbk")&&!mainMenuOpen; }
 	static immutable BindableCategory[] keyboardCategories=[BindableCategory.orders,BindableCategory.miscellaneous,
 		BindableCategory.formations,BindableCategory.taunts,BindableCategory.creationSpells,BindableCategory.spells,
@@ -3863,9 +3864,9 @@ final class SacScene: Scene{
 		showInternetError(error);
 	}
 	// text that fits the width (a longer one ends with ...)
-	static string shortenedFormText(string text,float width){
+	static string shortenedFormText(string text,float width,FormFont which=FormFont.standard){
 		import sacfont: FormatSettings, getSize;
-		auto font=formSacFont!DagonBackend(FormFont.standard);
+		auto font=formSacFont!DagonBackend(which);
 		import std.utf: strideBack;
 		if(font.getSize(text,FormatSettings()).x<=width) return text;
 		while(text.length&&font.getSize(text~"...",FormatSettings()).x>width) text=text[0..$-strideBack(text)];
@@ -5429,6 +5430,10 @@ final class SacScene: Scene{
 			case "cniw","rniw","esol","nsol": // victory/defeat
 				if(elementIndex<forms[formIndex].elements.length)
 					endFormElementClicked(forms[formIndex].elements[elementIndex].id);
+				break;
+			case "mmus": // summary of the game
+				if(elementIndex<forms[formIndex].elements.length)
+					summaryElementClicked(forms[formIndex].elements[elementIndex].id);
 				break;
 			case "sohc": // trigger choice dialog
 				if(elementIndex<forms[formIndex].elements.length){
@@ -7472,7 +7477,6 @@ final class SacScene: Scene{
 		foreach(ref element;form.elements.data){
 			switch(element.id){
 				case "magl": element.enabled=canLoadGame(); break; // load game
-				case "mmus": element.enabled=false; break; // summary: TODO (form summ, Sacrifice.exe 0x470f80)
 				case "ttsr": if(!vote) element.enabled=canRestartGame&&canRestartGame(); break; // (see updateRestartButton)
 				default: break;
 			}
@@ -7505,9 +7509,87 @@ final class SacScene: Scene{
 				else endFormAction=id;
 				break;
 			case "magl": openLoadForm(); break;
+			case "mmus": openSummary(); break;
 			case "vsbo": observeAfterDefeat(); break;
 			case "lcnc": closeEndForm(); break; // resume (after a victory)
 			default: break;
+		}
+	}
+	// Summary of the original (form summ, Sacrifice.exe 0x470f80), opened by the victory and defeat forms of network games: numbers of
+	// all players on three pages (combat, souls, structures), changed with << and >>. The game goes on, so they keep changing (the
+	// original updates them every 32 ticks). Close goes back to the victory or defeat form
+	static struct SummaryPage{
+		char[4] title;
+		char[4][] columns; // (texts summ.FLDR)
+		string[] members; // (of SummaryRow)
+	}
+	private static immutable SummaryPage[3] summaryPages=[
+		SummaryPage("1ntb",["1mcm","2mcm","3mcm"],["kills","banishments","maxLevel"]),
+		SummaryPage("2ntb",["1osm","2osm","3osm"],["creaturesSummoned","soulsHarvested","soulsControlled"]),
+		SummaryPage("3ntb",["1tsm","2tsm","3tsm","4tsm"],["manalithsCreated","shrinesCreated","manalithsDestroyed","shrinesDestroyed"]),
+	];
+	int summaryPage=0;
+	@property bool summaryOpen(){ return !mainMenuOpen&&forms.length>1&&forms[$-1].sacForm.tag=="mmus"; }
+	void openSummary(){
+		if(!state) return;
+		auto rows=summaryRows(state.current);
+		forms~=sacFormInstance(SacForm!DagonBackend.summary(to!int(rows.length)));
+		formsReplaced();
+		summaryPage=0;
+		updateSummary();
+	}
+	void summaryElementClicked(char[4] id){
+		switch(id){
+			case "verp": summaryPage=max(summaryPage-1,0); break;
+			case "txen": summaryPage=min(summaryPage+1,to!int(summaryPages.length)-1); break;
+			case "__ko":
+				forms.length=forms.length-1;
+				formsReplaced();
+				return;
+			default: return;
+		}
+		updateSummary();
+	}
+	private static int summaryValue(ref SummaryRow row,string member){
+		switch(member){
+			static foreach(name;__traits(allMembers,SummaryRow)){
+				static if(is(typeof(__traits(getMember,row,name)):int)) case name: return __traits(getMember,row,name);
+			}
+			default: assert(0);
+		}
+	}
+	void updateSummary(){
+		if(!summaryOpen||!state) return;
+		auto rows=summaryRows(state.current);
+		auto page=&summaryPages[summaryPage];
+		static void setText(ref ElementState element,scope const(char)[] text){
+			element.visible=!!text.length; // (an empty text would be the one of the form)
+			if(element.textInput.data!=text) setElementText(element,text);
+		}
+		foreach(ref element;forms[$-1].elements.data){
+			switch(element.id){
+				case "verp": setText(element,"<<"); element.enabled=summaryPage>0; continue;
+				case "txen": setText(element,">>"); element.enabled=summaryPage+1<summaryPages.length; continue;
+				case "doms": setText(element,formTexts.get(page.title,"")); continue;
+				default: break;
+			}
+			if(element.type!=.form.ElementType.text||element.id[2..4]!="ms") continue;
+			auto row=SacForm!DagonBackend.synchronizationRowIndex(element.id[0]), column=element.id[1]-'1';
+			if(element.id[0]=='0'){
+				setText(element,column<page.columns.length?formTexts.get(page.columns[column],""):null);
+			}else if(row>=rows.length){
+				setText(element,null);
+			}else if(column==-1){
+				setText(element,shortenedFormText(getShownSideName(rows[row].side,state.current),SacForm!DagonBackend.summaryNameWidth,FormFont.largeTitle));
+			}else if(column<page.members.length){
+				import std.format: sformat;
+				char[16] buffer;
+				setText(element,sformat(buffer[],"%d",summaryValue(rows[row],page.members[column])));
+			}else setText(element,null);
+		}
+		if(!forms[$-1].activeElement.enabled){ // (the button of the first or last page: the keyboard goes on with Close)
+			auto index=forms[$-1].defaultIndex;
+			if(index!=-1) forms[$-1].activeIndex=index;
 		}
 	}
 	// network games (not missions of a campaign, they have their own Restart): the players vote on a restart
@@ -7725,6 +7807,7 @@ final class SacScene: Scene{
 				}
 				updateEndForm(dt);
 				updateRestartButton();
+				updateSummary();
 				updateDropped();
 				if(audio){
 					if(renderSide==-1){

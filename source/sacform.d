@@ -663,7 +663,7 @@ auto makeText(B)(Vector2f offset,char[4] id,Vector2f size,string text,FormFont f
 	auto textSize=font.getSize(text,settings);
 	auto textOffset=offset;
 	if(centerX) textOffset.x=offset.x+0.5f*(size.x-textSize.x);
-	if(centerY) textOffset.y=offset.y+0.5f*(size.y-textSize.y);
+	textOffset.y=centerY?offset.y+0.5f*(size.y-textSize.y):offset.y+max(0.0f,size.y-textSize.y); // (otherwise at the bottom)
 	texts~=SacFormText(text,textOffset,formFont,centerX,centerY); // TODO: this offset is not fully accurate, but it is not so clear why
 	return SacFormElement!B(ElementType.text,id,offset,size,parts,texts,mouseoverText,formIndex);
 }
@@ -751,7 +751,7 @@ auto makeSacFormElement(B)(Vector2f globalOffset,Vector2f backgroundSize,Element
 			auto largeText=!!(element.flags&ElementFlags.largeText);
 			auto font=largeText?FormFont.largeTitle:largerText?FormFont.largerText:FormFont.standard;
 			auto mouseoverText=mouseoverTextFromTag(element.mouseover);
-			return makeText!B(offset,element.id,size,text,font,true,true,mouseoverText,formIndex);
+			return makeText!B(offset,element.id,size,text,font,true,!(element.flags&ElementFlags.alignBottom),mouseoverText,formIndex);
 		case dropdown:
 			auto offset=globalOffset+Vector2f(element.left,element.top);
 			auto size=Vector2f(element.width,16.0f);
@@ -1030,6 +1030,44 @@ final class SacForm(B){
 	// Restart of the original's defeat form without network (lose)
 	private static void insertRestart(ref FormHeader header,ref Element[] elements,size_t index){
 		insertButton(header,elements,index,"ttsr","ttsr","ttsr");
+	}
+
+	// summary of a network game (summ) with texts for numRows players, as the original adds them when the form is opened (0x4710e0):
+	// the names of the columns above and the names of the players left of the numbers. The original has up to four players, here the
+	// form grows if there are more than fit
+	enum summaryColumns=4, summaryRowHeight=16, summaryRowsInOriginal=5;
+	enum summaryNamesLeft=8, summaryColumnsLeft=224, summaryNameWidth=summaryColumnsLeft-summaryNamesLeft; // (0x4d0070)
+	static char[4] summaryElementId(int column,int row){ // (sm%d%d: column 0 has the names of the players, row 0 those of the columns)
+		return [row?synchronizationRowDigit(row-1):'0',cast(char)('0'+column),'m','s'];
+	}
+	private static SacForm!B[int] summaryForms;
+	static SacForm!B summary(int numRows){
+		if(auto r=numRows in summaryForms) return *r;
+		return summaryForms[numRows]=derived("mmus",(ref FormHeader header,ref Element[] elements){
+			enum columnsTop=56, rowsTop=96, columnWidth=76;
+			auto delta=summaryRowHeight*max(0,numRows-summaryRowsInOriginal);
+			foreach(ref e;elements){
+				if(e.type==ElementType.text) e.height=16; // (at least 16 in the original, 0x4b56c2)
+				if(e.id=="__ko") e.top+=delta;
+			}
+			header.height+=delta;
+			void addText(int column,int row,int top,int left,int width,uint flags){
+				Element element;
+				element.type=ElementType.text;
+				element.id=summaryElementId(column,row);
+				element.text=element.mouseover=element.pictureOrForm=element.picture="\0\0\0\0";
+				element.top=top, element.left=left;
+				element.width=width, element.height=16;
+				element.flags=flags;
+				elements~=element;
+			}
+			foreach(column;0..summaryColumns) addText(column+1,0,columnsTop,summaryColumnsLeft+column*columnWidth,columnWidth,0x42400);
+			foreach(row;0..numRows){
+				auto top=rowsTop+row*summaryRowHeight;
+				addText(0,row+1,top,summaryNamesLeft,summaryNameWidth,0x12800);
+				foreach(column;0..summaryColumns) addText(column+1,row+1,top,summaryColumnsLeft+column*columnWidth,columnWidth,0x12400);
+			}
+		});
 	}
 
 	// loading screen (igam) widened to width (at least 640): the main bar spans the whole width, the rest stays centered

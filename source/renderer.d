@@ -6670,7 +6670,8 @@ struct Renderer(B){
 					if(textInput.length&&sacElement.type==ElementType.text&&text.centerX&&font.getSize(displayedText,FormatSettings()).x>sacElement.size.x){
 						// (text set by the game that is wider than the element, e.g. with a player name: broken into centered lines)
 						auto numLines=countLines(font,displayedText,sacElement.size.x);
-						auto y=sacElement.offset.y+0.5f*(sacElement.size.y-numLines*font.lineHeight);
+						auto free=sacElement.size.y-numLines*font.lineHeight;
+						auto y=sacElement.offset.y+(text.centerY?0.5f*free:max(0.0f,free)); // (otherwise at the bottom, or from the top if it does not fit)
 						wrapLines(font,displayedText,sacElement.size.x,(const(char)[] line){
 							auto x=sacElement.offset.x+0.5f*(sacElement.size.x-font.getSize(line,FormatSettings()).x);
 							formText(font,line,Vector2f(x,y),textColor,offset,scale,screenOffset,screenScale,info,rc);
@@ -6683,6 +6684,7 @@ struct Renderer(B){
 						auto displayedSize=font.getSize(displayedText,FormatSettings());
 						if(text.centerX) textPosition.x+=0.5f*(originalSize.x-displayedSize.x);
 						if(text.centerY) textPosition.y+=0.5f*(originalSize.y-displayedSize.y);
+						else if(sacElement.type==ElementType.text) textPosition.y=sacElement.offset.y+max(0.0f,sacElement.size.y-displayedSize.y);
 					}
 					formText(font,displayedText,textPosition,textColor,offset,scale,screenOffset,screenScale,info,rc);
 				}
@@ -7279,6 +7281,7 @@ struct Renderer(B){
 		renderForm(formInstance,info,rc);+/
 		B.colorHUDMaterialBackend.unbind(null,rc);
 		foreach(i,ref form;forms){
+			if(i+1<forms.length&&forms[$-1].sacForm.tag=="mmus") continue; // (the summary covers the victory or defeat form under it, which has more buttons here than in the original)
 			B.colorHUDMaterialBackend.bind(null,rc);
 			renderForm(form,to!ushort(i),info,rc,!info.topFormModal||i+1==forms.length);
 			B.colorHUDMaterialBackend.unbind(null,rc);

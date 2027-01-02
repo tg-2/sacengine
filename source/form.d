@@ -43,6 +43,7 @@ enum ElementFlags{
 	unknown15=1<<15,
 	unknown16=1<<16,
 	unnknown17=1<<17,
+	alignBottom=1<<18, // text: at the bottom of the element (0x4b5866; 1<<16: vertically centered, 1<<17: at the top)
 	bigButton=1<<19, // (main menu buttons: 24 high, blue bar FBbb between caps from FMp6)
 	unnknown20=1<<20,
 }
