@@ -88,7 +88,7 @@ struct Options{
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
 	bool customCampaignWarlords=false; // custom campaigns: the Warlord bot plays the enemy wizards (see campaignoptions.d and campaign.CampaignRules)
 	bool customCampaignLobby=false; // custom campaigns: a lobby opens before every mission
-	bool customCampaignMultiplayer=false; // custom campaigns: other players can join this lobby and play the other wizards of the map
+	bool customCampaignMultiplayer=false; // custom campaigns: this lobby is opened from the multiplayer menu, other players can join it and play the other wizards of the map
 	// input options
 	string hotkeyFilename="";
 	Hotkeys hotkeys;

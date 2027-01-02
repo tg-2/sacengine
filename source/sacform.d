@@ -967,25 +967,6 @@ final class SacForm(B){
 		});
 	}
 
-	// Create A Game of the Internet mode (Ggam) with the button "Custom Campaign" of the single player dialog (1ply) above Cancel
-	private static SacForm!B internetCreateGameForm;
-	static SacForm!B internetCreateGame(){
-		if(internetCreateGameForm) return internetCreateGameForm;
-		return internetCreateGameForm=derived("magG",(ref FormHeader header,ref Element[] elements){
-			auto cancel=elements.countUntil!(e=>e.id=="cncg");
-			auto menuElements=forms["ylp1"].elements;
-			auto menuIndex=menuElements.countUntil!(e=>e.id=="ctsc");
-			enforce(cancel!=-1&&menuIndex!=-1,"form element not found");
-			auto campaign=elements[cancel];
-			campaign.id=menuElements[menuIndex].id;
-			campaign.text=menuElements[menuIndex].text;
-			campaign.mouseover=menuElements[menuIndex].mouseover;
-			elements[cancel].top+=24;
-			elements=elements[0..cancel]~campaign~elements[cancel..$];
-			header.height+=24;
-		});
-	}
-
 	// game menu (gmnu) in a replay: "Play From Here" instead of Save Game (a replay cannot be saved)
 	private static SacForm!B replayMenuForm;
 	static SacForm!B replayMenu(){
