@@ -608,6 +608,8 @@ private void addOwnFormTexts(){
 	add("hpeR","The server saves a replay, if all players agree");
 	add("yalp","Play From Here"); // (SacForm.replayMenu)
 	add("hyal","Plays on from this point of the replay, alone or with others");
+	add("ybls","Open Lobby"); // (SacForm.scenario)
+	add("ybos","Plays this scenario with others, who can also take the other wizards of the map");
 	add("?rbk","Reset all key bindings to the default?");
 }
 

@@ -43,6 +43,11 @@ import savegame: SaveInfo;
 struct MainMenuActions{
 	bool delegate(int number) startTutorial; // tutorial 1 to 3 of the original (Maps/Tutorial/(TU0n).SCP), returns whether it starts
 	bool delegate(string map) startScenario; // a map of the scenario screen (maps/Scenario), returns whether it starts
+	// "Open Lobby" on the scenario screen: the next multiplayer game that is created (as for a campaign, see below) is the lobby of this scenario
+	void delegate(string map) openScenarioLobby;
+	bool delegate() scenarioPending; // (until the scenario has started)
+	void delegate() cancelScenario; // (then it is a normal game)
+	bool delegate() scenarioLobbyActive; // the current game or lobby is the one of this scenario
 	bool wizardGiven; // the settings have the name and the wizard of the player (--name with --wizard or --random-wizard): multiplayer does not ask for them
 	void delegate(SavedWiz saved,bool multiplayer) chooseWizard; // the wizard for the games that are started next (multiplayer or scenarios)
 	// campaign, see campaign.d
@@ -1001,14 +1006,21 @@ final class SacScene: Scene{
 		if(!state||!controller||!controller.network||!state.current.trig.campaign) return false;
 		return controller.network.me!=controller.network.creator; // (who can also host the game while the player of the campaign is gone)
 	}
+	bool othersAnswer(){ // (also a player who has a wizard of the map in a scenario, see trig_state.missionPlayerMask)
+		if(campaignGuest) return true;
+		if(!state||!controller) return false;
+		import trig_state: playsMapWizard, missionPlayerMask;
+		auto side=controller.controlledSide;
+		return playsMapWizard(side,state.current)&&!(missionPlayerMask(state.current)&1u<<side);
+	}
 	TriggerAsk* currentTriggerAsk(){
-		if(!state||campaignGuest) return null;
+		if(!state||othersAnswer) return null;
 		foreach(ref ask;state.current.trig.asks)
 			return &ask;
 		return null;
 	}
 	TriggerSpeech* currentTriggerInputSpeech(){
-		if(!state||campaignGuest) return null;
+		if(!state||othersAnswer) return null;
 		foreach(ref speech;state.current.trig.speeches)
 			if(speech.startTick>=0&&speech.closeTick<0&&speech.pauseForInput) return &speech;
 		return null;
@@ -1862,6 +1874,10 @@ final class SacScene: Scene{
 	void updateMapFormSettings(){
 		auto map=info.gameSettingsMaps.selected;
 		if(map.length&&map!=lobbyView.data.map.data){ // (another map: as /map)
+			if(lobbyView.data.scenario){
+				lobbyChat(translated("This is given by the scenario."));
+				return;
+			}
 			import std.path: baseName, stripExtension;
 			lobbyAction(LobbyAction(LobbyActionType.setMap,-1,util.Array!char(map.baseName.stripExtension.dup)));
 		}
@@ -2297,7 +2313,12 @@ final class SacScene: Scene{
 				if(!actions.startTutorial(id[0]-'0')) openMainMenu(actions,true); // (ids are reversed: "10ut" is tu01)
 				break;
 			case "unem","lcnc": // cancel (TCP/IP: back to the multiplayer dialog, scenario screen: back to the single player dialog)
+				bool scenario=form=="ylpm"&&mainMenuActions.scenarioPending&&mainMenuActions.scenarioPending();
 				if(form=="ylpm") cancelPendingGame();
+				if(scenario){ // (it was chosen on this screen)
+					openScenarioForm(true);
+					break;
+				}
 				if(form.among("ipct","magj")) openMainMenuDialog("ylpm",true);
 				else if(form=="p1_g") closeScenarioForm();
 				else closeMainMenuDialog();
@@ -2306,14 +2327,16 @@ final class SacScene: Scene{
 				if(form=="magq") DagonBackend.app.exit();
 				else if(form=="p1_g") startChosenScenario(); // start
 				break;
+			case SacForm!DagonBackend.scenarioLobbyId: openScenarioLobby(); break;
 			default: break;
 		}
 	}
 
-	// what the next multiplayer game was going to be ("Play From Here" in a replay, or a campaign with a multiplayer lobby)
+	// what the next multiplayer game was going to be ("Play From Here" in a replay, a scenario, or a campaign with a multiplayer lobby)
 	void cancelPendingGame(){
 		if(mainMenuActions.cancelContinuation) mainMenuActions.cancelContinuation();
 		if(mainMenuActions.cancelCampaign) mainMenuActions.cancelCampaign();
+		if(mainMenuActions.cancelScenario) mainMenuActions.cancelScenario();
 	}
 	bool campaignPending(){ return mainMenuActions.campaignPending&&mainMenuActions.campaignPending(); }
 
@@ -2356,7 +2379,7 @@ final class SacScene: Scene{
 		}
 		bool nextMission=false, follow=campaignFollows;
 		bool onServer=mainMenuReturnTo=="YPSG"; // (Internet mode)
-		bool inMission=campaignActive;
+		bool inMission=campaignActive, inScenario=mainMenuActions.scenarioLobbyActive&&mainMenuActions.scenarioLobbyActive();
 		campaignFollows=false;
 		if(campaignRepeats){ // (after a defeat)
 			campaignRepeats=campaignContinues=false;
@@ -2372,6 +2395,7 @@ final class SacScene: Scene{
 		mainMenuActions.leaveGame(); // (saves the recording, discards the game, lobby and network)
 		// (Cancel in a lobby of the campaign goes back to the screen that has created it, where the player can choose again)
 		if(inMission&&!onServer&&!campaignPending) mainMenuReturnTo="ltit";
+		if(inScenario&&!onServer&&!mainMenuActions.scenarioPending()) mainMenuReturnTo="p1_g"; // (the same for a scenario)
 		resetGame();
 		if(onServer&&(nextMission||follow&&!startFailedPending)){
 			openMainMenu(mainMenuActions,true);
@@ -5035,7 +5059,7 @@ final class SacScene: Scene{
 	void openScenarioForm(bool back=false){
 		rememberMenuFocus();
 		forms.length=0;
-		auto form=sacFormInstance!DagonBackend("p1_g");
+		auto form=sacFormInstance(SacForm!DagonBackend.scenario());
 		auto list=&info.scenarios;
 		setFormListMaps(*list,scenarioMaps());
 		list.scroll=0;
@@ -5049,7 +5073,7 @@ final class SacScene: Scene{
 		}
 		foreach(i,ref element;form.elements.data){
 			if(element.id=="spam") form.activeIndex=to!int(i); // (the arrow keys choose a scenario right away, return starts it)
-			if(element.id=="__ko") element.enabled=list.entries.length!=0;
+			if(element.id.among("__ko",SacForm!DagonBackend.scenarioLobbyId)) element.enabled=list.entries.length!=0;
 		}
 		if(back) restoreMenuFocus(form);
 		forms~=.move(form);
@@ -5075,6 +5099,16 @@ final class SacScene: Scene{
 			openMainMenu(actions,true);
 			openScenarioForm(true);
 		}
+	}
+	// "Open Lobby": the player chooses in the multiplayer menu who can join (as for a campaign with a multiplayer lobby)
+	void openScenarioLobby(){
+		auto path=info.scenarios.selected;
+		if(!mainMenuActions.openScenarioLobby||!path.length||!readMapInfo(path).valid) return;
+		scenarioChosenMap=path;
+		mainMenuActions.openScenarioLobby(path);
+		info.scenarioMapInfo.length=0;
+		openMainMenu(mainMenuActions,true);
+		openMainMenuDialog("ylpm");
 	}
 	// (each frame while the scenario screen is open) returns whether the chosen scenario was started (return key on the list)
 	bool updateScenarioForm(){

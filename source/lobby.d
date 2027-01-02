@@ -2,6 +2,7 @@ import translation: translated;
 import options:GameMode,Options,Settings,randomGod;
 import sids, sacmap, state, controller, network, recording_;
 import ntts:God,NTTs,parseNTTs;
+import levl: Levl;
 import bots.shiny:SideType,isBot;
 import util;
 import loading: loadingPhase, loadingStep, loadingYield, loadingStatus;
@@ -268,6 +269,11 @@ struct LobbyData{
 	// to a computer player until another player takes it. If the player of the campaign is gone, another player hosts the lobby and the
 	// slot is kept, the mission can only start once the player of the campaign is back (see Lobby.returnToCampaign)
 	Array!int campaignSides;
+	// lobby of a scenario that was opened from the scenario screen: side of the map for each slot of the game (otherwise empty), see
+	// campaign.scenarioSlots. Anyone can have any slot, but the first one has to be taken. The slots in mapWizards (bit mask) get a wizard
+	// of the map, as in a campaign: a computer player has it until another player takes it
+	Array!int scenarioSides;
+	uint mapWizards=0;
 	// lobby of a game that is continued from a recording: the frame where it continues (otherwise -1). Each slot of the game is a wizard of
 	// the recording, whoever has the slot plays it from now on. Open slots wait for the player who had the wizard (shown in the slot),
 	// nobody plays wizards in closed slots, and the slots of wizards who are out of the game are locked
@@ -286,7 +292,13 @@ struct LobbyData{
 		if(slot>=min(gameSlots,slots.length,originalPlayers.length)||locked(slot)) return false;
 		return settings.anySlot||originalPlayers[slot].among(player,unidentified);
 	}
-	bool campaignComputer(size_t slot)const{ return campaign&&0<slot&&slot<min(gameSlots,slots.length)&&slots[slot].type==LobbySlotType.computer; }
+	bool scenario()const{ return scenarioSides.length!=0; }
+	bool mapWizard(size_t slot)const{ // (whoever has the slot plays a wizard that the map places)
+		if(slot>=min(gameSlots,slots.length)) return false;
+		return campaign?slot!=0:scenario&&slot<32&&mapWizards>>slot&1;
+	}
+	int mapSide(size_t slot)const{ return campaign?campaignSides[slot]:scenarioSides[slot]; } // (campaign or scenario)
+	bool mapComputer(size_t slot)const{ return mapWizard(slot)&&slots[slot].type==LobbySlotType.computer; } // (players can take it)
 
 	int slotOf(int player)const{
 		foreach(i,ref slot;slots.data)
@@ -304,14 +316,14 @@ struct LobbyData{
 			foreach(i;gameSlots..slots.length){
 				if(slots[i].type!=LobbySlotType.human) continue;
 				foreach(j;0..min(gameSlots,slots.length)){
-					if(slots[j].type!=LobbySlotType.open||locked(j)||continued&&!mayTake(slots[i].player,j)) continue;
+					if(slots[j].type!=LobbySlotType.open&&!mapComputer(j)||locked(j)||continued&&!mayTake(slots[i].player,j)) continue;
 					swap(slots[i],slots[j]);
 					break;
 				}
 			}
 		}
 		foreach(i,ref slot;slots.data){
-			if(slot.type==LobbySlotType.computer&&(locked(i)||(campaign||continued)&&i>=gameSlots)) slot=LobbySlot.init;
+			if(slot.type==LobbySlotType.computer&&(locked(i)||(campaign||scenario||continued)&&i>=gameSlots)) slot=LobbySlot.init;
 			if(slot.type.among(LobbySlotType.open,LobbySlotType.closed)) continue;
 			if(!settings.observers&&i<gameSlots) slot.observer=false;
 			if(!settings.customSpellbooks&&slot.god==God.none) slot.god=randomGod;
@@ -401,14 +413,22 @@ struct LobbyData{
 		this.maxSlots=maxSlots;
 		applyRules();
 	}
+	void fixScenarioSettings(){ // (what the scenario needs)
+		settings.shuffleAltars=settings.shuffleSides=settings.shuffleSlots=false;
+		settings.mapCreatures=settings.mapSouls=true;
+		if(gameSlots!=1) return;
+		auto level=settings.level, minLevel=settings.minLevel, maxLevel=settings.maxLevel, souls=settings.souls;
+		settings.disableMultiplayerSettings(); // (the others only observe a game for one player, see gameInit)
+		settings.level=level, settings.minLevel=minLevel, settings.maxLevel=maxLevel, settings.souls=souls;
+	}
 	bool hasOpenSlot()const{
-		foreach(i,ref slot;slots.data) if(slot.type==LobbySlotType.open||campaignComputer(i)) return true;
+		foreach(i,ref slot;slots.data) if(slot.type==LobbySlotType.open||mapComputer(i)) return true;
 		return false;
 	}
 	// puts a player into the preferred slot if it is open, otherwise players get the first open slot and observers the last one (-1: none)
 	int addPlayer(int player,int preferredSlot,bool observer){
 		auto slot=preferredSlot;
-		bool available(size_t i){ return slots[i].type==LobbySlotType.open||!observer&&campaignComputer(i); }
+		bool available(size_t i){ return slots[i].type==LobbySlotType.open||!observer&&mapComputer(i); }
 		if(slot<0||slot>=slots.length||!available(slot)){
 			slot=-1;
 			foreach(i,ref candidate;slots.data){
@@ -433,12 +453,21 @@ struct LobbyData{
 		if(campaign){ // (the mission gives the teams, gods and settings)
 			switch(action.type) with(LobbyActionType){
 				case nextGod,nextTeam,setSettings,shuffle,setTeams,openSlots,closeSlots,setComputers,setMap: return false;
-				case nextSlotType: return host&&(campaignComputer(action.slot)||action.slot>=gameSlots&&action.slot+1==slots.length&&slots[action.slot].type.among(LobbySlotType.open,LobbySlotType.closed));
+				case nextSlotType: return host&&(mapComputer(action.slot)||action.slot>=gameSlots&&action.slot+1==slots.length&&slots[action.slot].type.among(LobbySlotType.open,LobbySlotType.closed));
 				case takeSlot:
 					if(own<=0||action.slot<0||action.slot>=slots.length||action.slot==own) return false;
-					return slots[action.slot].type==LobbySlotType.open||campaignComputer(action.slot);
+					return slots[action.slot].type==LobbySlotType.open||mapComputer(action.slot);
 				case swapSlots: if(action.slot<=0||action.otherSlot<=0) return false; break;
 				case observe: if(action.slot==0) return false; break;
+				default: break;
+			}
+		}
+		if(scenario){ // (the scenario gives the map, the teams, the god of its player and those of the wizards of the map)
+			switch(action.type) with(LobbyActionType){
+				case nextTeam,setTeams,shuffle,setMap: return false;
+				case nextGod: if(mapWizard(action.slot)||godFixed(action.slot)) return false; break;
+				case nextSlotType: if(mapWizard(action.slot)) return host&&mapComputer(action.slot); break;
+				case takeSlot: if(mapComputer(action.slot)) return own!=-1; break; // (also for observers)
 				default: break;
 			}
 		}
@@ -493,7 +522,7 @@ struct LobbyData{
 	}do{
 		switch(action.type) with(LobbyActionType){
 			case nextGod: // gods in order, own spellbook (if any), then random; human players observe after the last one
-				if(host) gods.length=0;
+				if(host&&!scenario) gods.length=0;
 				auto slot=&slots[action.slot];
 				bool human=slot.type==LobbySlotType.human;
 				bool custom=human&&slot.customSpellbook&&settings.customSpellbooks&&!godFixed(action.slot);
@@ -519,6 +548,7 @@ struct LobbyData{
 				break;
 			case takeSlot:
 				auto own=slotOf(player);
+				if(scenario&&mapComputer(action.slot)) slots[action.slot]=LobbySlot.init; // (the computer player only has the wizard of the map)
 				swap(slots[own],slots[action.slot]);
 				if(continued){ // (the wizards stay in their slots)
 					swap(slots[own].god,slots[action.slot].god);
@@ -531,6 +561,11 @@ struct LobbyData{
 				swap(*a,*b);
 				if(a.type==LobbySlotType.human&&b.type==LobbySlotType.human&&(action.slot<gameSlots)!=(action.otherSlot<gameSlots))
 					swap(a.observer,b.observer); // (an observer replaces a player)
+				if(scenario) foreach(slot;only(action.slot,action.otherSlot)) // (a computer player no longer has the wizard of the map)
+					if(slots[slot].type==LobbySlotType.computer&&!mapWizard(slot)&&mapWizard(action.slot^action.otherSlot^slot)){
+						slots[slot].name.length=0;
+						slots[slot].god=God.none;
+					}
 				break;
 			case observe:
 				auto slot=action.slot;
@@ -539,7 +574,7 @@ struct LobbyData{
 					if(slot<gameSlots&&slots.length>gameSlots&&slots[slots.length-1].type==LobbySlotType.open) swap(slots[slot],slots[slots.length-1]);
 				}else if(slot>=gameSlots||locked(slot)){
 					foreach(i;0..min(gameSlots,slots.length)){
-						if(slots[i].type!=LobbySlotType.open&&!campaignComputer(i)||locked(i)) continue;
+						if(slots[i].type!=LobbySlotType.open&&!mapComputer(i)||locked(i)) continue;
 						if(continued&&!mayTake(slots[slot].player,i)) continue;
 						swap(slots[slot],slots[i]);
 						break;
@@ -552,7 +587,7 @@ struct LobbyData{
 					case open: *slot=LobbySlot(action.slot<gameSlots&&!locked(action.slot)?computer:closed); break;
 					case computer:
 						if(slot.botType==SideType.shinyBot) slot.botType=SideType.warlordBot; // (keeps its name, god and team)
-						else if(campaign) slot.botType=SideType.shinyBot; // (players can always take it)
+						else if(mapWizard(action.slot)) slot.botType=SideType.shinyBot; // (players can always take it)
 						else *slot=LobbySlot(closed);
 						break;
 					case closed: *slot=LobbySlot(open); break;
@@ -562,6 +597,7 @@ struct LobbyData{
 			case setSettings:
 				if(continued) settings.changeLobby(action.settings); // (see allowed)
 				else settings=settings.changedTo(action.settings);
+				if(scenario) fixScenarioSettings();
 				break;
 			case shuffle: // (slots of the game that are not closed and have an altar, the teams stay with the slots: they are usually given by the map)
 				import std.random: uniform;
@@ -582,7 +618,7 @@ struct LobbyData{
 				break;
 			case setComputers: // (added to the open slots in order, removed from the last slots)
 				int left=action.numComputers;
-				foreach(ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==LobbySlotType.computer&&left!=-1){
+				foreach(i,ref slot;slots.data[0..min(gameSlots,$)]) if(slot.type==LobbySlotType.computer&&left!=-1&&!mapWizard(i)){
 					if(left) left--;
 					else slot=LobbySlot.init;
 				}
@@ -638,24 +674,30 @@ uint altarSides(ref NTTs ntts){
 	return result;
 }
 // the sides and entities of a map, without loading it
-void readMapSides(string map,out Side[] sides,out NTTs entities){
-	ubyte[] sidsData, nttsData;
+void readMapSides(string map,out Side[] sides,out NTTs entities,Levl* levl=null){
+	ubyte[] sidsData, nttsData, levlData;
 	if(isScpFilename(map)){
 		import wadmanager: WadManager;
-		static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* nttsData){
+		static void handle(ubyte[] data,string name,ubyte[]* sidsData,ubyte[]* nttsData,ubyte[]* levlData){
 			if(name.endsWith(".SIDS")&&!*sidsData) *sidsData=data;
 			if(name.endsWith(".NTTS")&&!*nttsData) *nttsData=data;
+			if(name.endsWith(".LEVL")&&!*levlData) *levlData=data;
 		}
 		auto wads=new WadManager; // (only used to read the index, the map's files are not registered)
-		wads.indexWAD!(handle,0,false)(map,"`_altars",&sidsData,&nttsData);
+		wads.indexWAD!(handle,0,false)(map,"`_altars",&sidsData,&nttsData,&levlData);
 	}else if(map.endsWith(".HMAP")){
 		auto base=map[0..$-".HMAP".length];
 		sidsData=readFile(base~".SIDS");
 		nttsData=readFile(base~".NTTS");
+		if(levl) levlData=readFile(base~".LEVL");
 	}
 	enforce(sidsData.length&&nttsData.length,"no sides or entities");
 	entities=parseNTTs(nttsData);
 	sides=parseSids(sidsData);
+	if(!levl) return;
+	import levl: parseLevl;
+	enforce(levlData.length,"no level data");
+	*levl=parseLevl(levlData);
 }
 // whether the slots of the game get an altar on the map, as in the game initialization before shuffling
 // (all slots in scenarios, or if the map cannot be read)
@@ -837,15 +879,16 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	auto numSlots=lobby.gameSlots;
 	auto slots=lobby.slots.data[0..numSlots];
 	gameInit.slots=new GameInit!B.Slot[](numSlots);
-	auto sides=options.gameMode==GameMode.scenario?
+	bool scenario=lobby.settings.gameMode==GameMode.scenario; // (not in the options of a player who took over from the host)
+	auto sides=lobby.scenario?lobby.scenarioSides.data.dup:scenario?
 		iota(numSlots).map!(i=>sides_.scenarioSide(i)).array:
 		iota(numSlots).map!(i=>sides_.multiplayerSide(i)).array;
 	auto teams=(-1).repeat(numSlots).array;
-	if(options.gameMode!=GameMode.scenario){
+	if(!scenario){
 		foreach(i,ref slot;slots)
 			teams[i]=slot.playing?slot.team:lobby.teamFixed(i)?lobby.teams[i]:-1;
 	}
-	if(options.shuffleAltars){
+	if(options.shuffleAltars&&!lobby.scenario){
 		import std.random: randomShuffle;
 		randomShuffle(sides);
 	}
@@ -857,13 +900,13 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		import std.random: randomShuffle;
 		randomShuffle(zip(sides,teams));
 	}
-	foreach(i,side;options.sides)
-		if(i<sides.length) sides[i]=options.gameMode==GameMode.scenario?sides_.scenarioSide(side):sides_.multiplayerSide(side);
+	if(!lobby.scenario) foreach(i,side;options.sides)
+		if(i<sides.length) sides[i]=scenario?sides_.scenarioSide(side):sides_.multiplayerSide(side);
 	auto altarSides=.altarSides(map.ntts);
 	void placeWizard(int slot,ref Settings settings,God god,bool computer,SideType botType=SideType.shinyBot){
 		import std.random: uniform;
 		auto side=sides[slot];
-		if(options.gameMode!=GameMode.scenario&&!(0<=side&&side<32&&altarSides&1<<side))
+		if(!scenario&&!(0<=side&&side<32&&altarSides&1<<side))
 			return; // (state.placeWizard silently skips wizards whose side has no altar)
 		char[4] tag=settings.wizard[0..4];
 		if(options.randomWizards){
@@ -903,9 +946,9 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		gameInit.wizards~=GameInit!B.Wizard(to!WizardTag(tag),name,side,level,souls,experience,minLevel,maxLevel,xpRate,spellbook);
 	}
 	foreach(i,ref slot;slots){
-		if(lobby.campaign&&i>0){ // (a wizard of the map: a player who observes leaves it to the computer)
+		if(lobby.mapWizard(i)){ // (a wizard of the map: a player who observes leaves it to the computer)
 			auto human=slot.type==LobbySlotType.human&&!slot.observer;
-			gameInit.slots[i].mapSide=lobby.campaignSides[i];
+			gameInit.slots[i].mapSide=lobby.mapSide(i);
 			gameInit.slots[i].sideType=human?SideType.human:slot.botType;
 			if(human) gameInit.slots[i].mapName=playerSettings(slot.player).name;
 			continue;
@@ -928,12 +971,12 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 		if(i<numSlots) damageFactors[i]=f;
 	foreach(i,ref slot;slots)
 		if(slot.type==LobbySlotType.computer) damageFactors[i]*=slot.damageFactor;
-	if(options.shuffleSlots){
+	if(options.shuffleSlots&&!lobby.scenario){
 		import std.random: randomShuffle;
 		randomShuffle(zip(gameInit.slots,teams,damageFactors));
 	}
 	gameInit.damageFactors=damageFactors;
-	if(options.gameMode!=GameMode.scenario){
+	if(!scenario){
 		foreach(i;0..numSlots){
 			foreach(j;i+1..numSlots){
 				int wi=gameInit.slots[i].wizardIndex, wj=gameInit.slots[j].wizardIndex;
@@ -1011,7 +1054,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 			if(slot.type==LobbySlotType.human&&!slot.observer&&playerSettings(slot.player).refuseGreenSouls)
 				gameInit.greenAllySouls=false;
 	}
-	if(options.gameMode==GameMode.scenario&&(numSlots==1||lobby.campaign)) gameInit.disableMultiplayerSettings();
+	if(scenario&&(numSlots==1||lobby.campaign)) gameInit.disableMultiplayerSettings();
 	return gameInit;
 }
 
@@ -1080,7 +1123,7 @@ class Lobby(B){
 
 	GameState!B gameState;
 	GameInit!B gameInit;
-	import campaign: CampaignSession, CampaignSlot, campaignSlots;
+	import campaign: CampaignSession, CampaignSlot, campaignSlots, scenarioSlots;
 	// the game is a mission of this campaign (this player is the player of the campaign, and the host unless it was gone, see returnToCampaign)
 	CampaignSession campaign=null;
 	void delegate(CampaignSession campaign) onReturnToCampaign=null;
@@ -1375,6 +1418,7 @@ class Lobby(B){
 	}
 
 	void initMapSettings(ref Options options){
+		if(data.scenario) return; // (the lobby already has them, see initializeLobby)
 		if(options.gameMode==GameMode.scenario){ // TODO: move to gameInit!B?
 			if(options.slot==0){
 				auto side=singlePlayerSide(map.sids);
@@ -1756,8 +1800,14 @@ class Lobby(B){
 			return;
 		}
 		if(campaign&&lobbyShown(options)){
-			campaignMissionSlots=campaignSlots(options.map);
-			options.numSlots=to!int(campaignMissionSlots.length);
+			mapSlots=campaignSlots(options.map);
+			options.numSlots=to!int(mapSlots.length);
+		}
+		Levl levl;
+		bool scenario=options.scenarioLobby&&!campaign;
+		if(scenario){
+			mapSlots=scenarioSlots!B(options.map,levl);
+			options.numSlots=to!int(mapSlots.length);
 		}
 		// the host has a slot of the game also with --host=0 (no other players to wait for, the others can only observe)
 		data.gameSlots=max(network&&!options.observer?1:0,options.numSlots);
@@ -1768,17 +1818,30 @@ class Lobby(B){
 		if(options.gameMode!=GameMode.scenario) data.teamSizes.assign(options.teamSizes);
 		updateGameSlots(options); // (a map already chosen before entering the lobby sets the game slots just like /map)
 		data.gods.assign(options.gods);
-		if(campaignMissionSlots.length){
+		if(scenario){
+			foreach(i,ref slot;mapSlots){
+				data.scenarioSides~=slot.side;
+				if(slot.mapWizard) data.mapWizards|=1u<<i;
+			}
+			if(levl.singleMaxLevel){ // (as in a game for one player, see initMapSettings; the host can change them. 0: the map has none)
+				data.settings.level=data.settings.minLevel=to!int(levl.singleStartLevel);
+				data.settings.maxLevel=to!int(levl.singleMaxLevel);
+				data.settings.souls=to!int(levl.singleSouls);
+			}
+			data.fixScenarioSettings();
+			data.gods.length=0;
+			if(levl.singleAssociatedGod&&levl.singleAssociatedGod<=God.max) data.gods~=cast(God)levl.singleAssociatedGod;
+		}else if(mapSlots.length){
 			data.gods.length=0;
 			data.settings.disableMultiplayerSettings();
-			foreach(ref slot;campaignMissionSlots) data.campaignSides~=slot.side;
+			foreach(ref slot;mapSlots) data.campaignSides~=slot.side;
 			data.campaignWarlords=campaign.rules.warlords;
 			data.campaignGame=newGameId();
 			if(network&&network.hostingOnRelay) campaign.startGame(gameIdString(data.campaignGame));
 		}
 		data.applyRules();
 		updatePlayers(options); // (this player takes its slot before the computer players)
-		if(data.campaign){
+		if(data.campaign||data.scenario){
 			lobbyInitialized=true;
 			return;
 		}
@@ -1796,20 +1859,26 @@ class Lobby(B){
 		lobbyInitialized=true;
 	}
 	bool campaignHasLobby(){ return campaign&&(network||data.campaign); } // (see campaignRepeat in app.d)
-	// lobby of a campaign mission: whoever has a slot plays the wizard of this slot, those that no player has are played by the computer
-	CampaignSlot[] campaignMissionSlots;
-	void updateCampaignSlots(ref Options options){
-		if(data.campaign&&!campaignMissionSlots.length) campaignMissionSlots=campaignSlots(options.map); // (this player replaced the host)
-		foreach(i,ref info;campaignMissionSlots){
+	// lobby of a campaign mission or scenario: whoever has the slot of a wizard of the map plays this wizard, those that no player has are
+	// played by the computer
+	CampaignSlot[] mapSlots;
+	void updateMapSlots(ref Options options){
+		if(!mapSlots.length){ // (this player replaced the host)
+			Levl levl;
+			if(data.campaign) mapSlots=campaignSlots(options.map);
+			else if(data.scenario) mapSlots=scenarioSlots!B(options.map,levl);
+		}
+		foreach(i,ref info;mapSlots){
 			auto slot=&data.slots[i];
-			if(i&&slot.type!=LobbySlotType.human){
+			if(info.mapWizard&&slot.type!=LobbySlotType.human){
 				if(slot.type!=LobbySlotType.computer){
 					*slot=LobbySlot(LobbySlotType.computer);
 					if(data.campaignWarlords&&info.team!=0) slot.botType=SideType.warlordBot;
 				}
 				if(slot.name.data!=info.name) slot.name.assign(info.name);
 			}
-			if(i||campaign) slot.god=i?info.god:campaignGod();
+			if(info.mapWizard) slot.god=info.god;
+			else if(campaign) slot.god=campaignGod();
 			slot.team=info.team;
 		}
 	}
@@ -2047,7 +2116,7 @@ class Lobby(B){
 			}
 		}else update(me,options.settings,true,true,-1);
 		data.applyRules();
-		updateCampaignSlots(options);
+		updateMapSlots(options);
 		updateContinuedSlots();
 	}
 	// the player of the campaign was gone (or has started the program again) and has joined the game again: it goes on with the saved wizard.
@@ -2102,7 +2171,7 @@ class Lobby(B){
 	void updateGameSlots(ref Options options,bool teamCommand=false)in{
 		assert(isHost);
 	}do{
-		if(data.campaign) return; // (given by the mission)
+		if(data.campaign||data.scenario) return; // (given by the map)
 		Array!bool altars;
 		findAltars!B(altars,maxMapSlots,options);
 		auto numSlots=gameSlotsFromAltars(altars.data);
@@ -2267,8 +2336,8 @@ class Lobby(B){
 	}
 	// (host: the others propose it, then this is checked with /accept)
 	bool alreadyGiven(ref const LobbyAction action){
-		if(!(data.campaign||data.continued)||!isHost||data.allowed(me,true,action)) return false;
-		B.lobbyChat(translated(data.continued?"This is given by the recording.":"This is given by the mission of the campaign."));
+		if(!(data.campaign||data.scenario||data.continued)||!isHost||data.allowed(me,true,action)) return false;
+		B.lobbyChat(translated(data.continued?"This is given by the recording.":data.scenario?"This is given by the scenario.":"This is given by the mission of the campaign."));
 		return true;
 	}
 	// the settings of the game: "/2v2", "/1v3", "/ffa", "/5ffa" etc. (see parseTeamSizes), "/open", "/close" (all closed or open slots of the game),
@@ -2813,7 +2882,7 @@ class Lobby(B){
 			}
 			network.lobbyActions.length=0;
 		}
-		updateCampaignSlots(options); // (after the actions)
+		updateMapSlots(options); // (after the actions)
 		updateContinuedSlots();
 		nameComputers();
 		if(network){
@@ -2824,7 +2893,7 @@ class Lobby(B){
 		}
 		publish();
 		// (the lobby can be opened without a map, e.g. from the main menu: the game only starts once a map is chosen)
-		bool canStart=options.map.length&&(!data.campaign||campaign)&&(!network||allPlayersWaiting())&&playersReady();
+		bool canStart=options.map.length&&(!data.campaign||campaign)&&(!data.scenario||data.slots[0].playing)&&(!network||allPlayersWaiting())&&playersReady();
 		bool start=canStart&&(startRequested||!lobbyShown(options)||options.autoStart&&enoughPlayers(options));
 		startRequested=false;
 		if(!start&&lobbyShown(options)) B.showLobby(LobbyView(&data,me,true,canStart,options.map));
@@ -2918,6 +2987,7 @@ class Lobby(B){
 			if(slot.type==LobbySlotType.human&&!slot.observer&&!slot.ready) names~=slot.name.data.idup;
 		if(names.length) return translated("Not ready yet: %s",names.join(", "));
 		if(data.campaign&&!campaign) return translated("The saved wizard of this campaign was not found on this computer.");
+		if(data.scenario&&!data.slots[0].playing) return translated("Somebody has to take the first slot, the player of the scenario.");
 		if(network&&!allPlayersWaiting()) return translated("Some players are still connecting or downloading the map.");
 		return null;
 	}
