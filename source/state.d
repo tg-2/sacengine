@@ -14510,7 +14510,7 @@ bool warmongerShootSingle(B)(int attacker,int side,int intendedTarget,float accu
 	if(end.type==TargetType.none) end.position=position+rangedAttack.range*direction;
 	if(end.type==TargetType.creature||end.type==TargetType.building){
 		if(end.id==intendedTarget||state.objectById!(.side)(end.id,state)!=side){
-			dealRangedDamage(end.id,rangedAttack,attacker,side,direction,end.type==TargetType.building?DamageMod.ignite:DamageMod.none,state);
+			dealRangedDamage(end.id,rangedAttack,attacker,side,direction,DamageMod.ignite,state); // original: 0x417590, type of the ability (0x23), also ignites oil
 		}
 	}
 	animateWarmongerHit(end.position,rangedAttack,state);
