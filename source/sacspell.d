@@ -95,7 +95,7 @@ class SacSpell(B){
 		if(cre8) maxTicks=cre8.castingTime;
 		if(spel) maxTicks=spel.castingTime;
 		if(strc) maxTicks=strc.castingTime;
-		//if(tag==SpellTag.basilisk) maxTicks=19*maxTicks/20; // according to Tree's measurements, no special case in the original's code
+		if(tag==SpellTag.basilisk) maxTicks=19*maxTicks/20; // Tweak: Basilisk hits FPS bug very often at level 4 in original
 		// original: on loading (0x44ef50), castingTime is reduced to 3/4 and minCastingTime is replaced by half of the result
 		maxTicks=3*maxTicks/4;
 		int minTicks=maxTicks/2;
