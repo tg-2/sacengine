@@ -473,6 +473,7 @@ final class SacScene: Scene{
 		info.statusLabel=null;
 		foreach(mod;activeMods) if(auto label=mod.statusLabel(this)){ info.statusLabel=label; break; }
 		info.loadingScreenVisible=loadingScreenVisible();
+		info.frame=options.showFrame&&state&&!info.loadingScreenVisible?state.currentFrame:-1;
 		info.gameBlackedOut=loadingStatus.initializingGame||!state&&(lobbyNetwork||lobbyVisible||mainMenuOpen)||startBlackout(); // (also while waiting for the game start)
 		info.startFade=startFade;
 		info.menuTunnelVisible=(mainMenuOpen&&!optionsFormOpen||options.lobbyTunnel&&lobbyVisible)&&!state&&!info.loadingScreenVisible; // (Sacrifice.exe 0x40fb60: not in the lobby and in Options)
@@ -2833,6 +2834,7 @@ final class SacScene: Scene{
 				case "~ftf": element.checked=options.freetypeFonts; break;
 				case "~ppf": element.checked=options.pixelPerfectForms; break;
 				case "~obo": element.checked=options.objectivesOverlay; break;
+				case "~sfr": element.checked=options.showFrame; break;
 				case "~xmn": element.checked=options.xmenu; break;
 				case "~hdr": element.checked=options.enableHdr; break;
 				case "~lit": element.checked=options.enableLights; break;
@@ -2949,6 +2951,7 @@ final class SacScene: Scene{
 				case "~ftf": options.freetypeFonts=element.checked; renderer.setFreetypeFonts(options.freetypeFonts); break;
 				case "~ppf": options.pixelPerfectForms=element.checked; renderer.setPixelPerfectForms(options.pixelPerfectForms); break;
 				case "~obo": options.objectivesOverlay=element.checked; break;
+				case "~sfr": options.showFrame=element.checked; break;
 				case "~xmn": options.xmenu=element.checked; break;
 				case "~hdr": options.enableHdr=element.checked; setupMapEnvironment(); break;
 				case "~lit":

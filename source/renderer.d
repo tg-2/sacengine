@@ -264,6 +264,7 @@ struct RenderInfo(B){
 	bool fpsVisible=false; // toggled with F8
 	string statusLabel; // short text from a mod (mods.d), shown under the FPS box
 	int fps=0;
+	int frame=-1; // number of the current frame of the game, shown next to the FPS box (--show-frame; -1: hidden)
 	bool textCursorVisible=true; // blinking text cursor in the focused entry box (blink phase)
 	float resynchProgress=float.nan; // progress of a resynchronization over the network (NaN: hidden)
 	float startCountdownProgress=float.nan; // loading bar before the synchronized game start (NaN: hidden)
@@ -5708,6 +5709,31 @@ struct Renderer(B){
 		unbindFont(font,rc);
 	}
 
+	void renderFrameNumber(ref RenderInfo!B info,B.RenderContext rc){
+		if(info.frame<0) return;
+		import std.format: sformat;
+		char[32] buffer;
+		auto text=sformat(buffer[],"frame %s",info.frame);
+		auto font=SacFont!B.get(FontType.fndb);
+		auto hudScaling=info.hudScaling;
+		FormatSettings settings={flowType:FlowType.left, scale:hudScaling};
+		auto textSize=font.getSize(text,settings);
+		enum borderSize=8.0f;
+		auto size=Vector2f(max(80.0f*hudScaling,textSize.x+2.0f*borderSize*hudScaling),12.0f*hudScaling);
+		auto upperLeft=Vector3f((info.fpsVisible?88.0f:4.0f)*hudScaling,4.0f*hudScaling,0.0f); // to the right of the FPS box
+		B.colorHUDMaterialBackend.bind(null,rc);
+		B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
+		B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,0.68f));
+		B.colorHUDMaterialBackend.setTransformationScaled(upperLeft,Quaternionf.identity(),Vector3f(size.x,size.y,0.0f),rc);
+		quad.render(rc);
+		B.colorHUDMaterialBackend.unbind(null,rc);
+		auto textPos=upperLeft+Vector3f(borderSize*hudScaling,2.0f*hudScaling,0.0f);
+		bindFont(font,rc);
+		setFontColor(font,Color4f(1.0f,1.0f,1.0f,1.0f));
+		drawText(font,text,textPos.x,textPos.y,settings,info,rc);
+		unbindFont(font,rc);
+	}
+
 	// position, speed and buttons of a replay (see ReplayBar)
 	void renderReplayBar(ref RenderInfo!B info,B.RenderContext rc){
 		if(!info.replayBar.visible) return;
@@ -5796,7 +5822,7 @@ struct Renderer(B){
 		auto textSize=font.getSize(info.statusLabel,settings);
 		enum borderSize=8.0f;
 		auto size=Vector2f(textSize.x+2.0f*borderSize*hudScaling,12.0f*hudScaling);
-		auto upperLeft=Vector3f(4.0f*hudScaling,(info.fpsVisible?20.0f:4.0f)*hudScaling,0.0f); // below the FPS box
+		auto upperLeft=Vector3f(4.0f*hudScaling,(info.fpsVisible||info.frame>=0?20.0f:4.0f)*hudScaling,0.0f); // below the FPS box and the frame number
 		B.colorHUDMaterialBackend.bind(null,rc);
 		B.colorHUDMaterialBackend.bindDiffuse(whiteTexture);
 		B.colorHUDMaterialBackend.setColor(Color4f(0.0f,0.0f,0.0f,0.68f));
@@ -7374,7 +7400,8 @@ struct Renderer(B){
 		auto scale=info.hudScaling;
 		auto background=Color4f(0.0f,0.0f,0.0f,0.68f);
 		auto foreground=Color4f(1.0f,1.0f,1.0f,1.0f);
-		auto y=12.0f*scale;
+		auto boxes=info.fpsVisible||info.frame>=0; // (the FPS box and the frame number are above)
+		auto y=(boxes?20.0f:12.0f)*scale;
 		int numObjectives=0;
 		if(options.objectivesOverlay&&!state.trig.cinematics) foreach(i,flags;state.trig.objectiveFlags){ // (otherwise in the game menu, Mission Objectives)
 			if(!(flags&1)||i>=state.triggers.objectives.length) continue;
@@ -7387,7 +7414,7 @@ struct Renderer(B){
 			y+=triggerTextPanel(text,Vector2f(12.0f*scale,y),min(360.0f*scale,0.45f*info.width),scale,background,color,info,rc)+4.0f*scale;
 		}
 		// original: 0x4665b0, 0x466430, white 10 point text with a black shadow, 12 pixels per line
-		auto valueY=numObjectives?y:5.0f*scale; // (below the objectives, if they are shown)
+		auto valueY=numObjectives||boxes?y:5.0f*scale; // (below the objectives, if they are shown)
 		foreach(value;state.trig.displayedValues){
 			auto text=triggerValueText(value,state);
 			auto font=SacFont!B.get(FontType.fn10);
@@ -7692,6 +7719,7 @@ struct Renderer(B){
 			renderSynchronizationForm(info,rc);
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
+			renderFrameNumber(info,rc);
 			renderStatusLabel(info,rc);
 			renderReplayBar(info,rc);
 			renderNetworkProgress(info,rc);
@@ -7720,6 +7748,7 @@ struct Renderer(B){
 			renderSynchronizationForm(info,rc);
 			renderChatMessages(state,networkState,info,rc);
 			renderFPS(info,rc);
+			renderFrameNumber(info,rc);
 			renderStatusLabel(info,rc);
 			renderReplayBar(info,rc);
 			renderNetworkProgress(info,rc);
