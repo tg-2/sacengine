@@ -16215,18 +16215,21 @@ bool devourSoul(B)(ref MovingObject!B object,int soulId,SacSpell!B ability,Objec
 	return state.soulById!((ref soul,obj,state){
 		if(!soul.state.among(SoulState.normal,SoulState.emerging))
 			return false;
+		if(soul.color(obj.side,state)!=SoulColor.blue) // 0x41e2f9: the soul can have changed since the order was given
+			return false;
 		soul.collectorId=obj.id;
 		soul.state=SoulState.devouring;
 		playSoundAt("ltss",obj.id,state);
 		soul.severSoul(state);
 		auto rbow=SacSpell!B.get(SpellTag.rainbow);
 		foreach(_;0..soul.number){
-			obj.creatureStats.health+=500.0f;
+			auto oldHealth=obj.creatureStats.health,oldMaxHealth=obj.creatureStats.maxHealth;
 			obj.creatureStats.maxHealth+=500.0f;
-			if(isNaN(obj.creatureStats.effects.devourRegenerationIncrement)) // TODO: needed?
-				obj.creatureStats.effects.devourRegenerationIncrement=0.25f*obj.creatureStats.maxHealth;
-			else obj.creatureStats.effects.devourRegenerationIncrement=0.75*obj.creatureStats.effects.devourRegenerationIncrement+125.0f;
-			obj.creatureStats.regeneration+=obj.creatureStats.effects.devourRegenerationIncrement/60.0f;
+			if(oldHealth==oldMaxHealth) obj.creatureStats.health=obj.creatureStats.maxHealth;
+			else obj.creatureStats.health=min(oldHealth*(obj.creatureStats.maxHealth/oldMaxHealth),obj.creatureStats.maxHealth); // SoulEaterRun 0x41e1f0: keeps the percentage
+			// 0x41e426: regeneration=(3*regeneration+maxHealth)/4, in whole hit points per minute (rounded down)
+			auto regeneration=cast(int)round(obj.creatureStats.regeneration*60.0f);
+			obj.creatureStats.regeneration=(3*regeneration+cast(int)obj.creatureStats.maxHealth)/4/60.0f;
 			obj.creatureStats.meleeResistance*=0.9f;
 			obj.creatureStats.directSpellResistance*=0.9f;
 			obj.creatureStats.splashSpellResistance*=0.9f;
@@ -18673,7 +18676,12 @@ void updateSoul(B)(ref Soul!B soul, ObjectState!B state){
 			Vector3f targetPosition;
 			if(soul.state==SoulState.collecting)
 				targetPosition=state.movingObjectById!((wiz)=>wiz.center+Vector3f(0.0f,0.0f,0.5f),()=>soul.position)(soul.collectorId);
-			else targetPosition=state.movingObjectById!((wiz)=>wiz.shotPosition,()=>soul.position)(soul.collectorId);
+			else{
+				targetPosition=state.movingObjectById!((wiz)=>wiz.shotPosition,()=>soul.position)(soul.collectorId);
+				// SoulEaterRun 0x41e1f0: repeats the sound with probability 1/64 per tick until the soul is gone
+				if(state.uniform(64)==0&&state.movingObjectById!((ref obj)=>obj.isAlive,()=>false)(soul.collectorId))
+					playSoundAt("ltss",soul.collectorId,state);
+			}
 			soul.position=factor*soul.position+(1.0f-factor)*targetPosition;
 			if(soul.scaling<=0.0f){
 				soul.scaling=0.0f;
