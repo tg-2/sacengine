@@ -20352,8 +20352,10 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 							ritual.roundFrame=max(ritual.roundFrame,drainEnd-updateFPS);
 						}
 					}
-					auto maxHealth=creature?state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature):0.0f;
-					if(advance) giveXPToSide(side,maxHealth/drainFrames,state);
+					if(type==RitualType.convert){ // original (0x4480bb): a desecration only gives the experience for its damage
+						auto maxHealth=creature?state.movingObjectById!((ref obj)=>obj.creatureStats.maxHealth,()=>0.0f)(creature):0.0f;
+						giveXPToSide(side,maxHealth/drainFrames,state);
+					}
 					// the victim cries and bleeds while it is tortured (original: 0x448190)
 					if(creature) state.movingObjectById!((ref obj,state){
 						obj.yell(state);
@@ -20366,9 +20368,10 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 					if(type==RitualType.desecrate&&!targetDead){
 						auto numSouls=creature?state.movingObjectById!((ref obj)=>obj.sacObject.numSouls,()=>0)(creature):0;
 						static void drain(ref MovingObject!B wizard,int caster,int side,int numSouls,ObjectState!B state){
-							dealDesecrationDamage(wizard,(200.0f*(1+numSouls))/Ritual!B.maxDrainFrames,caster,side,state);
+							// original: 100*(1+souls) per second (0x465634), 400*(1+souls) per round, before the resistance (0.5 for all wizards)
+							dealDesecrationDamage(wizard,(400.0f*(1+numSouls))/Ritual!B.maxDrainFrames,caster,side,state);
 							drainMana(wizard,(40.0f*(1+numSouls))/Ritual!B.maxDrainFrames,state);
-							drainXPFromSide(wizard.side,(3000.0f*(1+numSouls))/Ritual!B.maxDrainFrames,state); // TODO: correct?
+							drainXPFromSide(wizard.side,800*(1+numSouls)/60,state); // original: whole points per tick (0x465651)
 						}
 						if(targetAlive) state.movingObjectById!(drain,(){})(targetWizard,caster,side,numSouls,state);
 					}
