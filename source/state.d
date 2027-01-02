@@ -6257,7 +6257,7 @@ struct Poison{
 	int creature;
 	float poisonDamage;
 	int lifetime;
-	bool infectuous;
+	float infectionRangeSqr; // 0: does not infect other creatures
 	int attacker;
 	int attackerSide;
 	DamageMod damageMod;
@@ -11022,6 +11022,17 @@ void healFromDrain(B)(int attacker,float actualDamage,ObjectState!B state){
 	if(state.isValidTarget(attacker,TargetType.creature))
 		return state.movingObjectById!(healFromDrain,(){})(attacker,actualDamage,state);
 }
+// original (0x43fe63, 0x482f50): whenever a creature is poisoned (by a projectile or by infection), the poisoning creature is
+// healed at once for the full amount of the poison, in addition to the heal from the damage that the poison deals
+void healFromPoisoning(B)(ref MovingObject!B attacker,float poisonAmount,ObjectState!B state){
+	if(!attacker.isAlive) return; // (original: the poison of the cloud of a dead Necryl belongs to the cloud, which cannot be healed)
+	if(attacker.isGuardian) poisonAmount*=1.5f;
+	attacker.healFromDrain(poisonAmount,state);
+}
+void healFromPoisoning(B)(int attacker,float poisonAmount,ObjectState!B state){
+	if(state.isValidTarget(attacker,TargetType.creature))
+		return state.movingObjectById!(healFromPoisoning,(){})(attacker,poisonAmount,state);
+}
 
 void recordDamageForSide(B)(int side,float damage,ObjectState!B state){
 	auto wizard=state.getWizardForSide(side);
@@ -11060,7 +11071,6 @@ enum DamageMod{
 	ignite=1<<6,
 	desecration=1<<7,
 	peirceShield=1<<8,
-	ignoreFriendly=1<<9,
 	continuous=1<<10, // damage over time, does not bleed
 }
 
@@ -11257,7 +11267,7 @@ float dealRawDamage(B)(ref MovingObject!B object,float damage,int attackingSide,
 	float actualDamage;
 	if(!(damageMod&DamageMod.fall)||object.isSacDoctor){ // TODO: do sac doctors take fall damage at all?
 		if(!object.canDamage(state)){ object.unfreeze(state); return 0.0f; }
-		actualDamage=damage*state.sideDamageMultiplier(attackingSide,object.side,damageMod);
+		actualDamage=damage*state.sideDamageMultiplier(attackingSide,object.side);
 		// (guardian: resistances, see targetStats)
 		if(auto passive=object.sacObject.passiveOnDamage){
 			switch(passive.tag){
@@ -11425,7 +11435,7 @@ float dealDamageIgnoreGuardians(B)(ref Building!B building,float damage,int atta
 		if(damageMod&DamageMod.splash) damageMultiplier*=building.splashSpellResistance;
 		else damageMultiplier*=building.directSpellResistance;
 	}
-	auto totalDamage=damageMultiplier*damage*state.sideDamageMultiplier(attackingSide,building.side,damageMod);
+	auto totalDamage=damageMultiplier*damage*state.sideDamageMultiplier(attackingSide,building.side);
 	if(damageMod&DamageMod.ignite&&!(damageMod&DamageMod.continuous)) // original: accumulated damage (0x454810) calls no interrupts
 		igniteBuilding(building,cast(int)totalDamage,state);
 	auto actualDamage=min(building.health,totalDamage);
@@ -11674,7 +11684,7 @@ float dealDesecrationDamage(B)(ref MovingObject!B object,float damage,int caster
 float dealPoisonDamage(B)(ref MovingObject!B object,float damage,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
 	if(object.id==attacker?object.isGuardian:attacker&&state.movingObjectById!((ref attacker)=>attacker.isGuardian,()=>false)(attacker))
 		damage*=1.5f;
-	return object.dealDamage(damage,attacker,attackerSide,damageMod|DamageMod.ignoreFriendly,state);
+	return object.dealDamage(damage,attacker,attackerSide,damageMod,state);
 }
 
 float dealFireDamage(T,B)(ref T object,float rangedDamage,float spellDamage,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
@@ -14235,7 +14245,7 @@ bool necrylShoot(B)(int attacker,int side,int intendedTarget,float accuracy,Vect
 	return true;
 }
 
-bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,bool infectuous,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff,ObjectState!B state){
+bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,float infectionRangeSqr,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff,ObjectState!B state){
 	// original (0x43fe00): there is at most one poison (POIS) per creature, and new poison is merged into it.
 	if(!obj.creatureState.mode.canBePoisoned) return false;
 	void setStats(ref Poison poison){
@@ -14256,7 +14266,7 @@ bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,bool infec
 			poison.lifetime=max(remaining,lifetime);
 			poison.frame=0;
 			if(poison.lifetime>0) poison.poisonDamage=max(poison.poisonDamage,(oldAmount+newAmount)/poison.lifetime);
-			poison.infectuous|=infectuous;
+			poison.infectionRangeSqr=max(poison.infectionRangeSqr,infectionRangeSqr);
 			poison.attacker=attacker;
 			poison.attackerSide=attackerSide;
 			poison.resistanceDebuff=min(poison.resistanceDebuff,resistanceDebuff);
@@ -14266,15 +14276,15 @@ bool poison(B)(ref MovingObject!B obj,float poisonDamage,int lifetime,bool infec
 			return true;
 		}
 	}
-	auto poison=Poison(obj.id,poisonDamage,lifetime,infectuous,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff);
+	auto poison=Poison(obj.id,poisonDamage,lifetime,infectionRangeSqr,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff);
 	setStats(poison);
 	state.addEffect(poison);
 	return true;
 }
 
 enum poisonDamageFactor=1.5f; // original (0x4403ec): PoisonRun deals 3/2 of the damage per second
-bool poison(B)(ref MovingObject!B obj,SacSpell!B rangedAttack,bool infectuous,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
-	return poison(obj,rangedAttack.amount/rangedAttack.duration,cast(int)(rangedAttack.duration*updateFPS),infectuous,attacker,attackerSide,damageMod,
+bool poison(B)(ref MovingObject!B obj,SacSpell!B rangedAttack,float infectionRangeSqr,int attacker,int attackerSide,DamageMod damageMod,ObjectState!B state){
+	return poison(obj,rangedAttack.amount/rangedAttack.duration,cast(int)(rangedAttack.duration*updateFPS),infectionRangeSqr,attacker,attackerSide,damageMod,
 	              rangedAttack.spellArgInt("ires",0),rangedAttack.spellArgFloat("freg",1.0f),rangedAttack.spellArgInt("iacc",0),state);
 }
 
@@ -25472,13 +25482,13 @@ int plagueDropCollisionTarget(B)(Vector3f position,ObjectState!B state){
 void plagueDropExplosion(B)(ref PlagueDrop!B plagueDrop,int target,ObjectState!B state){
 	with(plagueDrop){
 		playSoundAt("xdlb",position,state);
-		// original (0x432bb0): poison with 3/4 of the amount for 10 seconds
+		// original (0x432bb0): poison with 3/4 of the amount for 10 seconds, infects within a squared distance of damageRange
 		Vector3f[2] hitbox=scaleBox(plagueDropHitbox,1.75f);
 		hitbox[]+=position;
 		if(target&&state.isValidTarget(target)){
 			state.movingObjectById!((ref obj,hitbox,position,spell,attacker,side,state){
 				playSoundAt("hsid",obj.id,state);
-				obj.poison(0.075f*spell.amount,10*updateFPS,true,attacker,side,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
+				obj.poison(0.075f*spell.amount,10*updateFPS,spell.damageRange,attacker,side,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
 				*hitbox=obj.hitbox;
 				*position=boxCenter(*hitbox);
 			},(){})(target,&hitbox,&position,spell,wizard,side,state);
@@ -25487,7 +25497,7 @@ void plagueDropExplosion(B)(ref PlagueDrop!B plagueDrop,int target,ObjectState!B
 			if(target.id==directTarget) return;
 			auto distance=boxPointDistance(target.hitbox,position);
 			if(distance>radius) return;
-			state.movingObjectById!(poison,()=>false)(target.id,0.075f*spell.amount*0.1f*(1.0f-distance/radius),10*updateFPS,true,attacker,attackerSide,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
+			state.movingObjectById!(poison,()=>false)(target.id,0.075f*spell.amount*0.1f*(1.0f-distance/radius),10*updateFPS,spell.damageRange,attacker,attackerSide,DamageMod.spell|DamageMod.splash,0,1.0f,0,state);
 		}
 		auto radius=spell.damageRange;
 		auto offset=Vector3f(radius,radius,radius);
@@ -28030,8 +28040,8 @@ bool updateNecrylProjectile(B)(ref NecrylProjectile!B necrylProjectile,ObjectSta
 		switch(target.type){
 			case TargetType.terrain: return terminate();
 			case TargetType.creature:
-				state.movingObjectById!(healFromDrain,(){})(attacker,rangedAttack.amount,state);
-				state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,true,attacker,side,DamageMod.ranged,state);
+				healFromPoisoning(attacker,rangedAttack.amount,state);
+				state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,rangedAttack.effectRange,attacker,side,DamageMod.ranged,state); // original (0x440039): the squared distance is compared with effectRange
 				return terminate();
 			case TargetType.building:
 				dealRangedDamage(target.id,rangedAttack,attacker,side,direction,DamageMod.none,state);
@@ -28058,21 +28068,29 @@ int poisonParticlesMaxLifetime(B)(int id,Vector3f[2] hitbox,int remaining){ retu
 }
 bool updatePoison(B)(ref Poison poison,ObjectState!B state){
 	if(!state.isValidTarget(poison.creature,TargetType.creature)) return false;
-	if(poison.infectuous&&poison.lifetime-poison.frame>updateFPS){ // original (0x440428): only while more than 60 ticks remain
-		state.movingObjectById!((ref obj,poison,state){
+	if(poison.infectionRangeSqr>0.0f&&poison.lifetime-poison.frame>updateFPS){ // original (0x440428): only while more than 60 ticks remain
+		Vector3f[2] hitbox;
+		if(state.movingObjectById!((ref obj,hitbox,state){
 			if(!obj.creatureAI.isOnAIQueue) obj.creatureAI.isOnAIQueue=state.pushToAIQueue(obj.side,obj.id);
-			if(!state.frontOfAIQueue(obj.side,obj.id)) return;
-			auto hitbox=obj.hitbox;
-			hitbox[0]-=2.0f, hitbox[1]+=2.0f;
-			static void infect(ProximityEntry target,ObjectState!B state,int creature,float poisonDamage,int lifetime,int attacker,int attackerSide,DamageMod damageMod,int resistanceDebuff,float regenerationFactor,int accuracyDebuff){
-				if(target.id==creature) return;
-				state.movingObjectById!((ref next,creature,poisonDamage,lifetime,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state){
-					if(next.creatureStats.effects.numPoisons) return; // original (0x43fffa)
-					next.poison(poisonDamage,lifetime,true,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state);
-				},(){})(target.id,creature,poisonDamage,lifetime,attacker,attackerSide,damageMod,resistanceDebuff,regenerationFactor,accuracyDebuff,state);
+			*hitbox=obj.hitbox;
+			return state.frontOfAIQueue(obj.side,obj.id);
+		},()=>false)(poison.creature,&hitbox,state)){
+			static void infect(ProximityEntry target,ObjectState!B state,Vector3f[2] hitbox,Poison poison){
+				if(target.id==poison.creature) return;
+				if(boxBoxDistanceSqr(hitbox,target.hitbox)>poison.infectionRangeSqr) return; // original (0x440039)
+				auto lifetime=poison.lifetime-poison.frame;
+				if(state.movingObjectById!((ref next,poison,lifetime,state){
+					if(next.creatureStats.effects.numPoisons) return false; // original (0x43fffa)
+					if(next.creatureStats.effects.healTimer>=0) return false; // original (0x43ffe6): not while it is being healed
+					return next.poison(poison.poisonDamage,lifetime,poison.infectionRangeSqr,poison.attacker,poison.attackerSide,poison.damageMod,poison.resistanceDebuff,poison.regenerationFactor,poison.accuracyDebuff,state);
+				},()=>false)(target.id,poison,lifetime,state))
+					healFromPoisoning(poison.attacker,poison.poisonDamage*lifetime/updateFPS,state); // (attacker can be any of the creatures involved)
 			}
-			collisionTargets!infect(hitbox,state,obj.id,poison.poisonDamage,poison.lifetime-poison.frame,poison.attacker,poison.attackerSide,poison.damageMod,poison.resistanceDebuff,poison.regenerationFactor,poison.accuracyDebuff);
-		},(){})(poison.creature,&poison,state);
+			auto range=sqrt(poison.infectionRangeSqr);
+			auto offset=Vector3f(range,range,range);
+			Vector3f[2] infectionHitbox=[hitbox[0]-offset,hitbox[1]+offset];
+			collisionTargets!infect(infectionHitbox,state,hitbox,poison);
+		}
 	}
 	return state.movingObjectById!((ref obj,poison,state){
 		bool removePoison(){
@@ -28922,8 +28940,8 @@ bool updatePoisonDart(B)(ref PoisonDart!B poisonDart,ObjectState!B state){
 		switch(target.type){
 			case TargetType.terrain: return terminate();
 			case TargetType.creature:
-				state.movingObjectById!(healFromDrain,(){})(attacker,rangedAttack.amount,state);
-				state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,false,attacker,side,DamageMod.ranged,state);
+				healFromPoisoning(attacker,rangedAttack.amount,state);
+				state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,0.0f,attacker,side,DamageMod.ranged,state);
 				return terminate();
 			case TargetType.building:
 				dealRangedDamage(target.id,rangedAttack,attacker,side,direction,DamageMod.none,state);
@@ -29474,8 +29492,8 @@ bool updateHellmouthProjectile(B)(ref HellmouthProjectile!B hellmouthProjectile,
 					terminate();
 					break;
 				case TargetType.creature:
-					state.movingObjectById!(healFromDrain,(){})(attacker,rangedAttack.amount,state);
-					state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,false,attacker,side,DamageMod.ranged,state);
+					healFromPoisoning(attacker,rangedAttack.amount,state);
+					state.movingObjectById!(poison,()=>false)(target.id,rangedAttack,0.0f,attacker,side,DamageMod.ranged,state);
 					startFollowing(target.id);
 					break;
 				case TargetType.building:
@@ -29855,7 +29873,8 @@ void poisonAt(B)(int id,int side,SacSpell!B ability,Vector3f position,ObjectStat
 		if(distance>radius) return;
 		state.movingObjectById!((ref obj,ability,attacker,attackerSide,state){
 			if(obj.creatureStats.effects.numPoisons) return; // original (0x440ba3)
-			obj.poison(ability,false,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state);
+			if(obj.creatureStats.effects.healTimer>=0) return; // original (0x440b95)
+			obj.poison(ability,ability.effectRange,attacker,attackerSide,DamageMod.splash|DamageMod.spell,state);
 		},(){})(target.id,ability,attacker,attackerSide,state);
 	}
 	auto radius=ability.effectRange;
@@ -33902,12 +33921,11 @@ final class ObjectState(B){ // (update logic)
 		if(sid.sides[from].enemySides&(1u<<towards)) return Stance.enemy;
 		return Stance.neutral;
 	}
-	float sideDamageMultiplier(int attackerSide,int defenderSide,DamageMod damageMod){
+	float sideDamageMultiplier(int attackerSide,int defenderSide){
 		auto r=incomingDamageMultiplier(defenderSide);
 		if(attackerSide==-1) return r;
 		switch(getStance(attackerSide,defenderSide)){
 			case Stance.ally:
-				if(damageMod&DamageMod.ignoreFriendly) goto default;
 				return friendlyDamageFactor*r;
 			default: return r;
 		}
