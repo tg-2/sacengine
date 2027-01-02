@@ -55,6 +55,7 @@ struct CampaignRules{
 	bool warlords=false; // the Warlord bot plays the enemy wizards
 	bool lobby=false; // a lobby opens before every mission
 	bool multiplayer=false; // other players can join this lobby and play the other wizards of the map (see campaignSlots)
+	                        // (when the campaign is chosen: the multiplayer menu opens, where the player chooses whether and how they can)
 	bool server=false; // the lobby is a game on the dedicated server (Internet mode, see SacScene.openInternetCampaign)
 }
 
@@ -106,11 +107,19 @@ final class CampaignSession{
 		missionStarted=true;
 		saveGame();
 	}
-	void restartMission(){ saved.wiz=atMission; } // (Restart in the defeat form: the same game again)
+	void restartMission(){ // (Restart in the defeat form: the same game again)
+		saved.wiz=atMission;
+		missionStarted=true;
+	}
+	void leaveMission(){ // (left before the game has started: the same mission can be started again)
+		if(missionStarted) saved.wiz=atStart;
+		missionStarted=false;
+	}
 
 	// result of the mission (0x49ea00): after a victory finished is what became of the wizard (its level is that of the game)
 	void endMission(MissionResult result,lazy Wiz finished){
 		saved.wiz=result==MissionResult.victory?finished:atStart;
+		missionStarted=false;
 	}
 	// the same mission from its start, after endMission with a defeat (Restart in the defeat form if the mission has a lobby)
 	string repeatMission(){ return mission; }

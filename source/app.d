@@ -779,6 +779,18 @@ int run(string[] args){
 	Options* activeOptions=&options;
 	string savedGameMode=null; // (the current game is a saved game that was loaded: its SaveInfo.mode)
 	Continuation!B continuation=null; // (main menu: the next multiplayer game continues the recording whose replay was left with "Play From Here")
+	import campaign: CampaignSession;
+	CampaignSession campaign=null; // the campaign that is being played
+	string campaignMap=null; // the mission that starts next
+	// The campaign was chosen with a multiplayer lobby: until its next mission has started, the next game that is created in the
+	// multiplayer menu (local game, TCP/IP, LAN, Internet) is the lobby of this mission (as with continuation)
+	bool campaignFromMenu=false;
+	bool campaignPending(){ return campaignFromMenu&&campaign&&campaignMap; }
+	void cancelCampaign(){
+		campaign=null;
+		campaignMap=null;
+		campaignFromMenu=false;
+	}
 	void beginLobby(Lobby!B newLobby,ref Options options){
 		activeOptions=&options;
 		savedGameMode=null;
@@ -802,7 +814,10 @@ int run(string[] args){
 			}
 			import loading: loadingStatus;
 			if(newLobby.network) newLobby.network.updateLoadingProgress(loadingStatus.progress); // (for the other players' synchronization form)
-			if(finished) newLobby.continuation=continuation=null; // (the game has started)
+			if(finished){ // (the game has started)
+				newLobby.continuation=continuation=null;
+				if(newLobby.campaign) campaignMap=null;
+			}
 			return !finished;
 		});
 		B.setRestartGame(()=>lobby.canRestart()||lobby.campaignHasLobby,(){ // (campaign with a lobby: see campaignRepeat)
@@ -829,8 +844,6 @@ int run(string[] args){
 	}
 	import internet: InternetSession,ServerLogin;
 	import replay: ReplaySender;
-	import campaign: CampaignSession;
-	CampaignSession campaign=null; // the campaign that is being played
 	bool missionOver=false; // (its current mission has a result)
 	struct JoinOptions{ Options* options; GameMode gameMode; int[] sides; Settings settings; } // (what the lobby of a campaign changes)
 	JoinOptions beforeJoin; // (options for the next game, if the joined one is a mission of a campaign)
@@ -846,7 +859,11 @@ int run(string[] args){
 		auto joining=joiningLobby=makeLobby!B(options);
 		joining.serverLogin=server;
 		joining.campaign=mission;
-		joining.onReturnToCampaign=(CampaignSession session){ campaign=session; };
+		joining.onReturnToCampaign=(CampaignSession session){
+			campaign=session;
+			campaignFromMenu=true;
+			if(!session.missionStarted) campaignMap=session.mission; // (back in its lobby: as if this player had just created it)
+		};
 		joining.continuation=continuation; // (used if this player creates the game on the server)
 		B.setMainMenuJoinStatus(options.joinIP==broadcast?MainMenuJoinStatus.finding:MainMenuJoinStatus.joining);
 		B.addLogicCallback((){
@@ -861,6 +878,7 @@ int run(string[] args){
 			}
 			if(!connected) return true;
 			joiningLobby=null;
+			if(!mission) cancelCampaign(); // (this player has joined another game instead)
 			B.setMainMenuJoinStatus(MainMenuJoinStatus.joined);
 			beginLobby(joining,options);
 			return false;
@@ -868,7 +886,6 @@ int run(string[] args){
 		return true;
 	}
 	import campaign: CampaignRules, MissionResult, finishedWizard, campaignFileName;
-	string campaignMap=null; // the mission that starts next
 	// the current game or lobby is left (back to the main menu, or another game is loaded)
 	void discardGame(){
 		abortJoining(*activeOptions);
@@ -883,6 +900,7 @@ int run(string[] args){
 			lobby.network.endGame();
 			campaign.endGame();
 		}
+		if(campaignPending&&!missionOver) campaign.leaveMission(); // (e.g. Cancel in the lobby: back to the multiplayer menu)
 		missionOver=false;
 		if(lobby&&lobby.network) lobby.network.shutdown();
 		if(lobby&&(lobby.data.campaign||lobby.gameInit.campaign.active)){ // (its map and settings are not for other games)
@@ -896,7 +914,7 @@ int run(string[] args){
 			if(lobby.isHost&&activeOptions.gameMode!=GameMode.scenario) activeOptions.teamSizes=lobby.data.teamSizes.data.dup;
 		}
 		lobby=null;
-		if(!campaignMap) campaign=null; // (otherwise the next mission follows)
+		if(!campaignMap) cancelCampaign(); // (otherwise the next mission follows)
 		B.setRestartGame(null,null);
 		import core.memory: GC;
 		GC.collect();
@@ -1010,7 +1028,7 @@ int run(string[] args){
 		import wiz: SavedWiz, loadWiz, displayName;
 		void setCampaignMission(){
 			campaignOptions.map=campaignMap;
-			campaignMap=null;
+			if(!campaignFromMenu) campaignMap=null; // (otherwise once it has started, see beginLobby)
 			campaignOptions.gameMode=GameMode.scenario;
 			// (a lobby before every mission: the player of the campaign hosts it if others can join, it has a slot for each wizard of the map)
 			campaignOptions.lobby=options.lobby||campaign.rules.lobby;
@@ -1027,6 +1045,12 @@ int run(string[] args){
 			campaignLobby.campaign=campaign;
 			beginLobby(campaignLobby,campaignOptions);
 			return true;
+		}
+		// the lobby of the pending campaign, those of its later missions are opened in the same way
+		bool startPendingCampaign(bool multiplayer){
+			campaign.rules.multiplayer=multiplayer;
+			campaign.rules.server=false;
+			return startCampaignMission();
 		}
 		Options replayOptions=menuOptions;
 		import dagonBackend: MainMenuActions;
@@ -1077,13 +1101,25 @@ int run(string[] args){
 					campaignMap=campaign.startLevel();
 				}catch(Exception e){
 					stderr.writeln("failed to start the campaign: ",e.msg);
-					campaign=null;
+					cancelCampaign();
 					return false;
 				}
-				if(!campaignMap) campaign=null; // (already completed)
-				return !!campaignMap&&(rules.server||startCampaignMission()); // (on the server: see joinInternetGame)
+				if(!campaignMap){ // (already completed)
+					cancelCampaign();
+					return false;
+				}
+				continuation=null;
+				campaignFromMenu=rules.multiplayer;
+				if(!campaignFromMenu) return startCampaignMission();
+				if(!multiplayerName.length){ // (no wizard was chosen for multiplayer games: this one, if the player joins a game instead)
+					multiplayerName=multiplayerOptions.name=displayName(saved.wiz.name);
+					multiplayerOptions.wizard=saved.wiz.tag;
+				}
+				return true;
 			},
 			startCampaignMission: &startCampaignMission,
+			campaignPending: &campaignPending,
+			cancelCampaign: &cancelCampaign,
 			campaignActive: ()=>!!campaign,
 			campaignResult: (MissionResult result){
 				if(!campaign||!lobby||!lobby.gameState) return;
@@ -1114,6 +1150,7 @@ int run(string[] args){
 			},
 			// multiplayer (forms mply and tcpi): the lobby opens without a map
 			startLocalGame: (){
+				if(campaignPending) return startPendingCampaign(false);
 				setMultiplayerConnection(options.host); // (with --host=0 as host that accepts observers)
 				multiplayerOptions.lobby=true; // (a local game stops in the lobby, computer players can be added)
 				multiplayerOptions.numSlots=max(multiplayerOptions.numSlots,2); // (TODO: from the map once it can be chosen in the lobby)
@@ -1121,6 +1158,7 @@ int run(string[] args){
 				return true;
 			},
 			hostGame: (){
+				if(campaignPending) return startPendingCampaign(true);
 				if(!multiplayerOptions.host) multiplayerOptions.numSlots=2; // (as --host)
 				setMultiplayerConnection(true);
 				startLobby(*nextMultiplayerOptions(),continuation);
@@ -1132,9 +1170,7 @@ int run(string[] args){
 				return joinFromMainMenu(address,multiplayerOptions);
 			},
 			cancelJoin: (){
-				abortJoining(multiplayerOptions);
-				campaign=null; // (its next mission was about to be opened on the server)
-				campaignMap=null;
+				abortJoining(*activeOptions);
 				if(!lobby) return;
 				// already joined, but the lobby is not shown yet (e.g. the map is on its way): leave it, otherwise this player stays in the
 				// lobby of the others and cannot join another one
@@ -1158,11 +1194,12 @@ int run(string[] args){
 				auto login=ServerLogin.parse(options.server,useZerotier,KeyPair.fromFile(options.playerKey),options.serverKeys);
 				return new InternetSession(login,options.commit,multiplayerName,options.replayFolder);
 			}:null,
-			joinInternetGame: (InternetSession session){
+			joinInternetGame: (InternetSession session,bool created){
 				if(joiningLobby||lobby) return false;
 				auto login=session.login;
 				login.ticket=session.takeTicket();
-				if(campaignMap){ // (the game was created for the next mission of the campaign)
+				if(created&&campaignPending){ // (the game was created for the next mission of the campaign)
+					campaign.rules.multiplayer=campaign.rules.server=true;
 					setCampaignMission();
 					campaignOptions.name=session.nickname; // (the wizard keeps its name, see initCampaignGame)
 					return joinFromMainMenu(login.host,campaignOptions,login,campaign);
