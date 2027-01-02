@@ -141,6 +141,7 @@ struct Options{
 	// global game mode settings:
 	GameMode gameMode=GameMode.skirmish;
 	int gameModeParam;
+	bool scenarioLobby=false; // (set by the main menu, "Open Lobby" on the scenario screen) the map gives the slots of the lobby, see campaign.scenarioSlots
 	int replicateCreatures=1;
 	int protectManafounts=0;
 	bool terrainSineWave=false;

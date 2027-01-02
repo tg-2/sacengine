@@ -967,6 +967,22 @@ final class SacForm(B){
 		});
 	}
 
+	// scenario screen (g_1p) with "Open Lobby" between Start and Cancel
+	private static SacForm!B scenarioForm;
+	static SacForm!B scenario(){
+		if(scenarioForm) return scenarioForm;
+		return scenarioForm=derived("p1_g",(ref FormHeader header,ref Element[] elements){
+			auto start=elements.countUntil!(e=>e.id=="__ko"), cancel=elements.countUntil!(e=>e.id=="lcnc");
+			enforce(start!=-1&&cancel!=-1,"form element not found");
+			auto button=elements[cancel];
+			button.id=button.text=scenarioLobbyId;
+			button.mouseover="ybos";
+			elements[cancel].top+=button.top-elements[start].top;
+			elements=elements[0..cancel]~button~elements[cancel..$];
+		});
+	}
+	enum char[4] scenarioLobbyId="ybls";
+
 	// game menu (gmnu) in a replay: "Play From Here" instead of Save Game (a replay cannot be saved)
 	private static SacForm!B replayMenuForm;
 	static SacForm!B replayMenu(){

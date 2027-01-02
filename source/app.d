@@ -791,6 +791,9 @@ int run(string[] args){
 		campaignMap=null;
 		campaignFromMenu=false;
 	}
+	// "Open Lobby" on the scenario screen: until it has started, the next game that is created in the multiplayer menu is the lobby of this
+	// scenario (as above)
+	string scenarioMap=null;
 	void beginLobby(Lobby!B newLobby,ref Options options){
 		activeOptions=&options;
 		savedGameMode=null;
@@ -817,6 +820,7 @@ int run(string[] args){
 			if(finished){ // (the game has started)
 				newLobby.continuation=continuation=null;
 				if(newLobby.campaign) campaignMap=null;
+				if(options.scenarioLobby) scenarioMap=null;
 			}
 			return !finished;
 		});
@@ -879,6 +883,7 @@ int run(string[] args){
 			if(!connected) return true;
 			joiningLobby=null;
 			if(!mission) cancelCampaign(); // (this player has joined another game instead)
+			if(!options.scenarioLobby) scenarioMap=null;
 			B.setMainMenuJoinStatus(MainMenuJoinStatus.joined);
 			beginLobby(joining,options);
 			return false;
@@ -907,7 +912,8 @@ int run(string[] args){
 		if(campaignPending&&!missionOver) campaign.leaveMission(); // (e.g. Cancel in the lobby: back to the multiplayer menu)
 		missionOver=false;
 		if(lobby&&lobby.network) lobby.network.shutdown();
-		if(lobby&&(lobby.data.campaign||lobby.gameInit.campaign.active)){ // (its map and settings are not for other games)
+		bool joinedScenario=lobby&&beforeJoin.options is activeOptions&&(lobby.data.settings.gameMode==GameMode.scenario||lobby.gameInit.gameMode==GameMode.scenario);
+		if(lobby&&(lobby.data.campaign||lobby.gameInit.campaign.active)||joinedScenario){ // (its map and settings are not for other games)
 			if(beforeJoin.options is activeOptions){
 				activeOptions.gameMode=beforeJoin.gameMode;
 				activeOptions.sides=beforeJoin.sides;
@@ -1002,9 +1008,30 @@ int run(string[] args){
 		Options scenarioOptions=menuOptions;
 		Options multiplayerOptions=menuOptions;
 		multiplayerOptions.lobby=true;
-		// a game that continues a recording gets its map etc. from there, the next game has the settings from before again
-		Options continuedOptions;
-		Options* nextMultiplayerOptions(){
+		// a game that continues a recording gets its map etc. from there, the next game has the settings from before again (also after the
+		// lobby of a scenario)
+		Options continuedOptions, scenarioLobbyOptions;
+		Options* nextMultiplayerOptions(bool onServer=false){
+			if(scenarioMap){
+				scenarioLobbyOptions=multiplayerOptions;
+				auto scenario=&scenarioLobbyOptions;
+				scenario.map=scenarioMap;
+				scenario.gameMode=GameMode.scenario;
+				scenario.scenarioLobby=scenario.lobby=true;
+				scenario.slot=0;
+				scenario.team=-1;
+				scenario.sides=null;
+				scenario.teamSizes=null;
+				scenario.gods=null;
+				scenario.botSlots=null;
+				scenario.autoStart=false; // (the computer players are already there)
+				if(!onServer) scenario.name=scenarioOptions.name; // (otherwise the nickname of the account)
+				scenario.wizard=scenarioOptions.wizard;
+				scenario.customSpellbook=scenarioOptions.customSpellbook;
+				scenario.randomGod=(lobbyRandomGod||options.randomGod)&&!scenario.customSpellbook.length;
+				scenario.spellbook=scenario.customSpellbook.length?scenario.customSpellbook:options.spellbook;
+				return &scenarioLobbyOptions;
+			}
 			if(!continuation) return &multiplayerOptions;
 			continuedOptions=multiplayerOptions;
 			continuedOptions.quickContinue=true; // (the state of the replay is used)
@@ -1103,6 +1130,17 @@ int run(string[] args){
 				startLobby(scenarioOptions);
 				return true;
 			},
+			openScenarioLobby: (string map){ // (see nextMultiplayerOptions)
+				continuation=null;
+				cancelCampaign();
+				scenarioMap=map;
+				if(multiplayerName.length) return; // (as for a campaign with a multiplayer lobby)
+				multiplayerName=multiplayerOptions.name=scenarioOptions.name;
+				multiplayerOptions.wizard=scenarioOptions.wizard;
+			},
+			scenarioPending: ()=>!!scenarioMap,
+			cancelScenario: (){ scenarioMap=null; },
+			scenarioLobbyActive: ()=>lobby&&activeOptions.scenarioLobby,
 			// campaign (form rost): the saved wizard continues it
 			startCampaign: (SavedWiz saved,CampaignRules rules){
 				try{
@@ -1118,6 +1156,7 @@ int run(string[] args){
 					return false;
 				}
 				continuation=null;
+				scenarioMap=null;
 				campaignFromMenu=rules.multiplayer;
 				if(!campaignFromMenu) return startCampaignMission();
 				if(!multiplayerName.length){ // (no wizard was chosen for multiplayer games: this one, if the player joins a game instead)
@@ -1193,6 +1232,7 @@ int run(string[] args){
 			canContinueReplay: ()=>lobby&&lobby.playback&&Continuation!B.possible(B.state),
 			continueReplay: (){
 				continuation=new Continuation!B(lobby.playback,B.state);
+				scenarioMap=null;
 				mainMenu=true;
 			},
 			cancelContinuation: (){ continuation=null; },
@@ -1216,7 +1256,8 @@ int run(string[] args){
 				setMultiplayerConnection(false);
 				multiplayerOptions.name=session.nickname;
 				if(!options.host) multiplayerOptions.numSlots=2; // (if this player hosts the game, as --host)
-				return joinFromMainMenu(login.host,*nextMultiplayerOptions(),login,null,continuation);
+				if(!created&&scenarioMap) return joinFromMainMenu(login.host,multiplayerOptions,login); // (a game of another player)
+				return joinFromMainMenu(login.host,*nextMultiplayerOptions(true),login,null,continuation);
 			},
 			// the game of this player for the list of the server
 			reportInternetGame: (InternetSession session){

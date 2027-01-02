@@ -214,6 +214,7 @@ bool customSpellbooksAvailable(){
 
 import state, sacmap, sacspell, nttData, stats;
 import sids: singlePlayerSide;
+import levl: Levl;
 
 // The slots in the lobby of a mission: the player of the campaign, then the other wizards of the map (one for each side), first those
 // that are hostile to the player. In the game, whoever has such a slot controls the wizard that the map places, with its level, souls
@@ -224,6 +225,7 @@ struct CampaignSlot{
 	string name; // (of the wizard, for the player of the campaign: null)
 	God god;
 	int team=-1; // (as shown in the lobby: 0: the player and allies, 1: enemies, -1: neutral)
+	bool mapWizard=false; // (the map places the wizard of this slot, otherwise whoever has the slot brings an own one)
 }
 CampaignSlot[] campaignSlots(string map){
 	import lobby: readMapSides;
@@ -247,11 +249,37 @@ CampaignSlot[] campaignSlots(string map){
 		string name="Wizard";
 		foreach(ref known;campaignWizards) if(known.tag==wizard.tag) name=known.name;
 		auto team=allies&1u<<wizard.side?0:enemies&1u<<wizard.side?1:-1;
-		result~=CampaignSlot(cast(int)wizard.side,name,wizard.allegiance<=God.max?wizard.allegiance:God.none,team);
+		result~=CampaignSlot(cast(int)wizard.side,name,wizard.allegiance<=God.max?wizard.allegiance:God.none,team,true);
 	}
 	static int order(int team){ return team==1?0:team==-1?1:2; }
 	result.sort!((a,b)=>order(a.team)<order(b.team),SwapStrategy.stable);
 	return CampaignSlot(player,null,God.none,0)~result;
+}
+// The slots in the lobby of a scenario ("Open Lobby" on the scenario screen): its player, then sides for more players, if the map has any
+// (they are marked for a player and have an altar, but no wizard, and they are not played by the computer), then the other wizards of the
+// map as above. In the first ones players have their own wizards.
+CampaignSlot[] scenarioSlots(B)(string map,out Levl levl){
+	import lobby: readMapSides, altarSides;
+	import ntts: NTTs;
+	import sids: Side, PlayerAssignment;
+	import std.algorithm: any;
+	Side[] sides;
+	NTTs entities;
+	readMapSides(map,sides,entities,&levl);
+	auto mapSides=new Sides!B(sides);
+	auto result=singlePlayerSide(sides)!=-1?campaignSlots(map):[CampaignSlot(mapSides.scenarioSide(0),null,God.none,0)];
+	auto player=result[0].side, altars=altarSides(entities);
+	CampaignSlot[] others;
+	foreach(i;1..32){ // (in the order of the slots of a scenario from the command line)
+		auto side=mapSides.scenarioSide(i);
+		if(!(0<=side&&side<31)||side==player||!(altars&1u<<side)||entities.wizards.any!(wizard=>wizard.side==side)) continue;
+		foreach(ref info;sides){
+			if(info.id!=side||info.assignment&PlayerAssignment.aiSide) continue;
+			if(!(info.assignment&(PlayerAssignment.multiplayerMask|PlayerAssignment.singleplayerSide))) continue;
+			others~=CampaignSlot(side,null,God.none,info.allies&1u<<player?0:info.enemies&1u<<player?1:-1);
+		}
+	}
+	return result[0]~others~result[1..$];
 }
 
 // the game initialization of a mission (single player: the wizard of the first slot is the saved one)
