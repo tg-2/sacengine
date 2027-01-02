@@ -72,7 +72,6 @@ struct Effects{
 	int numVines=0;
 	int numBlightMites=0;
 	int lightningChargeFrames=0;
-	float devourRegenerationIncrement; // TODO: is this neeeded?
 	int numBulks=0;
 	float bulk=1.0f;
 	int numStickyBombs=0;
