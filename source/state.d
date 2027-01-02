@@ -2592,6 +2592,14 @@ struct WizardStatistics{
 	int foesGibbed=0;
 	int buildingsDestroyed=0;
 	int buildingsCreated=0;
+	// for the summary at the end of a network game (original: side +0x1ec..+0x24c, counted in 0x472920):
+	int creaturesSummoned=0;
+	int soulsHarvested=0; // souls of the creatures that were converted
+	int banishments=0; // completed desecrations
+	int manalithsCreated=0; // (also those that the side has at the start, and those whose construction is interrupted)
+	int shrinesCreated=0; // (as well)
+	int manalithsDestroyed=0; // (of any side)
+	int shrinesDestroyed=0; // (as well)
 	// extensions:
 	int foesDipped=0;
 	int soulsDipped=0;
@@ -11053,6 +11061,22 @@ void recordDipForSide(B)(int side,int souls,ObjectState!B state){
 	wizard.wizardStatistics.soulsDipped+=souls;
 }
 
+// statistics for the summary at the end of a network game (original: 0x472920)
+void recordRitualForSide(B)(int side,RitualType type,int souls,ObjectState!B state){ // completed ritual, events 9 (convert) and 0x18 (desecrate)
+	auto wizard=state.getWizardForSide(side);
+	if(!wizard) return;
+	final switch(type){
+		case RitualType.convert: wizard.wizardStatistics.soulsHarvested+=souls; break;
+		case RitualType.desecrate: wizard.wizardStatistics.banishments+=1; break;
+	}
+}
+void recordConstruction(B)(ref Building!B building,ObjectState!B state){ // event 0xe, when the building appears (0x4581c9)
+	auto wizard=state.getWizardForSide(building.side);
+	if(!wizard) return;
+	if(building.isManalith) wizard.wizardStatistics.manalithsCreated+=1;
+	else if(building.isShrine) wizard.wizardStatistics.shrinesCreated+=1;
+}
+
 void giveXPToSide(B)(int side,float xp,ObjectState!B state){
 	auto wizard=state.getWizardForSide(side);
 	if(!wizard) return;
@@ -11417,6 +11441,10 @@ void recordDamage(B)(ref Building!B building,int attackingSide,float damage,Obje
 
 void recordDestruction(B)(ref Building!B building,int attackingSide,ObjectState!B state){
 	building.notificationState.destroy(building,state);
+	if(auto wizard=state.getWizardForSide(attackingSide)){ // (event 0x19, whatever the stance)
+		if(building.isManalith) wizard.wizardStatistics.manalithsDestroyed+=1;
+		else if(building.isShrine) wizard.wizardStatistics.shrinesDestroyed+=1;
+	}
 	if(state.getStance(attackingSide,building.side)==Stance.enemy){
 		giveXPToSide(attackingSide,building.xpOnDestruction,state);
 		auto wizard=state.getWizardForSide(attackingSide);
@@ -12363,6 +12391,7 @@ bool startCastingValidated(B)(ref MovingObject!B object,WizardInfo!B* wizard,Sac
 				auto castingTime=object.getCastingTime(numFrames,state);
 				if(castingTime==-1) return false;
 				state.addEffect(StructureCasting!B(god,manaDrain,spell,building,buildingHeight,castingTime,0));
+				state.buildingById!(recordConstruction,(){})(building,state);
 				state.botConstructionProgress(building,0.0f);
 				return true;
 			}else return stunOnFailedCast(object,state);
@@ -12579,6 +12608,7 @@ bool startCasting(B)(int caster,SacSpell!B spell,OrderTarget target,ObjectState!
 				auto castingTime=state.movingObjectById!((ref object)=>object.getCastingTime(numFrames,state),()=>-1)(caster);
 				if(castingTime==-1) return false;
 				state.addEffect(StructureCasting!B(god,manaDrain,spell,building,buildingHeight,castingTime,0));
+				state.buildingById!(recordConstruction,(){})(building,state);
 				state.botConstructionProgress(building,0.0f);
 				return true;
 			}else return stunOnFailedCast(caster,state);
@@ -19232,6 +19262,7 @@ bool updateCreatureCasting(B)(ref CreatureCasting!B creatureCast,ObjectState!B s
 				auto wizard=state.getWizard(manaDrain.wizard);
 				if(!wizard||wizard.souls<spell.soulCost) goto case CastingStatus.interrupted;
 				wizard.souls-=spell.soulCost;
+				wizard.wizardStatistics.creaturesSummoned+=1;
 				state.movingObjectById!((ref obj,state){
 					obj.creatureState.mode=CreatureMode.spawning;
 					state.newCreatureAddToSelection(obj.side,obj.id);
@@ -20404,6 +20435,7 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 							if(!drainLeft){
 								state.movingObjectById!((ref obj,caster,side,state){
 									state.botSacrificed(side,obj.side);
+									recordRitualForSide(side,RitualType.convert,obj.sacObject.numSouls,state);
 									obj.gib(state,caster);
 								},(){})(creature,caster,side,state);
 								return ritual.stopRitual(state);
@@ -20413,6 +20445,7 @@ bool updateRitual(B)(ref Ritual!B ritual,ObjectState!B state){
 							// original: the round only finishes the ritual once the wizard is gone; while it is dying or
 							// fading out another round starts (stage 97 -> 50)
 							if(!targetWizard){
+								recordRitualForSide(side,RitualType.desecrate,0,state);
 								if(creature) state.movingObjectById!((ref obj,caster,state){ obj.gib(state,caster); },(){})(creature,caster,state);
 								state.staticObjectById!(destroyAltar,()=>false)(shrine,state);
 								return ritual.stopRitual(state,true);
@@ -36015,6 +36048,57 @@ int numTeamKills(B)(int team,ObjectState!B state){
 	return numKills;
 }
 
+// souls of a side (original: side +0x1e0, kept up to date in 0x472900): those of its wizard, in its creatures, and its souls on the ground
+int numSoulsControlled(B)(int side,ObjectState!B state){
+	int numSouls=0;
+	state.eachWizard!((ref wiz,side,numSouls){ if(wiz.side==side) *numSouls+=wiz.souls; })(side,&numSouls);
+	state.eachMoving!((ref MovingObject!B obj,int side,int* numSouls){
+		if(obj.side!=side||obj.isWizard||obj.soulId) return; // (soulId: counted as a soul)
+		if(obj.creatureState.mode.among(CreatureMode.dead,CreatureMode.dissolving,CreatureMode.preSpawning)) return;
+		*numSouls+=obj.sacObject.numSouls;
+	})(side,&numSouls);
+	state.eachSoul!((ref Soul!B soul,int side,int* numSouls){ if(soul.preferredSide==side) *numSouls+=soul.number; })(side,&numSouls);
+	return numSouls;
+}
+
+// summary at the end of a network game (Sacrifice.exe 0x471400): one row for each side that had a wizard, in the order of the sides in
+// the map (SIDS), on three pages with up to four columns
+struct SummaryRow{
+	int side=-1;
+	int kills=0,banishments=0,maxLevel=0; // (kills: +0x25c, of the wizard and its creatures, including gibs)
+	int creaturesSummoned=0,soulsHarvested=0,soulsControlled=0;
+	int manalithsCreated=0,shrinesCreated=0,manalithsDestroyed=0,shrinesDestroyed=0;
+}
+Array!SummaryRow summaryRows(B)(ObjectState!B state){
+	Array!SummaryRow rows;
+	state.eachWizard!((ref wiz,rows){ // (includes wizards that were removed from the world)
+		if(wiz.side<0) return;
+		size_t index=0;
+		while(index<rows.length&&(*rows)[index].side!=wiz.side) index++;
+		if(index==rows.length) (*rows)~=SummaryRow(wiz.side);
+		ref row(){ return (*rows)[index]; }
+		auto statistics=&wiz.wizardStatistics;
+		row.kills+=statistics.foesKilled+statistics.foesGibbed;
+		row.banishments+=statistics.banishments;
+		row.maxLevel=max(row.maxLevel,wiz.level);
+		row.creaturesSummoned+=statistics.creaturesSummoned;
+		row.soulsHarvested+=statistics.soulsHarvested;
+		row.manalithsCreated+=statistics.manalithsCreated;
+		row.shrinesCreated+=statistics.shrinesCreated;
+		row.manalithsDestroyed+=statistics.manalithsDestroyed;
+		row.shrinesDestroyed+=statistics.shrinesDestroyed;
+	})(&rows);
+	auto sids=state.map.sids;
+	size_t position(int side){
+		foreach(i,ref sid;sids) if(sid.id==side) return i;
+		return sids.length+side;
+	}
+	import std.algorithm: sort;
+	rows.data.sort!((a,b)=>position(a.side)<position(b.side));
+	foreach(ref row;rows.data) row.soulsControlled=numSoulsControlled(row.side,state);
+	return rows;
+}
+
 int numTeamManaliths(B)(int team,ObjectState!B state){
 	int numManaliths=0;
 	foreach(i;0..to!int(state.sides.sides.length)){
@@ -37244,6 +37328,7 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 		if(slot.sideType==SideType.human||gameInit.aiSides&&state.sid.sides[slot.mapSide].sideType!=SideType.neutral)
 			state.sid.sides[slot.mapSide].setSideType(slot.sideType,gameInit.betaPatchBots);
 	}
+	state.eachBuilding!((ref Building!B building,ObjectState!B state){ if(!building.isDestroyed) recordConstruction(building,state); })(state);
 	state.sides.setSlots(slots.data);
 	foreach(ref side;state.sid.sides.data){
 		side.damageFactor=gameInit.damageFactor;
