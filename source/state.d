@@ -1730,11 +1730,13 @@ bool isBeingAttacked(B)(ref MovingObject!B object){
 		return !!object.animationState.among(damageFront,damageRight,damageBack,damageLeft,damageTop,flyDamage);
 }
 
+// original (0x45a210): FSM states with flag 0x800. Creatures with CRE8 behavior flag 0x2000 (continuousRegeneration) and
+// guardians regenerate in every living state, also petrified and frozen.
 bool isRegenerating(B)(ref MovingObject!B object){
 	return ((object.creatureState.mode.among(CreatureMode.idle,CreatureMode.cower,CreatureMode.playingDead,CreatureMode.rockForm)
 	         ||object.creatureState.mode==CreatureMode.moving&&object.creatureState.movement==CreatureMovement.flying)
-	        &&!isBeingAttacked(object)
-	        ||object.sacObject.continuousRegeneration&&object.creatureState.mode.canHeal)
+	        &&!isBeingAttacked(object)&&!object.creatureStats.effects.immobilized
+	        ||(object.sacObject.continuousRegeneration||object.isGuardian)&&object.creatureState.mode.canHeal)
 		&& !object.creatureStats.effects.regenerationBlocked;
 }
 
@@ -18100,8 +18102,6 @@ void updateCreatureStats(B)(ref MovingObject!B object, ObjectState!B state){
 		auto factor=maxMana==0.0f?1.0f:mana/maxMana;
 		object.heal(factor*object.creatureStats.currentRegeneration/updateFPS,state);
 	}
-	if(object.isGuardian)
-		object.heal(1000.0f/(60*updateFPS),state);
 	if(object.creatureState.mode.canRegenerateMana&&(object.creatureStats.mana<object.creatureStats.maxMana||object.isGhost))
 		object.giveMana(state.manaRegenAt(object.side,object.position,object.creatureStats.maxMana-object.creatureStats.mana)/updateFPS,state);
 	if(object.creatureState.mode.among(CreatureMode.meleeMoving,CreatureMode.meleeAttacking) && object.hasAttackTick(state)){
@@ -19549,6 +19549,7 @@ StatTargets targetStats(B)(ref MovingObject!B object,ObjectState!B state){
 		if(effects.isGuardian){ // 0x45e980, f=min(1,3/n) for n guardians of the building
 			auto n=state.buildingById!((ref bldg)=>cast(int)bldg.guardianIds.length,()=>0)(effects.guardianBuilding);
 			auto f=n>3?3.0f/n:1.0f;
+			r.values[S.regeneration]+=1000.0f/60.0f*f; // (after poison, which only removes the creature's own regeneration)
 			r.values[S.drain]*=1.0f+f;
 			r.values[S.rangedAccuracy]*=1.0f-f;
 			r.values[S.directSpellResistance]*=1.0f-0.5f*f;

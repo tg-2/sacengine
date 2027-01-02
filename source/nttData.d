@@ -763,6 +763,7 @@ CreatureData fallen={
 CreatureData familiar={
 	tag: "imaf",
 	name: "Familiar",
+	continuousRegeneration: true,
 };
 
 CreatureData farmer={
@@ -1098,6 +1099,7 @@ CreatureData zombie={
 CreatureData zyzyx={
 	tag: "tnem",
 	name: "Zyzyx",
+	continuousRegeneration: true,
 };
 
 

@@ -92,7 +92,7 @@ struct Effects{
 	float lightningChargeRamp=0.0f; // original keeps the ramp when the charge runs out, resets it only on discharge
 	@property bool slimed(){ return numSlimes!=0; }
 	@property bool vined(){ return numVines!=0; }
-	@property bool regenerationBlocked(){ return immobilized||ringsOfFire||slimed||vined; }
+	@property bool regenerationBlocked(){ return ringsOfFire||slimed||vined; } // deviation: in the original, these do not block regeneration
 	@property bool shielded(){
 		return lifeShield||skinOfStone||etherealForm||fireform||protectiveSwarm||airShield;
 	}
