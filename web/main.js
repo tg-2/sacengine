@@ -60,7 +60,7 @@ function message(text, error) { $("message").textContent = text; $("message").cl
 const size = () => { const r = window.devicePixelRatio || 1; return [Math.max(1, Math.round(innerWidth * r)), Math.max(1, Math.round(innerHeight * r))]; };
 async function start() {
 	if (worker) { worker.terminate(); worker = null; } // a new game gets a clean WASM instance (the previous worker is stopped)
-	held.clear(); relative = false;
+	held.clear(); relative = lockDeferred = edgeDrag = false;
 	$("setup").hidden = true; message("Loading. This can take a minute.");
 	try { localStorage.setItem("options", $("options").value); } catch (e) { }
 	audio = makeAudio(); audio.context.resume();
@@ -95,7 +95,7 @@ async function start() {
 		else if (type === "relative") setRelative(data);
 		else if (type === "status") { window.engineStatus = data; if (query.has("debug")) { $("status").hidden = false; $("status").textContent = `${data.fps.toFixed(0)} fps, ${data.ms.toFixed(1)} ms, ${(data.memory / 1048576).toFixed(0)} MB${data.problems ? `, ${data.problems} GL problems` : ""}`; } }
 		else if (type === "quit" || type === "failed") {
-			running = false; relative = false; if (document.pointerLockElement) document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
+			running = false; relative = lockDeferred = edgeDrag = false; if (document.pointerLockElement) document.exitPointerLock(); if (document.fullscreenElement) document.exitFullscreen(); audio.context.close(); $("panel").hidden = false; canvas.style.cursor = "auto";
 			$("setup").hidden = false; $("start").disabled = !picked.length;
 			message(type === "quit" ? "The game has ended. Click Start to play again." : "The engine stopped because of an error:\n" + data, type === "failed");
 		}
@@ -134,26 +134,54 @@ addEventListener("keydown", e => {
 	if (e.ctrlKey && e.code === "KeyV" && navigator.clipboard) navigator.clipboard.readText().then(t => send("clipboard", t), () => { }).then(press); else press();
 });
 addEventListener("keyup", e => { const code = scancodes[e.code]; if (running && code) { e.preventDefault(); held.delete(code); send("key", 0, code, 0); } });
-const position = e => { const r = canvas.getBoundingClientRect(), k = size()[0] / r.width; return [Math.floor((e.clientX - r.left) * k), Math.floor((e.clientY - r.top) * k)]; };
+const position = e => { // (with display scaling, the last position that the browser reports is before the last pixel, but the view scrolls only there)
+	const r = canvas.getBoundingClientRect(), [w, h] = size(), k = w / r.width, last = devicePixelRatio % 1 ? 3 : 1, pixel = (at, page, pixels) => at >= page - last ? pixels - 1 : Math.floor(at * k);
+	return [pixel(e.clientX - r.left, innerWidth, w), pixel(e.clientY - r.top, innerHeight, h)];
+};
 let where = [0, 0];
 const buttons = { 0: 1, 1: 2, 2: 3, 3: 4, 4: 5 };
 let wheel = 0;
 function attachCanvasEvents() {
 	canvas.addEventListener("mousemove", e => {
-		const k = devicePixelRatio || 1; if (document.pointerLockElement !== canvas) where = position(e);
+		const k = devicePixelRatio || 1; if (document.pointerLockElement !== canvas) { where = position(e); outside = false; }
 		send("move", ...where, Math.round(e.movementX * k), Math.round(e.movementY * k));
+		if (!lockDeferred) return;
+		if (atEdge()) awaySince = 0;
+		else if (!awaySince) awaySince = performance.now();
+		else if (performance.now() - awaySince > 150) lockMouse(); // (still wanted away from the edge: not for the edge, e.g. an observer who looks around)
 	});
-	canvas.addEventListener("mousedown", e => { e.preventDefault(); canvas.focus(); if (document.pointerLockElement !== canvas) where = position(e); send("button", 1, buttons[e.button], ...where); });
+	canvas.addEventListener("mouseleave", () => { outside = true; if (lockDeferred) lockMouse(); });
+	canvas.addEventListener("mousedown", e => {
+		e.preventDefault(); canvas.focus(); if (document.pointerLockElement !== canvas) where = position(e); send("button", 1, buttons[e.button], ...where);
+		if (lockDeferred && (e.button === 1 || e.button === 0 && e.ctrlKey)) { lockMouse(); edgeDrag = true; } // (the camera is dragged)
+	});
 	canvas.addEventListener("wheel", e => { e.preventDefault(); wheel -= e.deltaY * [1, 33, 800][e.deltaMode] / 100; const n = Math.trunc(wheel); if (n) { wheel -= n; send("wheel", 0, n); } }, { passive: false });
 	canvas.addEventListener("contextmenu", e => e.preventDefault());
 }
 attachCanvasEvents();
-addEventListener("mouseup", e => { if (!running) return; if (document.pointerLockElement !== canvas) where = position(e); send("button", 0, buttons[e.button], ...where); if (relative && document.pointerLockElement !== canvas) setRelative(true); });
-function setRelative(on) { // (the engine turns the camera with the mouse: the cursor stays where it is)
-	relative = on;
-	if (on && document.pointerLockElement !== canvas) { const p = canvas.requestPointerLock(); if (p) p.catch(() => { }); }
-	else if (!on && document.pointerLockElement === canvas) document.exitPointerLock();
+addEventListener("mouseup", e => {
+	if (!running) return;
+	if (document.pointerLockElement !== canvas) where = position(e);
+	send("button", 0, buttons[e.button], ...where);
+	if (edgeDrag) { edgeDrag = false; if (relative) { lockDeferred = true; awaySince = 0; if (document.pointerLockElement === canvas) document.exitPointerLock(); } }
+	else if (relative && document.pointerLockElement !== canvas) setRelative(true);
+});
+// The engine turns the camera with the mouse: the cursor stays where it is. It also wants this while the cursor is at an edge (the view
+// scrolls), but a locked cursor cannot move along the edge. So there the mouse is only locked once the cursor leaves the page.
+let lockDeferred = false, awaySince = 0, outside = false, edgeDrag = false;
+const atEdge = () => { const [w, h] = size(), last = Math.ceil(devicePixelRatio || 1) + 1; return where[0] <= 0 || where[1] <= 0 || where[0] >= w - last || where[1] >= h - last; };
+function lockMouse() {
+	lockDeferred = false;
+	if (document.pointerLockElement !== canvas) { const p = canvas.requestPointerLock(); if (p) p.catch(() => { }); }
 }
+function setRelative(on) {
+	relative = on; awaySince = 0; lockDeferred = on && atEdge() && !outside && document.pointerLockElement !== canvas;
+	if (!on) { edgeDrag = false; if (document.pointerLockElement === canvas) document.exitPointerLock(); }
+	else if (!lockDeferred) lockMouse();
+}
+document.addEventListener("pointerlockchange", () => { // (the browser answers a request later: the engine may not want the mouse anymore)
+	if ((!relative || lockDeferred) && document.pointerLockElement) document.exitPointerLock();
+});
 function fullscreen() {
 	if (document.fullscreenElement) document.exitFullscreen();
 	else enterFullscreen();
