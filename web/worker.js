@@ -4,6 +4,7 @@ importScripts("gl.js", "al.js", "wasi.js", "zerotier.js");
 let instance = null, canvas = null, running = false, GL = null, frames = 0, pending = [];
 const memory = () => instance.exports.memory;
 const post = (type, data, transfer) => postMessage([type, data], transfer || []);
+let relative = false, relativeSent = false;
 let sound = []; let soundTransfer = [];
 const flushSound = () => { if (!sound.length) return; postMessage(["audio", sound], soundTransfer); sound = []; soundTransfer = []; };
 
@@ -13,7 +14,7 @@ let socketURL = null;
 const web = {
 	set_window_size() { }, // (the page decides)
 	create_context: () => GL.create(canvas) ? 1 : 0,
-	set_relative_mouse: r => post("relative", !!r),
+	set_relative_mouse(r) { relative = !!r; }, // (sent after the frame: the engine can switch it on and off in one frame, e.g. between the main menu and the lobby)
 	set_text_input: a => post("textInput", !!a),
 	main_loop_started() { running = true; },
 	quit() { running = false; flushSound(); post("quit"); },
@@ -59,6 +60,7 @@ function frame() {
 		pending = [];
 		if (!instance.exports.web_frame()) return;
 	} catch (e) { return failed(e); }
+	if (relative !== relativeSent) { relativeSent = relative; post("relative", relative); }
 	flushSound(); frames++; busy += performance.now() - t;
 	if (t - last > 1000) { post("status", { fps: frames * 1000 / (t - last), ms: busy / frames, memory: memory().buffer.byteLength, problems: GL.problems.length }); last = t; frames = 0; busy = 0; }
 }
