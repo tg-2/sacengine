@@ -4241,12 +4241,13 @@ struct Renderer(B){
 			static if(isMoving){
 				auto sacObject=objects.sacObject;
 				foreach(j;0..objects.length){
-					auto hitbox=sacObject.hitbox(objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor);
+					auto hitbox=sacObject.hitbox(objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor,state.originalMelee);
 					hitbox[0]+=objects.positions[j];
 					hitbox[1]+=objects.positions[j];
 					self.renderBox(hitbox,true,rc);
 					bool isFlying=objects.creatureStates[j].movement!=CreatureMovement.onGround;
-					auto meleeHitbox=sacObject.meleeHitbox(isFlying,objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor);
+					auto meleeHitbox=state.originalMelee?sacObject.meleeSweep(objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor,MeleeSweep.hitLength).bounds:
+						sacObject.meleeHitbox(isFlying,objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor);
 					meleeHitbox[0]+=objects.positions[j];
 					meleeHitbox[1]+=objects.positions[j];
 					self.renderBox(meleeHitbox,true,rc);

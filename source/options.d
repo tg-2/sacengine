@@ -168,6 +168,7 @@ struct Options{
 	bool fasterCastingTimes=true;
 	bool blindOnShield=true; // Oil blinds shielded creatures (--no-blind-on-shield: shielded oiled creatures keep sight and orders; host setting)
 	bool terrainScars=true; // scars on the terrain in the game state (--no-terrain-scars disables them for everyone)
+	bool originalMelee=true; // melee attacks and hitboxes of creatures as in the original (--no-original-melee: previous rules; host setting)
 	int maxScarTextures=256; // number of scarred terrain cells shown (client option; original: 'mscr', 32 to 256, default 256)
 	bool alwaysOnMinimap=true;
 	bool betaPatchBots=false;

@@ -1003,6 +1003,7 @@ GameInit!B gameInit(B)(SacMap!B map,Sides!B sides_,ref const LobbyData lobby,sco
 	gameInit.fasterCastingTimes=options.fasterCastingTimes;
 	gameInit.blindOnShield=options.blindOnShield;
 	gameInit.terrainScars=options.terrainScars;
+	gameInit.originalMelee=options.originalMelee;
 	gameInit.alwaysOnMinimap=options.alwaysOnMinimap;
 	gameInit.betaPatchBots=options.betaPatchBots;
 	gameInit.aiSides=options.aiSides;

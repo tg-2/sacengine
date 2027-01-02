@@ -329,6 +329,7 @@ struct CreatureState{
 	int timer; // used for: constraining revive time to be at least 5s, time until casting finished, time until a thrown flying creature may recover
 	int timer2; // used for: time until incantation finished, corpse particle emitter handle
 	int tumbleAttackerSide=-1; // side that caused tumbling state
+	bool originalHitbox=true; // ObjectState.originalMelee (the same for all creatures, here because the hitbox is needed everywhere)
 }
 
 struct OrderTarget{
@@ -1177,6 +1178,7 @@ struct CreatureAI{
 	int lastAttackerId=0;
 	int decisionStart=0; // the creature chooses what to do every 17 frames from here, see restartDecisions
 	int meleePauseEnd=0; // a creature without an attack order does not start a melee attack before this frame
+	int meleeTargetId=0; // what the current melee attack is aimed at
 	uint behaviorFlags=0;
 	uint grudgeMask=0; // bitmask of sides personally treated as enemies if behaviorFlags bit 14 is set
 	int grudgeTimer=0; // frames until grudgeMask is cleared (refreshed to 2*updateFPS on damage)
@@ -1447,7 +1449,7 @@ void removeFromGroups(B)(MovingObject!B obj,ObjectState!B state){
 	state.removeFromGroups(obj.side,obj.id);
 }
 Vector3f[2] relativeHitbox(B)(ref MovingObject!B object){
-	return object.sacObject.hitbox(object.rotation,object.scale,object.animationState,object.frame/updateAnimFactor);
+	return object.sacObject.hitbox(object.rotation,object.scale,object.animationState,object.frame/updateAnimFactor,object.creatureState.originalHitbox);
 }
 Vector3f[2] hitbox(B)(ref MovingObject!B object){
 	auto hitbox=object.relativeHitbox;
@@ -1466,7 +1468,7 @@ Vector3f[2] hitbox2d(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int i
 }
 
 Vector3f[2] relativeHitbox(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index){
-	return objects.sacObject.hitbox(objects.rotations[index],objects.scales[index],objects.animationStates[index],objects.frames[index]/updateAnimFactor);
+	return objects.sacObject.hitbox(objects.rotations[index],objects.scales[index],objects.animationStates[index],objects.frames[index]/updateAnimFactor,objects.creatureStates[index].originalHitbox);
 }
 Vector3f[2] hitbox(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index){
 	auto hitbox=objects.relativeHitbox(index);
@@ -1517,7 +1519,7 @@ Vector3f center(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index)
 	return boxCenter(objects.hitbox(index));
 }
 Vector3f stableCenter(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index){
-	return objects.positions[index]+boxCenter(objects.sacObject.hitbox(Quaternionf.identity(),objects.scales[index],objects.animationStates[index],0));
+	return objects.positions[index]+boxCenter(objects.sacObject.hitbox(Quaternionf.identity(),objects.scales[index],objects.animationStates[index],0,objects.creatureStates[index].originalHitbox));
 }
 Vector3f lowCenter(B,RenderMode mode)(ref MovingObjects!(B,mode) objects,int index){
 	auto hbox=objects.hitbox(index);
@@ -1578,6 +1580,11 @@ Vector3f[2] defaultMeleeHitbox(B)(ref MovingObject!B object){
 	hitbox[0]+=object.position;
 	hitbox[1]+=object.position;
 	return hitbox;
+}
+MeleeSweep meleeSweep(B)(ref MovingObject!B object,float length){ // length: MeleeSweep.startLength or MeleeSweep.hitLength
+	auto sweep=object.sacObject.meleeSweep(object.rotation,object.scale,object.animationState,object.frame/updateAnimFactor,length);
+	sweep.position=object.position;
+	return sweep;
 }
 
 Vector3f soulPosition(B)(ref MovingObject!B object){
@@ -2705,6 +2712,7 @@ int placeCreature(B)(ObjectState!B state,SacObject!B sacObject,int flags,int sid
 	if(movement==CreatureMovement.onGround&&sacObject.mustFly)
 		movement=CreatureMovement.flying;
 	auto creatureState=CreatureState(mode, movement, facing);
+	creatureState.originalHitbox=state.originalMelee;
 	import animations;
 	auto rotation=facingQuaternion(facing);
 	auto scale=state.randomCreatureScale?state.uniform(0.5f,1.5f):1.0f;
@@ -10562,7 +10570,7 @@ bool isValidSpawnPosition(B)(SacObject!B sacObject,Vector3f position,Quaternionf
 	static void handleCollision2(ProximityEntry entry,ObjectState!B state,bool* collides){
 		if(state.isValidTarget(entry.id,TargetType.building)) *collides=true;
 	}
-	proximity.collide!handleCollision2(sacObject.hitbox(rotation,scale,AnimationState.disoriented,0),state,&collides);
+	proximity.collide!handleCollision2(sacObject.hitbox(rotation,scale,AnimationState.disoriented,0,state.originalMelee),state,&collides);
 	if(collides) return false;
 	return true;
 }
@@ -10604,6 +10612,7 @@ int spawn(T=Creature,B)(int wizard,char[4] tag,int flags,ObjectState!B state,boo
 	auto position=spawnPosition(curObj,wizardPosition,facing,scale,state);
 	auto movement=state.isOnGround(position)?CreatureMovement.onGround:curObj.canFly?CreatureMovement.flying:CreatureMovement.tumbling;
 	auto creatureState=CreatureState(mode, movement, facing);
+	creatureState.originalHitbox=state.originalMelee;
 	auto obj=MovingObject!B(curObj,position,rotation,scale,AnimationState.disoriented,0,creatureState,curObj.creatureStats(flags),CreatureStatistics(),NotificationState(),side);
 	obj.initBehaviorFlags();
 	obj.setCreatureState(state);
@@ -15723,30 +15732,49 @@ void updateMeleePause(B)(ref MovingObject!B object,ObjectState!B state){
 }
 bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool ordered=false){
 	if(!isValidAttackTarget(targetId,state)) return false;
-	enum meleeHitboxFactor=0.8f;
-	auto meleeHitbox=scaleBox(object.meleeHitbox,meleeHitboxFactor);
-	auto meleeHitboxCenter=boxCenter(meleeHitbox);
-	static bool intersects(T)(T obj,Vector3f[2] hitbox,int attackerSide,ObjectState!B state){
+	static bool isInReach(T,R)(T obj,R reach,int attackerSide,ObjectState!B state){ // reach: melee hitbox or MeleeSweep
+		static bool check(Vector3f[2] hitbox,R reach){
+			static if(is(R==MeleeSweep)) return reach.hits(hitbox);
+			else return boxesIntersect(hitbox,reach);
+		}
 		static if(is(T==MovingObject!B)){
 			auto hbox=obj.hitbox;
-			static if(is(T==MovingObject!B))
-				hbox[]+=graspingVinesOffset(obj,attackerSide,state);
-			return boxesIntersect(hbox,hitbox);
+			hbox[]+=graspingVinesOffset(obj,attackerSide,state);
+			return check(hbox,reach);
 		}else{
 			foreach(bhitb;obj.hitboxes)
-				if(boxesIntersect(bhitb,hitbox))
+				if(check(bhitb,reach))
 					return true;
 			return false;
 		}
 	}
+	auto hitbox=object.hitbox;
+	auto position=boxCenter(hitbox);
 	int target=0;
-	if(state.objectById!intersects(targetId,meleeHitbox,object.side,state)){
-		target=meleeAttackTarget(object,state); // TODO: share melee hitbox computation?
-		if(target&&target!=targetId&&!isValidEnemyAttackTarget(targetId,object.side,state))
-			target=0;
-		if(target&&!object.isInGuardianRange(targetId,state)) // 0x4950d0
-			target=0;
+	Vector3f meleeHitboxCenter;
+	float targetDistance;
+	if(state.originalMelee){
+		auto sweep=object.meleeSweep(MeleeSweep.startLength);
+		if(state.objectById!isInReach(targetId,sweep,object.side,state)){
+			target=object.meleeAttackTarget(sweep,state);
+			if(target&&!isSameMeleeTarget(target,targetId,state)&&!(isValidEnemyAttackTarget(target,object.side,state)&&isValidEnemyAttackTarget(targetId,object.side,state)))
+				target=0; // something else is in the way (an enemy in the way is attacked instead)
+		}
+		meleeHitboxCenter=position;
+		targetDistance=0.325f*(boxSize(hitbox).x+boxSize(hitbox).y);
+	}else{
+		enum meleeHitboxFactor=0.8f;
+		auto meleeHitbox=scaleBox(object.meleeHitbox,meleeHitboxFactor);
+		if(state.objectById!isInReach(targetId,meleeHitbox,object.side,state)){
+			target=meleeAttackTarget(object,state); // TODO: share melee hitbox computation?
+			if(target&&target!=targetId&&!isValidEnemyAttackTarget(targetId,object.side,state))
+				target=0;
+		}
+		meleeHitboxCenter=boxCenter(meleeHitbox);
+		targetDistance=(position-meleeHitboxCenter).xy.length;
 	}
+	if(target&&!object.isInGuardianRange(targetId,state)) // 0x4950d0
+		target=0;
 	auto targetHitbox=state.objectById!((ref obj,meleeHitboxCenter,attackerSide){
 		static if(is(typeof(obj)==MovingObject!B)){
 			auto hbox=obj.hitbox;
@@ -15755,8 +15783,6 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 		}else return obj.closestHitbox(meleeHitboxCenter);
 	})(targetId,meleeHitboxCenter,object.side);
 	auto targetPosition=boxCenter(targetHitbox);
-	auto hitbox=object.hitbox;
-	auto position=boxCenter(hitbox);
 	auto flatTargetHitbox=targetHitbox;
 	flatTargetHitbox[1].z=max(flatTargetHitbox[0].z,targetHitbox[1].z-boxSize(hitbox).z);
 	auto movementPosition=projectToBoxTowardsCenter(flatTargetHitbox,object.position);
@@ -15771,7 +15797,6 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 	// original (0x4950d0, 0x46e17c): a creature that can fly climbs when the bottom of the target is above its own top
 	if(!target&&object.sacObject.canFly&&object.creatureState.movement==CreatureMovement.onGround&&targetHitbox[0].z+0.1f>hitbox[1].z)
 		object.startFlying(state);
-	auto targetDistance=(position-meleeHitboxCenter).xy.length;
 	if(target||!object.moveWithinRange(movementPosition,2.8f*targetDistance,state,!object.isMeleeAttacking(state),false,false,targetId)){
 		bool evading;
 		if(object.turnToFaceTowardsEvading(movementPosition,evading,state,0.2f*pi!float,true,targetId)&&!evading||
@@ -15782,8 +15807,10 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 	}
 	if(target){
 		bool downward=object.meleeAttackIsDownward(targetPosition,state);
-		if((ordered||object.creatureAI.meleePauseEnd<=state.frame)&&object.startMeleeAttacking(downward,state))
+		if((ordered||object.creatureAI.meleePauseEnd<=state.frame)&&object.startMeleeAttacking(downward,state)){
 			object.restartDecisions(state);
+			object.creatureAI.meleeTargetId=target;
+		}
 		object.creatureState.targetFlyingHeight=float.nan;
 	}else if(!object.rangedAttack){ // TODO: revisit, probably this should be removed
 		if(object.creatureState.movement==CreatureMovement.flying){
@@ -15794,10 +15821,14 @@ bool attack(B)(ref MovingObject!B object,int targetId,ObjectState!B state,bool o
 	return true;
 }
 
-float maxTargetHeight(B)(ref MovingObject!B object,ObjectState!B state){
+float maxMeleeTargetHeight(B)(ref MovingObject!B object,ObjectState!B state){
 	// original (0x494fd0): creatures that can fly (0x200 in the CRE8 behavior flags) have no limit, also while they stand on the ground
-	if(object.sacObject.canFly||object.rangedAttack) return float.infinity;
-	return object.relativeMeleeHitbox[1].z;
+	if(object.sacObject.canFly) return float.infinity;
+	return state.originalMelee?object.meleeSweep(MeleeSweep.startLength).top-0.1f:object.relativeMeleeHitbox[1].z;
+}
+float maxTargetHeight(B)(ref MovingObject!B object,ObjectState!B state){
+	if(object.rangedAttack) return float.infinity;
+	return object.maxMeleeTargetHeight(state);
 }
 
 bool canSee(B)(ObjectState!B state,Vector3f observerPosition,float eyeHeight,float observerFacing,float alertness,float sightRange,float sightFov,Vector3f targetPosition,Vector3f aimOffset){
@@ -15913,7 +15944,7 @@ int updateTarget(B)(ref MovingObject!B object,Vector3f center,ObjectState!B stat
 					queryRadius=sqrtThreshold==0.0f?maxDist:0.25f<sqrtThreshold?range*(1.0f-sqrtThreshold)/0.75f:0.25f*range/sqrtThreshold;
 				}
 				queryRadius=min(maxDist,queryRadius+queryMargin);
-				float maxHeight=ranged||object.sacObject.canFly?float.infinity:object.relativeMeleeHitbox[1].z; // see maxTargetHeight
+				float maxHeight=ranged?float.infinity:object.maxMeleeTargetHeight(state);
 				auto lastAttackerId=object.creatureAI.lastAttackerId, currentTargetId=object.creatureAI.targetId;
 				object.creatureAI.targetId=state.proximity.closestEnemyInRange!(filter,priority)(object.side,center,queryRadius,EnemyType.all,state,maxHeight,object.side,state,center,range,reach,ranged,threshold,lastAttackerId,currentTargetId);
 			}
@@ -18070,6 +18101,59 @@ int meleeAttackTarget(B)(ref MovingObject!B object,ObjectState!B state){
 	return meleeAttackTarget(object.id,object.side,hitbox,meleeHitbox,state);
 }
 
+// original (0x46a940): a melee attack hits what is closest on its way, whatever it is, so own creatures, allies and scenery block it
+int meleeAttackTarget(B)(ref MovingObject!B object,MeleeSweep sweep,ObjectState!B state){
+	static struct CollisionState{
+		MeleeSweep sweep;
+		Vector3f[2] hitbox;
+		int ownId;
+		int target=0;
+		float contact=float.infinity;
+		float distanceSqr=float.infinity;
+	}
+	static void handleCollision(ProximityEntry entry,CollisionState* collisionState,ObjectState!B state){
+		if(!entry.isObstacle||!entry.isProjectileObstacle) return;
+		if(entry.id==collisionState.ownId) return;
+		if(!state.isValidTarget(entry.id)) return;
+		auto contact=collisionState.sweep.contact(entry.hitbox);
+		if(contact==float.infinity) return;
+		auto distanceSqr=meleeDistanceSqr(entry.hitbox,collisionState.hitbox); // (if the line starts inside of both)
+		if(!collisionState.target||tuple(contact,distanceSqr)<tuple(collisionState.contact,collisionState.distanceSqr)){
+			collisionState.target=entry.id;
+			collisionState.contact=contact;
+			collisionState.distanceSqr=distanceSqr;
+		}
+	}
+	auto collisionState=CollisionState(sweep,object.hitbox,object.id);
+	state.proximity.collide!handleCollision(sweep.bounds,&collisionState,state);
+	return collisionState.target;
+}
+bool isSameMeleeTarget(B)(int a,int b,ObjectState!B state){ // (all components of a building are the same target)
+	if(a==b) return true;
+	static int buildingId(int id,ObjectState!B state){
+		if(!state.isValidTarget(id,TargetType.building)) return 0;
+		return state.staticObjectById!((ref obj)=>obj.buildingId,()=>0)(id);
+	}
+	auto building=buildingId(a,state);
+	return building&&building==buildingId(b,state);
+}
+// what the melee attack of the creature hits in this frame
+int meleeHitTarget(B)(ref MovingObject!B object,ObjectState!B state){
+	if(!state.originalMelee) return object.meleeAttackTarget(state);
+	auto target=object.meleeAttackTarget(object.meleeSweep(MeleeSweep.hitLength),state);
+	auto aimedAt=object.creatureAI.meleeTargetId;
+	// original (0x455bc7): if nothing is in reach, a flying creature still hits what it aimed at. (Many are above small targets during the attack.)
+	if(!target&&object.creatureState.movement==CreatureMovement.flying&&aimedAt&&isValidAttackTarget(aimedAt,state))
+		target=aimedAt;
+	if(!target) return 0;
+	// original (0x4596e0): no damage to own creatures and allies, except if the attack is aimed at them
+	if(!isValidAttackTarget(target,state)||!isSameMeleeTarget(target,aimedAt,state)&&state.getStance(object.side,state.objectById!side(target,state))==Stance.ally){
+		playSoundTypeAt(object.sacObject,object.id,state.targetTypeFromId(target)==TargetType.building?SoundType.hitWall:SoundType.hit,state);
+		return 0;
+	}
+	return target;
+}
+
 void updateGhostHealth(B)(ref MovingObject!B object){
 	if(!object.isWizard||!object.isGhost) return;
 	auto mana=object.creatureStats.mana;
@@ -18119,7 +18203,7 @@ void updateCreatureStats(B)(ref MovingObject!B object, ObjectState!B state){
 		object.giveMana(state.manaRegenAt(object.side,object.position,object.creatureStats.maxMana-object.creatureStats.mana)/updateFPS,state);
 	if(object.creatureState.mode.among(CreatureMode.meleeMoving,CreatureMode.meleeAttacking) && object.hasAttackTick(state)){
 		object.creatureState.mode=CreatureMode.meleeAttacking;
-		if(auto target=object.meleeAttackTarget(state)){ // TODO: factor this out into its own function?
+		if(auto target=object.meleeHitTarget(state)){ // TODO: factor this out into its own function?
 			bool canFreeze=false;
 			static void dealDamage(T)(ref T target,MovingObject!B* attacker,ObjectState!B state,bool* canFreeze){
 				bool frozen=false;
@@ -19651,6 +19735,7 @@ int spawnSacDoctor(B)(int side,Vector3f position,Vector3f landingPosition,Object
 	auto mode=CreatureMode.stunned;
 	auto movement=CreatureMovement.tumbling;
 	auto creatureState=CreatureState(mode, movement, facing);
+	creatureState.originalHitbox=state.originalMelee;
 	enum jumpVelocity=10.0f;
 	creatureState.fallingVelocity=getFallingVelocity(direction,jumpVelocity,state);
 	auto rotation=facingQuaternion(facing);
@@ -20081,6 +20166,7 @@ int spawnRitualSacDoctor(B)(int side,Vector3f position,float facing,ObjectState!
 	auto mode=CreatureMode.idle;
 	auto movement=state.isOnGround(position)?CreatureMovement.onGround:curObj.canFly?CreatureMovement.flying:CreatureMovement.tumbling;
 	auto creatureState=CreatureState(mode, movement, facing);
+	creatureState.originalHitbox=state.originalMelee;
 	auto rotation=facingQuaternion(facing);
 	auto scale=state.randomCreatureScale?state.uniform(0.5f,1.5f):1.0f;
 	auto obj=MovingObject!B(curObj,position,rotation,scale,AnimationState.stance1,0,creatureState,curObj.creatureStats(0),CreatureStatistics(),NotificationState(),side);
@@ -33186,7 +33272,7 @@ void addToProximity(T,B)(ref T objects, ObjectState!B state){
 		foreach(j;0..objects.length){
 			bool isObstacle=objects.creatureStates[j].mode.isObstacle;
 			bool isVisibleToAI=objects.creatureStates[j].mode.isVisibleToAI&&!(objects.creatureStatss[j].flags&Flags.notOnMinimap)&&!objects.creatureStatss[j].effects.stealth;
-			auto hitbox=objects.sacObject.hitbox(objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor);
+			auto hitbox=objects.sacObject.hitbox(objects.rotations[j],objects.scales[j],objects.animationStates[j],objects.frames[j]/updateAnimFactor,objects.creatureStates[j].originalHitbox);
 			auto position=objects.positions[j];
 			hitbox[0]+=position;
 			hitbox[1]+=position;
@@ -33252,7 +33338,7 @@ void addToProximitySingle(T,B)(ref T obj, ObjectState!B state){
 	static if(isMoving){
 		bool isObstacle=obj.creatureState.mode.isObstacle;
 		bool isVisibleToAI=obj.creatureState.mode.isVisibleToAI&&!(obj.creatureStats.flags&Flags.notOnMinimap)&&!obj.creatureStats.effects.stealth;
-		auto hitbox=obj.sacObject.hitbox(obj.rotation,obj.scale,obj.animationState,obj.frame/updateAnimFactor);
+		auto hitbox=obj.sacObject.hitbox(obj.rotation,obj.scale,obj.animationState,obj.frame/updateAnimFactor,obj.creatureState.originalHitbox);
 		auto position=obj.position;
 		hitbox[0]+=position;
 		hitbox[1]+=position;
@@ -34542,6 +34628,7 @@ final class ObjectState(B){ // (update logic)
 		bool alwaysOnMinimap=false;
 		bool blindOnShield=true;
 		bool terrainScars=true;
+		bool originalMelee=true; // melee attacks and hitboxes of creatures as in the original
 	}
 	Settings settings;
 	ScarLog scars; // scars on the terrain, see sacmap.ScarLog
@@ -34567,6 +34654,7 @@ final class ObjectState(B){ // (update logic)
 	@property bool fasterCastingTimes(){ return settings.fasterCastingTimes; }
 	@property bool blindOnShield(){ return settings.blindOnShield; }
 	@property bool alwaysOnMinimap(){ return settings.alwaysOnMinimap; }
+	@property bool originalMelee(){ return settings.originalMelee; }
 	void disableFogOfWar(){ settings.fogOfWar=false; }
 	void enableFogOfWar3d(){ settings.fogOfWar3d=true; }
 	void disableAlliedVision(){ settings.alliedVision=false; }
@@ -34588,9 +34676,13 @@ final class ObjectState(B){ // (update logic)
 	void disableFasterCastingTimes(){ settings.fasterCastingTimes=false; }
 	void disableBlindOnShield(){ settings.blindOnShield=false; }
 	void disableTerrainScars(){ settings.terrainScars=false; }
+	void disableOriginalMelee(){ settings.originalMelee=false; } // (before any creature is placed, see CreatureState.originalHitbox)
 	void enableAlwaysOnMinimap(){ settings.alwaysOnMinimap=true; }
 	int addObject(T)(T object) if(is(T==MovingObject!B)||is(T==StaticObject!B)||is(T==Soul!B)||is(T==Building!B)){
-		static if(is(T==MovingObject!B)) auto ghost=object.sacObject.hasGhostAbility;
+		static if(is(T==MovingObject!B)){
+			assert(object.creatureState.originalHitbox==originalMelee);
+			auto ghost=object.sacObject.hasGhostAbility;
+		}
 		auto id=obj.addObject(move(object));
 		static if(is(T==MovingObject!B)){
 			this.botSpawned(id);
@@ -36984,6 +37076,7 @@ void placeNTT(B,T)(ObjectState!B state,ref T ntt) if(is(T==Creature)||is(T==Wiza
 		movement=curObj.canFly?CreatureMovement.flying:CreatureMovement.tumbling;
 	if(mode==CreatureMode.dead) movement=onGround?CreatureMovement.onGround:CreatureMovement.tumbling;
 	auto creatureState=CreatureState(mode, movement, ntt.facing);
+	creatureState.originalHitbox=state.originalMelee;
 	int side=cast(int)ntt.side;
 	if(side<0||side>=32) side=31;
 	auto obj=MovingObject!B(curObj,position,rotation,scale,AnimationState.stance1,0,creatureState,curObj.creatureStats(flags),CreatureStatistics(),NotificationState(),side);
@@ -37090,6 +37183,7 @@ struct GameInit(B){
 	bool alwaysOnMinimap=false;
 	bool blindOnShield=true;
 	bool terrainScars=true;
+	bool originalMelee=true;
 	bool betaPatchBots=false;
 	bool aiSides=true;
 	bool mapWarlords=false; // the Warlord bot plays the wizards of the map that are not allied to a player (otherwise the original ai)
@@ -37124,6 +37218,7 @@ void initGame(B)(ObjectState!B state,ref Array!SlotInfo slots,GameInit!B gameIni
 	state.settings.gameMode=gameInit.gameMode;
 	state.settings.gameModeParam=gameInit.gameModeParam;
 	if(gameInit.alwaysOnMinimap) state.enableAlwaysOnMinimap();
+	if(!gameInit.originalMelee) state.disableOriginalMelee();
 	// (placing entities loads their models, report progress to the loading screen)
 	import loading: loadingStep;
 	size_t numPlaced=0,numToPlace=state.map.ntts.structures.length+state.map.ntts.wizards.length+state.map.ntts.spirits.length+state.map.ntts.creatures.length*max(1,gameInit.replicateCreatures);
