@@ -85,6 +85,7 @@ struct Options{
 	string voiceFolder=""; // language of the voices, e.g. "Lokal" (Polish); empty: the one of textFolder if it has any (--voice-folder)
 	bool advisorHelpSpeech=true;
 	bool objectivesOverlay=false; // the shown mission objectives at the top left (--objectives-overlay; otherwise only in the game menu, as in the original)
+	bool showFrame=false; // the number of the current frame of the game at the top left (--show-frame)
 	bool lockCampaignRewards=true; // Mithras, Marduk and own spellbooks can only be chosen in the menu after the campaign was won, as in the original (--no-lock-campaign-rewards: always)
 	bool customCampaignWarlords=false; // custom campaigns: the Warlord bot plays the enemy wizards (see campaignoptions.d and campaign.CampaignRules)
 	bool customCampaignLobby=false; // custom campaigns: a lobby opens before every mission
@@ -295,7 +296,7 @@ string optionName(string memberName){
 enum userSettings=["soundVolume","musicVolume","enableMusic","audioDevice","advisorHelpSpeech","windowScrollX","windowScrollY","doubleClickSpeed","xmenuTime",
                     "enableAntialiasing","enableWidgets","enableBloodStains","enableScars","enableFog","maxScarTextures","gamma","textureFilter",
                     // (Engine Options)
-                    "captureMouse","focusOnStart","muteWhenInactive","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","xmenu",
+                    "captureMouse","focusOnStart","muteWhenInactive","scaleToFit","centerViewport","freetypeFonts","pixelPerfectForms","objectivesOverlay","showFrame","xmenu",
                     "enableHdr","reduceFlashing","enableLights","enableNttLighting","enableGlow","enableSSAO","enableMapBottom","fadeWidgets","lobbyMusic","lobbyTunnel",
                     "scale","aspectDistortion","glowBrightness","cursorSize","xmenuHiddenScale","cameraMouseSensitivity","mouseWheelSensitivity",
                     "windowScrollXFactor","windowScrollYFactor","formFilter","shadowMapResolution"];

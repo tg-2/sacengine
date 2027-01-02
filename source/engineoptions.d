@@ -40,6 +40,7 @@ static immutable EngineOption[] engineOptions=[
 	{"~ftf",EngineOptionKind.checkbox,"FreeType fonts","High-resolution fonts (--freetype-fonts)."},
 	{"~ppf",EngineOptionKind.checkbox,"Pixel-perfect menus","Menus and HUD drawn at their native size, then scaled with the menu filter (--pixel-perfect-forms)."},
 	{"~obo",EngineOptionKind.checkbox,"Objectives overlay","Shows the mission objectives at the top left (--objectives-overlay)."},
+	{"~sfr",EngineOptionKind.checkbox,"Show current frame","Shows the number of the current frame of the game at the top left, also in replays (--show-frame)."},
 	{"~xmn",EngineOptionKind.checkbox,"X-menu","The X-menu around the cursor (--xmenu)."},
 	{"~hdr",EngineOptionKind.checkbox,"HDR lighting","The previous HDR environment and terrain lighting (--hdr)."},
 	{"~lit",EngineOptionKind.checkbox,"Dynamic lights","Lights of creatures, buildings, effects and lava (--lights)."},
@@ -74,7 +75,7 @@ char[4] engineOptionLabelId(char[4] id){
 }
 
 // layout (as the original's Options: checkboxes as Other Options, sliders as SLID, cycle buttons as Texture Filtering Mode)
-enum engineLeftCheckboxes=9, engineCheckboxTop=6, engineCheckboxPitch=16, engineSliderTop=168, engineSliderPitch=18, engineCycleTop=332,
+enum engineLeftCheckboxes=10, engineCheckboxTop=6, engineCheckboxPitch=16, engineSliderTop=168, engineSliderPitch=18, engineCycleTop=332,
 	engineCyclePitch=18, engineOkTop=411;
 
 private Element findElement(char[4] formTag,char[4] id){
