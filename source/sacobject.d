@@ -27,6 +27,44 @@ enum RenderMode{
 	transparent,
 }
 
+// What a melee attack can hit (original: 0x46a940): everything that touches a line from the center of the attacker forward, on
+// whose height (bottom to top) it is. The line starts with the hitbox of the attacker and goes on for a length that depends on the
+// purpose. It is as thick as the attacker is big, and it ends at the height of the center of the target.
+struct MeleeSweep{
+	enum startLength=0.25f; // the attack starts when the target is this close (0x46e15a)
+	enum hitLength=1.0f; // when the attack hits, it reaches further (0x455bb0)
+	Vector3f position;
+	Vector2f direction; // (including the length)
+	float width;
+	float bottom,top;
+	// where the line first touches the hitbox (0: start, 1: end), infinity if it does not
+	float contact(Vector3f[2] hitbox)@nogc{
+		if(position.z+bottom>hitbox[1].z||position.z+top<hitbox[0].z) return float.infinity;
+		auto start=Vector3f(position.x,position.y,position.z+0.5f*(bottom+top));
+		auto offset=Vector3f(direction.x,direction.y,0.5f*(hitbox[0].z+hitbox[1].z)-start.z);
+		float first=0.0f,last=1.0f;
+		foreach(i;0..3){
+			auto low=hitbox[0][i]-width-start[i], high=hitbox[1][i]+width-start[i];
+			if(offset[i]==0.0f){
+				if(low>0.0f||high<0.0f) return float.infinity;
+				continue;
+			}
+			auto enter=low/offset[i], leave=high/offset[i];
+			if(enter>leave) swap(enter,leave);
+			first=max(first,enter);
+			last=min(last,leave);
+		}
+		return first<=last?first:float.infinity;
+	}
+	bool hits(Vector3f[2] hitbox)@nogc{ return contact(hitbox)<float.infinity; }
+	// contains all points of a hitbox that matter for hits
+	Vector3f[2] bounds()@nogc{
+		auto low=Vector3f(min(0.0f,direction.x)-width,min(0.0f,direction.y)-width,bottom);
+		auto high=Vector3f(max(0.0f,direction.x)+width,max(0.0f,direction.y)+width,top);
+		return [position+low,position+high];
+	}
+}
+
 final class SacObject(B){
 	char[4] tag;
 	char[4] nttTag;
@@ -303,6 +341,9 @@ final class SacObject(B){
 	Vector3f[2] largeHitbox(Quaternionf rotation,float scale,AnimationState animationState,int frame)@nogc in{
 		assert(isSaxs);
 	}do{
+		return boneBounds(saxsi.saxs.hitboxBones,rotation,scale,animationState,frame);
+	}
+	private Vector3f[2] boneBounds(R)(R bones,Quaternionf rotation,float scale,AnimationState animationState,int frame)@nogc{
 		auto transforms=animations[animationState].frames[frame].matrices;
 		/+return saxsi.saxs.hitboxBones
 			.map!(i=>saxsi.saxs.bones[i].hitbox[].map!(x=>x*transforms[i]))
@@ -310,7 +351,7 @@ final class SacObject(B){
 		// (plain loops: this runs for every creature in every frame, in addToProximity)
 		auto small=Vector3f(float.max,float.max,float.max);
 		auto large=-small;
-		foreach(i;saxsi.saxs.hitboxBones){
+		foreach(i;bones){
 			foreach(ref x;saxsi.saxs.bones[i].hitbox){
 				auto p=rotate(rotation,x*transforms[i]);
 				static foreach(k;0..3){
@@ -588,28 +629,88 @@ final class SacObject(B){
 		return defaultMeleeHitbox(rotation,scale,animationState,frame);
 	}
 
+	// The hitbox as in the original (SAXSINSTANCE::UpdateBBox, game3d.dll 0x160287c0), before the creature is rotated. It contains six
+	// points for each hitbox bone, two on each axis of the bone. The original confuses the rows and columns of the bone matrix here, so
+	// the points are not on the box of the bone. On average, the result is a bit smaller than largeHitbox.
+	private Vector3f[2] originalBox(float scale,AnimationState animationState,int frame)@nogc{
+		auto transforms=animations[animationState].frames[frame].matrices;
+		auto small=Vector3f(float.max,float.max,float.max);
+		auto large=-small;
+		foreach(i;saxsi.saxs.hitboxBones){
+			auto box=&saxsi.saxs.bones[i].hitbox;
+			auto center=Vector3f(0.0f,0.0f,0.0f)*transforms[i];
+			Vector3f[3] rows=[ // (the axes of the coordinate system of the files, see fromSXMD)
+				Vector3f(-1.0f,0.0f,0.0f)*transforms[i]-center,
+				Vector3f(0.0f,0.0f,1.0f)*transforms[i]-center,
+				Vector3f(0.0f,-1.0f,0.0f)*transforms[i]-center,
+			];
+			float[2][3] distances=[
+				[-(*box)[0].x,-(*box)[1].x],
+				[(*box)[0].z,(*box)[2].z],
+				[-(*box)[6].y,-(*box)[5].y],
+			];
+			static foreach(axis;0..3){
+				foreach(distance;distances[axis]){
+					auto p=center+distance*Vector3f(rows[0][axis],rows[1][axis],rows[2][axis]);
+					static foreach(k;0..3){
+						small[k]=min(small[k],p[k]);
+						large[k]=max(large[k],p[k]);
+					}
+				}
+			}
+		}
+		Vector3f[2] result=[small,large];
+		return result.scaleBox(scale);
+	}
+
+	// (as in the original, the box around the pose is rotated, not the pose: usually, it is smaller if the creature faces a diagonal)
+	Vector3f[2] originalHitbox(Quaternionf rotation,float scale,AnimationState animationState,int frame)@nogc in{
+		assert(isSaxs);
+	}do{
+		return rotateHitbox(rotation,1.0f,originalBox(scale,animationState,frame),HitboxRotation.faceCenters);
+	}
+	// original: see ObjectState.Settings.originalMelee
+	Vector3f[2] hitbox(Quaternionf rotation,float scale,AnimationState animationState,int frame,bool original)@nogc{
+		return original?originalHitbox(rotation,scale,animationState,frame):hitbox(rotation,scale,animationState,frame);
+	}
+
+	// what a melee attack can hit, relative to the position of the creature. length: see MeleeSweep
+	MeleeSweep meleeSweep(Quaternionf rotation,float scale,AnimationState animationState,int frame,float length)@nogc in{
+		assert(isSaxs);
+	}do{
+		auto identity=Quaternionf.identity();
+		auto box=originalHitbox(rotation,scale,animationState,frame);
+		auto allBones=iota(1,cast(int)saxsi.saxs.bones.length); // (bone 0 is the root, it has no box)
+		auto bounds=rotateHitbox(rotation,1.0f,boneBounds(allBones,identity,scale,animationState,frame),HitboxRotation.corners);
+		auto facing=rotate(rotation,Vector3f(0.0f,1.0f,0.0f));
+		auto reach=length+(facing.x<0.0f?-box[0].x:box[1].x)+(facing.y<0.0f?-box[0].y:box[1].y);
+		auto width=0.25f*(box[1].xy-box[0].xy).length;
+		return MeleeSweep(Vector3f(0.0f,0.0f,0.0f),reach*facing.xy,width,bounds[0].z,bounds[1].z);
+	}
+
+	private static Vector3f[2] rotateHitbox(Quaternionf rotation,float scale,Vector3f[2] hitbox,HitboxRotation hitboxRotation)@nogc{
+		if(hitboxRotation==HitboxRotation.none) return [scale*hitbox[0],scale*hitbox[1]];
+		auto center=rotate(rotation,0.5f*(hitbox[0]+hitbox[1]));
+		auto size=0.5f*(hitbox[1]-hitbox[0]);
+		Vector3f[3] axes=[ // from the center of the box to the centers of its faces
+			rotate(rotation,Vector3f(size.x,0.0f,0.0f)),
+			rotate(rotation,Vector3f(0.0f,size.y,0.0f)),
+			rotate(rotation,Vector3f(0.0f,0.0f,size.z)),
+		];
+		auto extent=Vector3f(0.0f,0.0f,0.0f);
+		foreach(ref axis;axes){
+			foreach(i;0..3){
+				if(hitboxRotation==HitboxRotation.corners) extent[i]+=abs(axis[i]);
+				else extent[i]=max(extent[i],abs(axis[i]));
+			}
+		}
+		return [scale*(center-extent),scale*(center+extent)];
+	}
+
 	// Axis-aligned hitboxes of the rotated model, relative to its position (original: MODEL::GetCollision, game3d.dll 0x1601b550).
 	auto hitboxes(Quaternionf rotation,float scale)/+@nogc+/ in{
 		assert(!isSaxs);
 	}do{
-		static Vector3f[2] rotateHitbox(Quaternionf rotation,float scale,Vector3f[2] hitbox,HitboxRotation hitboxRotation){
-			if(hitboxRotation==HitboxRotation.none) return [scale*hitbox[0],scale*hitbox[1]];
-			auto center=rotate(rotation,0.5f*(hitbox[0]+hitbox[1]));
-			auto size=0.5f*(hitbox[1]-hitbox[0]);
-			Vector3f[3] axes=[ // from the center of the box to the centers of its faces
-				rotate(rotation,Vector3f(size.x,0.0f,0.0f)),
-				rotate(rotation,Vector3f(0.0f,size.y,0.0f)),
-				rotate(rotation,Vector3f(0.0f,0.0f,size.z)),
-			];
-			auto extent=Vector3f(0.0f,0.0f,0.0f);
-			foreach(ref axis;axes){
-				foreach(i;0..3){
-					if(hitboxRotation==HitboxRotation.corners) extent[i]+=abs(axis[i]);
-					else extent[i]=max(extent[i],abs(axis[i]));
-				}
-			}
-			return [scale*(center-extent),scale*(center+extent)];
-		}
 		return zip(rotation.repeat,scale.repeat,hitboxes_,hitboxRotations_).map!(x=>rotateHitbox(x.expand));
 	}
 
