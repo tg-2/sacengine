@@ -887,7 +887,11 @@ int run(string[] args){
 	}
 	import campaign: CampaignRules, MissionResult, finishedWizard, campaignFileName;
 	// the current game or lobby is left (back to the main menu, or another game is loaded)
+	import core.memory: GC;
+	ulong collectedAt=0; // (GC.allocatedInCurrentThread at the last collection here)
+	enum maxLobbyGarbage=256UL<<20; // (bytes)
 	void discardGame(){
+		bool hadGame=B.state||lobby&&lobby.gameState;
 		abortJoining(*activeOptions);
 		if(B.controller&&B.controller.recording){
 			B.controller.recording.finalize(B.state.commands);
@@ -916,8 +920,13 @@ int run(string[] args){
 		lobby=null;
 		if(!campaignMap) cancelCampaign(); // (otherwise the next mission follows)
 		B.setRestartGame(null,null);
-		import core.memory: GC;
-		GC.collect();
+		// everything stands still during a collection (noticeable in the browser), and after a lobby there is little to free, as the map
+		// is only loaded when the game starts. this garbage is collected when the next game starts, or here once there is enough of it
+		auto allocated=GC.allocatedInCurrentThread;
+		if(hadGame||allocated-collectedAt>=maxLobbyGarbage){
+			GC.collect();
+			collectedAt=allocated;
+		}
 	}
 	// Save Game and Load Game: games without a network, see savegame.d
 	import savegame: initStateFormat;
@@ -1270,6 +1279,7 @@ int run(string[] args){
 		onQuit=&shutdown; // (B.run does not return, the browser runs the main loop)
 	}else scope(exit) shutdown();
 	GC.collect();
+	collectedAt=GC.allocatedInCurrentThread;
 	if(options.lowmem) GC.enable();
 	B.run();
 	return 0;
